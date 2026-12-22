@@ -23,7 +23,7 @@
 // files it generated then.
 //
 // The source packages (net/http and what it needs from mime/multipart,
-// net/http/cgi, x/net and x/text) are merged into the single package
+// internal/mediatype, net/http/cgi, x/net and x/text) are merged into the single package
 // customNetHttp: the qualifiers between them are removed and, if two packages
 // declare the same name, net/http keeps it and the other package's becomes
 // <package>_<name>. internal/godebug can't be imported outside Go: its uses
@@ -76,6 +76,7 @@ var sources = []source{
 	{dir: "net/http/internal/httpcommon", prefix: "1.net.http.internal.httpcommon."},
 	{dir: "net/http/cgi", prefix: "a.server.cgi.", files: []string{"host.go"}},
 	{dir: "mime/multipart", prefix: "c.mime."},
+	{dir: "internal/mediatype", prefix: "c.internal.mediatype."},
 	{dir: "vendor/golang.org/x/net/http2/hpack", prefix: "x.net.http2.hpack."},
 	{dir: "vendor/golang.org/x/net/http/httpguts", prefix: "z.x.net.http.httpguts."},
 	{dir: "vendor/golang.org/x/net/http/httpproxy", prefix: "z.x.net.http.httpproxy."},

@@ -2,9 +2,17 @@
 
 [Español](CHANGELOG.es.md)
 
-v2.5.3 addresses issues identified during an external review of v2.5.2. If you upgrade from **v2.5.2**, read [Upgrading from v2.5.2](#upgrading-from-v252). v2.5.2 was the first release with binaries after v2.3.rc3: the versions between them were published as commits of `main`, without binaries, so their fixes reach a server that runs a release with it, or with a later one. If you upgrade from **v2.5.1**, read [Upgrading from v2.5.1](#upgrading-from-v251) first, and then that one. If you upgrade from **v2.5**, read [Upgrading from v2.5](#upgrading-from-v25) first, and then those two. From an earlier version, read first what this paragraph says for it, and then those three too. If you upgrade from **v2.4.4**, read [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.3**, read only that one too: v2.4.4 changed nothing in what Turbo does ([Upgrading from v2.4.3](#upgrading-from-v243)). If you upgrade from **v2.4.2**, read [Upgrading from v2.4.2](#upgrading-from-v242) first, and then [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.1**, v2.4.2 applies too: read [Upgrading from v2.4.1](#upgrading-from-v241), and then [Upgrading from v2.4.2](#upgrading-from-v242) and [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4**, read [Upgrading from v2.4](#upgrading-from-v24), and then those three. If you upgrade from **v2.3.rc3**, every stage of v2.4 and every later version applies: read [Upgrading from v2.3.rc3](#upgrading-from-v23rc3) first, and then the other four.
+v2.5.4 brings the security fixes of Go 1.26.12. If you upgrade from **v2.5.3**, read [Upgrading from v2.5.3](#upgrading-from-v253); from an earlier version, read first what follows for it, and then that one too. v2.5.3 addresses issues identified during an external review of v2.5.2. If you upgrade from **v2.5.2**, read [Upgrading from v2.5.2](#upgrading-from-v252). v2.5.2 was the first release with binaries after v2.3.rc3: the versions between them were published as commits of `main`, without binaries, so their fixes reach a server that runs a release with it, or with a later one. If you upgrade from **v2.5.1**, read [Upgrading from v2.5.1](#upgrading-from-v251) first, and then that one. If you upgrade from **v2.5**, read [Upgrading from v2.5](#upgrading-from-v25) first, and then those two. From an earlier version, read first what this paragraph says for it, and then those three too. If you upgrade from **v2.4.4**, read [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.3**, read only that one too: v2.4.4 changed nothing in what Turbo does ([Upgrading from v2.4.3](#upgrading-from-v243)). If you upgrade from **v2.4.2**, read [Upgrading from v2.4.2](#upgrading-from-v242) first, and then [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.1**, v2.4.2 applies too: read [Upgrading from v2.4.1](#upgrading-from-v241), and then [Upgrading from v2.4.2](#upgrading-from-v242) and [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4**, read [Upgrading from v2.4](#upgrading-from-v24), and then those three. If you upgrade from **v2.3.rc3**, every stage of v2.4 and every later version applies: read [Upgrading from v2.3.rc3](#upgrading-from-v23rc3) first, and then the other four.
 
 Published binaries are static and built with the latest Go 1.26 patch. Check the download with `SHA256SUMS`, in the folder of the download: `sha256sum -c --ignore-missing SHA256SUMS` (`--ignore-missing` checks only the binaries you downloaded; without it, `sha256sum` fails for the others). A signed release also has `SHA256SUMS.sig`: [SECURITY.md](SECURITY.md) says how to check it.
+
+## Upgrading from v2.5.3
+
+**Recommendation: upgrade as soon as possible.** v2.5.4 is v2.5.3 with the HTTP server of Go 1.26.12, which fixes security issues of Go: see [v2.5.4](#v254).
+
+Replace the binary (or your build), and nothing else: `turbo.config` and `dx-lua` don't change, and going back to v2.5.3 needs nothing. Two things change:
+- **The names in an upload to the panel (`hardUpload`):** Go no longer reads the name of a field written as `name*=`, or the name of a file cut in pieces (`filename*0=`, `filename*1=`): a file sent so isn't taken as one. Browsers send `name=` and `filename=`, which go on as they were, and so does `filename*=UTF-8''…`. The scripts of the sites aren't affected: they read the body themselves.
+- Building from the source needs Go 1.26.12 (`go.mod`).
 
 ## Upgrading from v2.5.2
 
@@ -173,6 +181,16 @@ Before upgrading:
 **The commits "v2.3.rc4." (`9307623`) and "v2.4." (`808dc6f`) of `main` are not releases:** `9307623` has stages 1 to 3 of v2.4 and `808dc6f` stages 1 to 4; v2.4 is the commit "v2.4." `57cbb3c`, with stages 1 to 5. If you built Turbo from one of the first two, upgrade too; its `turbo.config` already has schema 2, so points 2 and 3 don't apply, and the breaking changes to review are those of the stages it lacks (4 and 5 from `9307623`, 5 from `808dc6f`) and those of v2.4.1.
 
 ---
+
+## v2.5.4
+
+Not published yet: the next version after v2.5.3, with the security fixes of Go 1.26.12.
+
+### Fixes
+- **Go 1.26.12 in `customNetHttp`:** the fork is regenerated from Go 1.26.12. Two of its fixes are in code that Turbo runs, the forms of the panel: a `Content-Type` or `Content-Disposition` with many parameters in pieces took many times its size in memory to be read (GO-2026-7037, CVE-2026-97048), also in the login, before the password, where the limit of the headers (`MHB`, 5000 bytes by default) bounded it; and a short name in a long `Content-Disposition` kept the whole header in memory (GO-2026-7039, CVE-2026-97049). The other three are in code of the fork that Turbo doesn't use: the HTTP client, through an HTTPS proxy (GO-2026-7049, CVE-2026-97053) and with long international names (GO-2026-7051, CVE-2026-97044), and the trailers of HTTP/2 (GO-2026-7052, CVE-2026-97047), which Turbo doesn't send. `govulncheck` doesn't see the copies of Go's packages in `customNetHttp`: a binary of v2.5.3 built with Go 1.26.12 still has them as they were.
+
+### In the repository
+- **`regenerate`:** it also merges `internal/mediatype`, the new package of Go where the fix is, which can't be imported from outside Go. The patch P10 is redone on the new code, with the same change. The sources were checked against the official archive of Go 1.26.12.
 
 ## v2.5.3
 

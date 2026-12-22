@@ -1,9 +1,17 @@
 # Cambios de Turbo
 
 [English](CHANGELOG.md)
-v2.5.3 resuelve los puntos identificados en una revisión externa de la v2.5.2. Si actualiza desde **v2.5.2**, lea [Actualizar desde v2.5.2](#actualizar-desde-v252). v2.5.2 fue la primera versión publicada con binarios desde v2.3.rc3: las versiones intermedias se publicaron como commits de `main`, sin binarios, así que sus correcciones llegan con ella, o con una posterior, a un servidor que usa una versión publicada. Si actualiza desde **v2.5.1**, lea antes [Actualizar desde v2.5.1](#actualizar-desde-v251), y después esa. Si actualiza desde **v2.5**, lea antes [Actualizar desde v2.5](#actualizar-desde-v25), y después esas dos. Desde una versión anterior, lea antes lo que este párrafo indica para ella, y después también esas tres. Si actualiza desde **v2.4.4**, lea [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.3**, lea solo esa también: v2.4.4 no cambió nada de lo que hace Turbo ([Actualizar desde v2.4.3](#actualizar-desde-v243)). Si actualiza desde **v2.4.2**, lea antes [Actualizar desde v2.4.2](#actualizar-desde-v242), y después [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.1**, también se aplica v2.4.2: lea [Actualizar desde v2.4.1](#actualizar-desde-v241), y después [Actualizar desde v2.4.2](#actualizar-desde-v242) y [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4**, lea [Actualizar desde v2.4](#actualizar-desde-v24), y después esas tres. Si actualiza desde **v2.3.rc3**, se aplican todas las etapas de v2.4 y todas las versiones posteriores: lea antes [Actualizar desde v2.3.rc3](#actualizar-desde-v23rc3), y después las otras cuatro.
+v2.5.4 trae las correcciones de seguridad de Go 1.26.12. Si actualiza desde **v2.5.3**, lea [Actualizar desde v2.5.3](#actualizar-desde-v253); desde una versión anterior, lea antes lo que sigue para ella, y después también esa. v2.5.3 resuelve los puntos identificados en una revisión externa de la v2.5.2. Si actualiza desde **v2.5.2**, lea [Actualizar desde v2.5.2](#actualizar-desde-v252). v2.5.2 fue la primera versión publicada con binarios desde v2.3.rc3: las versiones intermedias se publicaron como commits de `main`, sin binarios, así que sus correcciones llegan con ella, o con una posterior, a un servidor que usa una versión publicada. Si actualiza desde **v2.5.1**, lea antes [Actualizar desde v2.5.1](#actualizar-desde-v251), y después esa. Si actualiza desde **v2.5**, lea antes [Actualizar desde v2.5](#actualizar-desde-v25), y después esas dos. Desde una versión anterior, lea antes lo que este párrafo indica para ella, y después también esas tres. Si actualiza desde **v2.4.4**, lea [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.3**, lea solo esa también: v2.4.4 no cambió nada de lo que hace Turbo ([Actualizar desde v2.4.3](#actualizar-desde-v243)). Si actualiza desde **v2.4.2**, lea antes [Actualizar desde v2.4.2](#actualizar-desde-v242), y después [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.1**, también se aplica v2.4.2: lea [Actualizar desde v2.4.1](#actualizar-desde-v241), y después [Actualizar desde v2.4.2](#actualizar-desde-v242) y [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4**, lea [Actualizar desde v2.4](#actualizar-desde-v24), y después esas tres. Si actualiza desde **v2.3.rc3**, se aplican todas las etapas de v2.4 y todas las versiones posteriores: lea antes [Actualizar desde v2.3.rc3](#actualizar-desde-v23rc3), y después las otras cuatro.
 
 Los binarios publicados son estáticos y se compilan con el último parche de Go 1.26. Compruebe la descarga con `SHA256SUMS`, en la carpeta de la descarga: `sha256sum -c --ignore-missing SHA256SUMS` (`--ignore-missing` comprueba solo los binarios que descargó; sin él, `sha256sum` falla por los demás). Una versión firmada trae además `SHA256SUMS.sig`: [SECURITY.md](SECURITY.md) dice cómo comprobarla.
+
+## Actualizar desde v2.5.3
+
+**Recomendación: actualice cuanto antes.** v2.5.4 es v2.5.3 con el servidor HTTP de Go 1.26.12, que corrige fallos de seguridad de Go: vea [v2.5.4](#v254).
+
+Sustituya el binario (o su compilación), y nada más: `turbo.config` y `dx-lua` no cambian, y volver a v2.5.3 no necesita nada. Cambian dos cosas:
+- **Los nombres en una subida al panel (`hardUpload`):** Go ya no lee el nombre de un campo escrito como `name*=`, ni el nombre de un archivo partido en trozos (`filename*0=`, `filename*1=`): un archivo enviado así no se toma como tal. Los navegadores envían `name=` y `filename=`, que siguen igual, como `filename*=UTF-8''…`. No afecta a los scripts de los sitios: leen el cuerpo ellos mismos.
+- Compilar desde el código necesita Go 1.26.12 (`go.mod`).
 
 ## Actualizar desde v2.5.2
 
@@ -172,6 +180,16 @@ Antes de actualizar:
 **Los commits "v2.3.rc4." (`9307623`) y "v2.4." (`808dc6f`) de `main` no son versiones publicadas:** `9307623` tiene las etapas 1 a 3 de v2.4 y `808dc6f` las etapas 1 a 4; v2.4 es el commit "v2.4." `57cbb3c`, con las etapas 1 a 5. Si compiló Turbo desde uno de los dos primeros, actualice también; su `turbo.config` ya tiene el esquema 2, así que los puntos 2 y 3 no se aplican, y los cambios incompatibles que revisar son los de las etapas que le faltan (la 4 y la 5 a `9307623`, la 5 a `808dc6f`) y los de v2.4.1.
 
 ---
+
+## v2.5.4
+
+Aún sin publicar: la versión siguiente a v2.5.3, con las correcciones de seguridad de Go 1.26.12.
+
+### Correcciones
+- **Go 1.26.12 en `customNetHttp`:** el fork se regenera desde Go 1.26.12. Dos de sus correcciones están en código que Turbo ejecuta, los formularios del panel: leer un `Content-Type` o un `Content-Disposition` con muchos parámetros en trozos ocupaba en memoria muchas veces su tamaño (GO-2026-7037, CVE-2026-97048), también en el inicio de sesión, antes de la contraseña, donde lo acotaba el límite de las cabeceras (`MHB`, 5000 bytes por defecto); y un nombre corto en un `Content-Disposition` largo retenía en memoria la cabecera entera (GO-2026-7039, CVE-2026-97049). Las otras tres están en código del fork que Turbo no usa: el cliente HTTP, a través de un proxy HTTPS (GO-2026-7049, CVE-2026-97053) y con nombres internacionales largos (GO-2026-7051, CVE-2026-97044), y los trailers de HTTP/2 (GO-2026-7052, CVE-2026-97047), que Turbo no envía. `govulncheck` no ve las copias de los paquetes de Go en `customNetHttp`: un binario de v2.5.3 compilado con Go 1.26.12 las sigue teniendo como estaban.
+
+### En el repositorio
+- **`regenerate`:** une también `internal/mediatype`, el paquete nuevo de Go donde está la corrección, que no se puede importar desde fuera de Go. El parche P10 se rehace sobre el código nuevo, con el mismo cambio. Las fuentes se cotejaron con el archivo oficial de Go 1.26.12.
 
 ## v2.5.3
 

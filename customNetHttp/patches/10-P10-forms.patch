@@ -1,8 +1,8 @@
 diff --git a/1.net.http.request.go b/1.net.http.request.go
-index da7a91a..d2b1176 100644
+index ffb3beb..ddd67da 100644
 --- a/1.net.http.request.go
 +++ b/1.net.http.request.go
-@@ -29,9 +29,7 @@ import (
+@@ -28,9 +28,7 @@ import (
  	_ "unsafe" // for linkname
  )
  
@@ -13,8 +13,8 @@ index da7a91a..d2b1176 100644
  
  // ErrMissingFile is returned by FormFile when the provided file field name
  // is either not present in the request or not a file field.
-@@ -1274,12 +1272,10 @@ func parsePostForm(r *Request) (vs url.Values, err error) {
- 	ct, _, err = mime.ParseMediaType(ct)
+@@ -1280,12 +1278,10 @@ func parsePostForm(r *Request) (vs url.Values, err error) {
+ 	}
  	switch {
  	case ct == "application/x-www-form-urlencoded":
 -		var reader io.Reader = r.Body
@@ -30,7 +30,7 @@ index da7a91a..d2b1176 100644
  		b, e := io.ReadAll(reader)
  		if e != nil {
  			if err == nil {
-@@ -1385,6 +1381,7 @@ func (r *Request) ParseMultipartForm(maxMemory int64) error {
+@@ -1391,6 +1387,7 @@ func (r *Request) ParseMultipartForm(maxMemory int64) error {
  	if err != nil {
  		return err
  	}
@@ -38,7 +38,7 @@ index da7a91a..d2b1176 100644
  
  	f, err := mr.ReadForm(maxMemory)
  	if err != nil {
-@@ -1418,7 +1415,7 @@ func (r *Request) ParseMultipartForm(maxMemory int64) error {
+@@ -1424,7 +1421,7 @@ func (r *Request) ParseMultipartForm(maxMemory int64) error {
  // then inspect [Request.Form] directly.
  func (r *Request) FormValue(key string) string {
  	if r.Form == nil {
@@ -47,7 +47,7 @@ index da7a91a..d2b1176 100644
  	}
  	if vs := r.Form[key]; len(vs) > 0 {
  		return vs[0]
-@@ -1433,7 +1430,7 @@ func (r *Request) FormValue(key string) string {
+@@ -1439,7 +1436,7 @@ func (r *Request) FormValue(key string) string {
  // If key is not present, PostFormValue returns the empty string.
  func (r *Request) PostFormValue(key string) string {
  	if r.PostForm == nil {
@@ -56,7 +56,7 @@ index da7a91a..d2b1176 100644
  	}
  	if vs := r.PostForm[key]; len(vs) > 0 {
  		return vs[0]
-@@ -1448,7 +1445,7 @@ func (r *Request) FormFile(key string) (multipart_File, *FileHeader, error) {
+@@ -1454,7 +1451,7 @@ func (r *Request) FormFile(key string) (multipart_File, *FileHeader, error) {
  		return nil, nil, errors.New("http: multipart handled by MultipartReader")
  	}
  	if r.MultipartForm == nil {
@@ -66,7 +66,7 @@ index da7a91a..d2b1176 100644
  			return nil, nil, err
  		}
 diff --git a/c.mime.formdata.go b/c.mime.formdata.go
-index 0469926..1af076a 100644
+index ea304ef..caa875e 100644
 --- a/c.mime.formdata.go
 +++ b/c.mime.formdata.go
 @@ -40,6 +40,9 @@ var (
@@ -121,10 +121,10 @@ index 0469926..1af076a 100644
  			if file == nil {
  				file, err = os.CreateTemp(r.tempDir, "multipart-")
 diff --git a/c.mime.multipart.go b/c.mime.multipart.go
-index 2679c40..b4ed262 100644
+index 0bb9c1d..caff6ec 100644
 --- a/c.mime.multipart.go
 +++ b/c.mime.multipart.go
-@@ -342,6 +342,12 @@ type multipart_Reader struct {
+@@ -353,6 +353,12 @@ type multipart_Reader struct {
  	nlDashBoundary   []byte // nl + "--boundary"
  	dashBoundaryDash []byte // "--boundary--"
  	dashBoundary     []byte // "--boundary"
@@ -137,7 +137,7 @@ index 2679c40..b4ed262 100644
  }
  
  // maxMIMEHeaderSize is the maximum size of a MIME header we will parse,
-@@ -360,7 +366,7 @@ func maxMIMEHeaders() int64 {
+@@ -371,7 +377,7 @@ func maxMIMEHeaders() int64 {
  			return v
  		}
  	}
