@@ -4,8 +4,8 @@ This directory (customNetHttp) contains a modified version of the
 Go standard library package net/http (with net/http/internal,
 net/http/cgi, mime/multipart and internal/mediatype), as well as
 components from golang.org/x/net and golang.org/x/text, taken from
-the Go release named in the UPSTREAM file (go1.26.12: golang.org/x/net
-v0.47.1-0.20261201172126-b562e04da1c6 and golang.org/x/text v0.32.0,
+the Go release named in the UPSTREAM file (go1.27.5: golang.org/x/net
+v0.55.1-0.20261201025511-4a8894ccf416 and golang.org/x/text v0.37.0,
 as vendored by that release).
 
 Original source: https://github.com/golang/go

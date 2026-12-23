@@ -1,15 +1,33 @@
-diff --git a/1.net.http.h2_bundle.go b/1.net.http.h2_bundle.go
-index a644b7d..9197317 100644
---- a/1.net.http.h2_bundle.go
-+++ b/1.net.http.h2_bundle.go
-@@ -6510,8 +6510,8 @@ func http2handleHeaderListTooLong(w ResponseWriter, r *Request) {
+diff --git a/1.net.http.internal.http2.server.go b/1.net.http.internal.http2.server.go
+index e472cd0..e99cc8c 100644
+--- a/1.net.http.internal.http2.server.go
++++ b/1.net.http.internal.http2.server.go
+@@ -2335,8 +2335,8 @@ func handleHeaderListTooLong(w *http2_ResponseWriter, r *ServerRequest) {
  	// willing to handle can send an HTTP 431 (Request Header Fields Too
  	// Large) status code"
  	const statusRequestHeaderFieldsTooLarge = 431 // only in Go 1.6+
 -	w.WriteHeader(statusRequestHeaderFieldsTooLarge)
 -	io.WriteString(w, "<h1>HTTP Error 431</h1><p>Request Header Field(s) Too Large</p>")
 +	// turbo:P2: Turbo's error template.
-+	turboWriteError(w, "", statusRequestHeaderFieldsTooLarge)
++	turboWriteError(http2ResponseWriter{w}, "", statusRequestHeaderFieldsTooLarge)
  }
  
  // called from handler goroutines.
+@@ -3186,15 +3186,8 @@ type serve400Handler struct {
+ }
+ 
+ func (handler serve400Handler) ServeHTTP(w *http2_ResponseWriter, r *ServerRequest) {
+-	const statusBadRequest = 400
+-
+-	// TODO: Dedup with http.Error?
+-	h := w.Header()
+-	h.Del("Content-Length")
+-	h.Set("Content-Type", "text/plain; charset=utf-8")
+-	h.Set("X-Content-Type-Options", "nosniff")
+-	w.WriteHeader(statusBadRequest)
+-	fmt.Fprintln(w, handler.err.Error())
++	// turbo:P2: Turbo's error template (with Go 1.26 it came through Error, P9).
++	turboWriteError(http2ResponseWriter{w}, handler.err.Error(), StatusBadRequest)
+ }
+ 
+ // h1ServerKeepAlivesDisabled reports whether hs has its keep-alives

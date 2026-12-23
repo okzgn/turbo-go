@@ -1,9 +1,20 @@
 # Cambios de Turbo
 
 [English](CHANGELOG.md)
-v2.5.4 trae las correcciones de seguridad de Go 1.26.12. Si actualiza desde **v2.5.3**, lea [Actualizar desde v2.5.3](#actualizar-desde-v253); desde una versión anterior, lea antes lo que sigue para ella, y después también esa. v2.5.3 resuelve los puntos identificados en una revisión externa de la v2.5.2. Si actualiza desde **v2.5.2**, lea [Actualizar desde v2.5.2](#actualizar-desde-v252). v2.5.2 fue la primera versión publicada con binarios desde v2.3.rc3: las versiones intermedias se publicaron como commits de `main`, sin binarios, así que sus correcciones llegan con ella, o con una posterior, a un servidor que usa una versión publicada. Si actualiza desde **v2.5.1**, lea antes [Actualizar desde v2.5.1](#actualizar-desde-v251), y después esa. Si actualiza desde **v2.5**, lea antes [Actualizar desde v2.5](#actualizar-desde-v25), y después esas dos. Desde una versión anterior, lea antes lo que este párrafo indica para ella, y después también esas tres. Si actualiza desde **v2.4.4**, lea [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.3**, lea solo esa también: v2.4.4 no cambió nada de lo que hace Turbo ([Actualizar desde v2.4.3](#actualizar-desde-v243)). Si actualiza desde **v2.4.2**, lea antes [Actualizar desde v2.4.2](#actualizar-desde-v242), y después [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.1**, también se aplica v2.4.2: lea [Actualizar desde v2.4.1](#actualizar-desde-v241), y después [Actualizar desde v2.4.2](#actualizar-desde-v242) y [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4**, lea [Actualizar desde v2.4](#actualizar-desde-v24), y después esas tres. Si actualiza desde **v2.3.rc3**, se aplican todas las etapas de v2.4 y todas las versiones posteriores: lea antes [Actualizar desde v2.3.rc3](#actualizar-desde-v23rc3), y después las otras cuatro.
+v2.5.5 pasa el servidor HTTP a Go 1.27. Si actualiza desde **v2.5.4**, lea [Actualizar desde v2.5.4](#actualizar-desde-v254); desde una versión anterior, lea antes lo que sigue para ella, y después también esa. v2.5.4 trae las correcciones de seguridad de Go 1.26.12. Si actualiza desde **v2.5.3**, lea [Actualizar desde v2.5.3](#actualizar-desde-v253); desde una versión anterior, lea antes lo que sigue para ella, y después también esa. v2.5.3 resuelve los puntos identificados en una revisión externa de la v2.5.2. Si actualiza desde **v2.5.2**, lea [Actualizar desde v2.5.2](#actualizar-desde-v252). v2.5.2 fue la primera versión publicada con binarios desde v2.3.rc3: las versiones intermedias se publicaron como commits de `main`, sin binarios, así que sus correcciones llegan con ella, o con una posterior, a un servidor que usa una versión publicada. Si actualiza desde **v2.5.1**, lea antes [Actualizar desde v2.5.1](#actualizar-desde-v251), y después esa. Si actualiza desde **v2.5**, lea antes [Actualizar desde v2.5](#actualizar-desde-v25), y después esas dos. Desde una versión anterior, lea antes lo que este párrafo indica para ella, y después también esas tres. Si actualiza desde **v2.4.4**, lea [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.3**, lea solo esa también: v2.4.4 no cambió nada de lo que hace Turbo ([Actualizar desde v2.4.3](#actualizar-desde-v243)). Si actualiza desde **v2.4.2**, lea antes [Actualizar desde v2.4.2](#actualizar-desde-v242), y después [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4.1**, también se aplica v2.4.2: lea [Actualizar desde v2.4.1](#actualizar-desde-v241), y después [Actualizar desde v2.4.2](#actualizar-desde-v242) y [Actualizar desde v2.4.4](#actualizar-desde-v244). Si actualiza desde **v2.4**, lea [Actualizar desde v2.4](#actualizar-desde-v24), y después esas tres. Si actualiza desde **v2.3.rc3**, se aplican todas las etapas de v2.4 y todas las versiones posteriores: lea antes [Actualizar desde v2.3.rc3](#actualizar-desde-v23rc3), y después las otras cuatro.
 
-Los binarios publicados son estáticos y se compilan con el último parche de Go 1.26. Compruebe la descarga con `SHA256SUMS`, en la carpeta de la descarga: `sha256sum -c --ignore-missing SHA256SUMS` (`--ignore-missing` comprueba solo los binarios que descargó; sin él, `sha256sum` falla por los demás). Una versión firmada trae además `SHA256SUMS.sig`: [SECURITY.md](SECURITY.md) dice cómo comprobarla.
+Los binarios publicados son estáticos y se compilan con el último parche de Go 1.27. Compruebe la descarga con `SHA256SUMS`, en la carpeta de la descarga: `sha256sum -c --ignore-missing SHA256SUMS` (`--ignore-missing` comprueba solo los binarios que descargó; sin él, `sha256sum` falla por los demás). Una versión firmada trae además `SHA256SUMS.sig`: [SECURITY.md](SECURITY.md) dice cómo comprobarla.
+
+## Actualizar desde v2.5.4
+
+v2.5.5 es v2.5.4 con el servidor HTTP de Go 1.27.5, cuyo HTTP/2 está escrito de nuevo: vea [v2.5.5](#v255).
+
+Sustituya el binario (o su compilación), y nada más: `turbo.config`, la API y `dx-lua` no cambian, y volver a v2.5.4 no necesita nada. Lo que cambia viene de Go:
+- **Una petición con más de 500 campos de cabecera recibe 431,** también si caben en `MHB`. Un navegador envía unas decenas.
+- **HTTP/2 sigue las prioridades del cliente:** envía antes lo que el navegador dice que es más urgente, entre las respuestas de su propia conexión; antes salían por turnos.
+- **HTTP/2, en casos que un navegador no envía:** una petición con dos `Content-Length` distintos, o con uno que no es 0 y sin cuerpo, se rechaza; y una que llega por HTTPS y dice `:scheme: http` cuenta como HTTPS, también para los scripts.
+- **macOS:** 13 (Ventura) o posterior.
+- Compilar desde el código necesita Go 1.27.5 (`go.mod`).
 
 ## Actualizar desde v2.5.3
 
@@ -180,6 +191,17 @@ Antes de actualizar:
 **Los commits "v2.3.rc4." (`9307623`) y "v2.4." (`808dc6f`) de `main` no son versiones publicadas:** `9307623` tiene las etapas 1 a 3 de v2.4 y `808dc6f` las etapas 1 a 4; v2.4 es el commit "v2.4." `57cbb3c`, con las etapas 1 a 5. Si compiló Turbo desde uno de los dos primeros, actualice también; su `turbo.config` ya tiene el esquema 2, así que los puntos 2 y 3 no se aplican, y los cambios incompatibles que revisar son los de las etapas que le faltan (la 4 y la 5 a `9307623`, la 5 a `808dc6f`) y los de v2.4.1.
 
 ---
+
+## v2.5.5
+
+Aún sin publicar: la versión siguiente a v2.5.4, con Go 1.27.
+
+### Novedades
+- **Go 1.27.5 en `customNetHttp`:** el fork se regenera desde Go 1.27.5, la serie actual de Go, que tiene también las correcciones de seguridad de Go 1.26.12. Lo que cambia para un cliente está arriba.
+
+### En el repositorio
+- **Los parches:** los 15 se rehacen uno a uno sobre el código de Go 1.27, con el mismo efecto. Los de HTTP/2 están sobre el paquete nuevo de Go (`net/http/internal/http2`), y P2 cubre también el 400 de HTTP/2, que ya no pasa por `Error`.
+- **`regenerate`:** une también `net/http/internal/http2` y `net/http/internal/httpsfv`; renombra un campo incrustado a través de un alias y el nombre de un `//go:linkname`, y quita los `//go:linkname` que Go tiene para sus propias pruebas, que chocaban en un programa que enlaza también `net/http`.
 
 ## v2.5.4
 

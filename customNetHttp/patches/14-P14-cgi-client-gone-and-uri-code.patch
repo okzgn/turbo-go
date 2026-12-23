@@ -1,10 +1,10 @@
 diff --git a/1.net.http.server.go b/1.net.http.server.go
-index 7e8118b..a0b4005 100644
+index f79a02f..75e415f 100644
 --- a/1.net.http.server.go
 +++ b/1.net.http.server.go
-@@ -1004,7 +1004,7 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
+@@ -1063,7 +1063,7 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
  	}
- 	req, err := readRequest(c.bufr)
+ 	req, err := readRequestLimit(c.bufr, int64(c.server.maxHeaderValueCount()))
  	if err != nil {
 -		if c.r.hitReadLimit() {
 +		if err != errTurboURITooLong && c.r.hitReadLimit() { // turbo:P14: a URI over MUB is 414 however much of the request was read with it
@@ -12,7 +12,7 @@ index 7e8118b..a0b4005 100644
  		}
  		return nil, err
 diff --git a/a.server.cgi.host.go b/a.server.cgi.host.go
-index 5fec7aa..b922ae7 100644
+index a9b2ca6..2fe74fb 100644
 --- a/a.server.cgi.host.go
 +++ b/a.server.cgi.host.go
 @@ -258,6 +258,9 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {

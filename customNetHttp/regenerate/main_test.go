@@ -5,7 +5,12 @@ package main
 // one place is not applied.
 
 import (
+	"go/ast"
 	"go/build"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -323,6 +328,77 @@ func TestR6_N10_TypesAfterThePatches(t *testing.T) {
 	}
 	if err := checkIn(dir); err == nil || !strings.Contains(err.Error(), "type-check") {
 		t.Errorf("-check with a patch that breaks a type: %v", err)
+	}
+}
+
+// What Go 1.27 brought to the merge: a field embedded through an alias of a type that is renamed (the field and its
+// uses follow the alias), a //go:linkname of a renamed name (the directive follows it) and one that gives a function
+// written in the package the symbol of another package, for Go's own tests, which goes away with its body kept: a
+// program that also links net/http had the symbol twice.
+func TestGo127_AliasFieldsAndLinknames(t *testing.T) {
+	const text = `package small
+
+import _ "unsafe"
+
+type original struct{ n int }
+
+type shared = original
+
+type holder struct{ *shared }
+
+func (h holder) get() int { return h.shared.n }
+
+// pulled is written in another package.
+//
+//go:linkname pulled other/place.pulled
+func pulled()
+
+// published is for the tests of another package.
+//
+//go:linkname published other/place_test.published
+func published() int { return 1 }
+
+// open may be pulled by others.
+//
+//go:linkname open
+func open() int { return 2 }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "small.go", text, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &sourcePackage{source: source{dir: "small"}, path: "small", name: "small", texts: map[*ast.File][]byte{file: []byte(text)}}
+	p.info = &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Implicits: map[ast.Node]types.Object{}}
+	conf := types.Config{Importer: importer.Default(), IgnoreFuncBodies: false}
+	if p.pkg, err = conf.Check("small", fset, []*ast.File{file}, p.info); err != nil {
+		t.Fatal(err)
+	}
+	renamed := map[string]string{"shared": "small_shared", "pulled": "small_pulled", "published": "small_published", "open": "small_open"}
+	out, err := rewrite(fset, p, file, func(packagePath, name string) (string, bool) {
+		if packagePath != "small" {
+			return "", false
+		}
+		if n, ok := renamed[name]; ok {
+			return n, true
+		}
+		return name, true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"type small_shared = original\n", "type holder struct{ *small_shared }\n", "return h.small_shared.n }\n",
+		"//go:linkname small_pulled other/place.pulled\nfunc small_pulled()\n",
+		"func small_published() int { return 1 }\n",
+		"//go:linkname small_open\nfunc small_open() int { return 2 }\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "place_test") {
+		t.Errorf("the symbol of another package's tests is still given:\n%s", out)
 	}
 }
 

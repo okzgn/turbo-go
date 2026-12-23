@@ -1,8 +1,8 @@
 diff --git a/1.net.http.server.go b/1.net.http.server.go
-index 4b1d8ba..317ae87 100644
+index 3d484b1..2fd9cb8 100644
 --- a/1.net.http.server.go
 +++ b/1.net.http.server.go
-@@ -1943,7 +1943,7 @@ func (c *conn) serve(ctx context.Context) {
+@@ -1998,7 +1998,7 @@ func (c *conn) serve(ctx context.Context) {
  			// 400 response on the TLS conn's underlying net.Conn.
  			var reason string
  			if re, ok := err.(tls.RecordHeaderError); ok && re.Conn != nil && tlsRecordHeaderLooksLikeHTTP(re.RecordHeader) {
@@ -11,7 +11,7 @@ index 4b1d8ba..317ae87 100644
  				re.Conn.Close()
  				reason = "client sent an HTTP request to an HTTPS server"
  			} else {
-@@ -2014,8 +2014,7 @@ func (c *conn) serve(ctx context.Context) {
+@@ -2083,8 +2083,7 @@ func (c *conn) serve(ctx context.Context) {
  			return
  		}
  		if err != nil {
@@ -21,7 +21,7 @@ index 4b1d8ba..317ae87 100644
  			switch {
  			case err == errTooLarge:
  				// Their HTTP client may or may not be
-@@ -2023,8 +2022,7 @@ func (c *conn) serve(ctx context.Context) {
+@@ -2092,8 +2091,7 @@ func (c *conn) serve(ctx context.Context) {
  				// responding to them and hanging up
  				// while they're still writing their
  				// request. Undefined behavior.
@@ -31,7 +31,7 @@ index 4b1d8ba..317ae87 100644
  				c.closeWriteAndWait()
  				return
  
-@@ -2037,7 +2035,7 @@ func (c *conn) serve(ctx context.Context) {
+@@ -2106,7 +2104,7 @@ func (c *conn) serve(ctx context.Context) {
  
  				// We purposefully aren't echoing back the transfer-encoding's value,
  				// so as to mitigate the risk of cross side scripting by an attacker.
@@ -40,7 +40,7 @@ index 4b1d8ba..317ae87 100644
  				return
  
  			case isCommonNetReadError(err):
-@@ -2045,11 +2043,10 @@ func (c *conn) serve(ctx context.Context) {
+@@ -2114,11 +2112,10 @@ func (c *conn) serve(ctx context.Context) {
  
  			default:
  				if v, ok := err.(statusError); ok {
@@ -54,7 +54,7 @@ index 4b1d8ba..317ae87 100644
  				return
  			}
  		}
-@@ -2211,7 +2208,7 @@ func (w *response) sendExpectationFailed() {
+@@ -2293,7 +2290,7 @@ func (w *response) sendExpectationFailed() {
  	// Failed) status code to indicate that the unexpected
  	// expectation cannot be met."
  	w.Header().Set("Connection", "close")

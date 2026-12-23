@@ -1,5 +1,5 @@
 diff --git a/a.server.cgi.host.go b/a.server.cgi.host.go
-index b922ae7..9e48513 100644
+index 2fe74fb..41ac2f5 100644
 --- a/a.server.cgi.host.go
 +++ b/a.server.cgi.host.go
 @@ -323,7 +323,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {

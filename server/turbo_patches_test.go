@@ -375,6 +375,34 @@ func TestC6_HTTP2FieldOverhead(t *testing.T) {
 	}
 }
 
+// Go 1.27 accepts at most 500 header fields in a request (PATCHES.md, "Without a patch"), whatever MHB allows: one more
+// gets the template's 431, in HTTP/1 and in HTTP/2, where the pseudo-headers count too and the connection goes on.
+func TestGo127_FiveHundredHeaderFields(t *testing.T) {
+	initForTest(t)
+	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 20480)
+	addr := forkServer(t, false, okHandler)
+	request := func(fields int) string { // With Host
+		return "GET / HTTP/1.1\r\nHost: x\r\n" + strings.Repeat("X: y\r\n", fields-1) + "\r\n"
+	}
+	if res, _ := sendRaw(t, addr, request(500)); res.StatusCode != 200 {
+		t.Errorf("HTTP/1, 500 fields: %d; expected 200", res.StatusCode)
+	}
+	res, body := sendRaw(t, addr, request(501))
+	checkError(t, "HTTP/1, 501 fields", res, body, 431, "")
+
+	h := dialH2(t, forkServer(t, true, okHandler))
+	var fields []string
+	for i := 0; i < 501; i++ {
+		fields = append(fields, "x", "")
+	}
+	if body, _, _ := h.read(h.request("/", fields...)); body != expectedTemplate(431, "") {
+		t.Errorf("HTTP/2, 501 fields: %q; expected the template's 431", body)
+	}
+	if body, _, _ := h.read(h.request("/", fields[:2*490]...)); body != "ok" {
+		t.Errorf("HTTP/2, 490 fields on the same connection: %q; expected ok", body)
+	}
+}
+
 // P11 (N49): only the RST_STREAM frames that cancel an open stream count, and
 // the limit is 4 times the connection's concurrent streams (200 with 50):
 // cancelling the 50 streams in progress twice in a second doesn't close the

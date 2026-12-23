@@ -1,5 +1,5 @@
 diff --git a/1.net.http.server.go b/1.net.http.server.go
-index 085a71d..75842d6 100644
+index dae5fb3..a0c0f73 100644
 --- a/1.net.http.server.go
 +++ b/1.net.http.server.go
 @@ -255,6 +255,11 @@ type conn struct {
@@ -14,8 +14,8 @@ index 085a71d..75842d6 100644
  	// cancelCtx cancels the connection-level context.
  	cancelCtx context.CancelFunc
  
-@@ -894,14 +899,13 @@ func putBufioWriter(bw *bufio.Writer) {
- const DefaultMaxHeaderBytes = 1 << 20 // 1 MB
+@@ -938,10 +943,9 @@ const DefaultMaxHeaderBytes = 1 << 20 // 1 MB
+ const DefaultMaxHeaderValueCount = 500
  
  func (s *Server) maxHeaderBytes() int {
 -	if s.MaxHeaderBytes > 0 {
@@ -27,13 +27,17 @@ index 085a71d..75842d6 100644
 +	return int(TurboMaxHeaderBytes.Load())
  }
  
+ func (s *Server) maxHeaderValueCount() int {
+@@ -952,7 +956,7 @@ func (s *Server) maxHeaderValueCount() int {
+ }
+ 
  func (s *Server) initialReadLimitSize() int64 {
 -	return int64(s.maxHeaderBytes()) + 4096 // bufio slop
 +	return int64(s.maxHeaderBytes()) // turbo:P4: exact, without the 4096 bytes of margin
  }
  
  // tlsHandshakeTimeout returns the time limit permitted for the TLS
-@@ -988,7 +992,14 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
+@@ -1039,7 +1043,14 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
  		}()
  	}
  
@@ -49,7 +53,7 @@ index 085a71d..75842d6 100644
  	if c.lastMethod == "POST" {
  		// RFC 7230 section 3 tolerance for old buggy clients.
  		peek, _ := c.bufr.Peek(4) // ReadRequest will get err below
-@@ -2006,7 +2017,7 @@ func (c *conn) serve(ctx context.Context) {
+@@ -2075,7 +2086,7 @@ func (c *conn) serve(ctx context.Context) {
  
  	for {
  		w, err := c.readRequest(ctx)
@@ -58,7 +62,7 @@ index 085a71d..75842d6 100644
  			// If we read any bytes off the wire, we're active.
  			c.setState(c.rwc, StateActive, runHooks)
  		}
-@@ -2121,6 +2132,7 @@ func (c *conn) serve(ctx context.Context) {
+@@ -2194,6 +2205,7 @@ func (c *conn) serve(ctx context.Context) {
  		// read the next request. This prevents a ReadHeaderTimeout or
  		// ReadTimeout from starting until the first bytes of the next request
  		// have been received.

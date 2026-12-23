@@ -205,6 +205,17 @@ func turboMaxHeaderStringLen() int {
 	return int(max(64<<10, TurboMaxHeaderBytes.Load(), TurboMaxURILength.Load()))
 }
 
+// turboHTTP2MaxHeaderBytes is the limit of the header list: TurboMaxHeaderBytes
+// (MHB), in the units of HTTP/2 (name and value plus 32 bytes per field),
+// without the margin of Go's adjustHTTP1MaxHeaderSize. turbo:P5
+func turboHTTP2MaxHeaderBytes() uint32 {
+	n := TurboMaxHeaderBytes.Load()
+	if n <= 0 {
+		n = DefaultMaxHeaderBytes
+	}
+	return uint32(n)
+}
+
 // turboHeadersInBuffer reports whether the header block of the request that
 // starts in the buffer ends within its first limit bytes. With more bytes in
 // the buffer than the limit, the request can only be read if it does. The

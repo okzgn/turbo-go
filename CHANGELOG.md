@@ -2,9 +2,20 @@
 
 [Español](CHANGELOG.es.md)
 
-v2.5.4 brings the security fixes of Go 1.26.12. If you upgrade from **v2.5.3**, read [Upgrading from v2.5.3](#upgrading-from-v253); from an earlier version, read first what follows for it, and then that one too. v2.5.3 addresses issues identified during an external review of v2.5.2. If you upgrade from **v2.5.2**, read [Upgrading from v2.5.2](#upgrading-from-v252). v2.5.2 was the first release with binaries after v2.3.rc3: the versions between them were published as commits of `main`, without binaries, so their fixes reach a server that runs a release with it, or with a later one. If you upgrade from **v2.5.1**, read [Upgrading from v2.5.1](#upgrading-from-v251) first, and then that one. If you upgrade from **v2.5**, read [Upgrading from v2.5](#upgrading-from-v25) first, and then those two. From an earlier version, read first what this paragraph says for it, and then those three too. If you upgrade from **v2.4.4**, read [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.3**, read only that one too: v2.4.4 changed nothing in what Turbo does ([Upgrading from v2.4.3](#upgrading-from-v243)). If you upgrade from **v2.4.2**, read [Upgrading from v2.4.2](#upgrading-from-v242) first, and then [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.1**, v2.4.2 applies too: read [Upgrading from v2.4.1](#upgrading-from-v241), and then [Upgrading from v2.4.2](#upgrading-from-v242) and [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4**, read [Upgrading from v2.4](#upgrading-from-v24), and then those three. If you upgrade from **v2.3.rc3**, every stage of v2.4 and every later version applies: read [Upgrading from v2.3.rc3](#upgrading-from-v23rc3) first, and then the other four.
+v2.5.5 moves the HTTP server to Go 1.27. If you upgrade from **v2.5.4**, read [Upgrading from v2.5.4](#upgrading-from-v254); from an earlier version, read first what follows for it, and then that one too. v2.5.4 brings the security fixes of Go 1.26.12. If you upgrade from **v2.5.3**, read [Upgrading from v2.5.3](#upgrading-from-v253); from an earlier version, read first what follows for it, and then that one too. v2.5.3 addresses issues identified during an external review of v2.5.2. If you upgrade from **v2.5.2**, read [Upgrading from v2.5.2](#upgrading-from-v252). v2.5.2 was the first release with binaries after v2.3.rc3: the versions between them were published as commits of `main`, without binaries, so their fixes reach a server that runs a release with it, or with a later one. If you upgrade from **v2.5.1**, read [Upgrading from v2.5.1](#upgrading-from-v251) first, and then that one. If you upgrade from **v2.5**, read [Upgrading from v2.5](#upgrading-from-v25) first, and then those two. From an earlier version, read first what this paragraph says for it, and then those three too. If you upgrade from **v2.4.4**, read [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.3**, read only that one too: v2.4.4 changed nothing in what Turbo does ([Upgrading from v2.4.3](#upgrading-from-v243)). If you upgrade from **v2.4.2**, read [Upgrading from v2.4.2](#upgrading-from-v242) first, and then [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4.1**, v2.4.2 applies too: read [Upgrading from v2.4.1](#upgrading-from-v241), and then [Upgrading from v2.4.2](#upgrading-from-v242) and [Upgrading from v2.4.4](#upgrading-from-v244). If you upgrade from **v2.4**, read [Upgrading from v2.4](#upgrading-from-v24), and then those three. If you upgrade from **v2.3.rc3**, every stage of v2.4 and every later version applies: read [Upgrading from v2.3.rc3](#upgrading-from-v23rc3) first, and then the other four.
 
-Published binaries are static and built with the latest Go 1.26 patch. Check the download with `SHA256SUMS`, in the folder of the download: `sha256sum -c --ignore-missing SHA256SUMS` (`--ignore-missing` checks only the binaries you downloaded; without it, `sha256sum` fails for the others). A signed release also has `SHA256SUMS.sig`: [SECURITY.md](SECURITY.md) says how to check it.
+Published binaries are static and built with the latest Go 1.27 patch. Check the download with `SHA256SUMS`, in the folder of the download: `sha256sum -c --ignore-missing SHA256SUMS` (`--ignore-missing` checks only the binaries you downloaded; without it, `sha256sum` fails for the others). A signed release also has `SHA256SUMS.sig`: [SECURITY.md](SECURITY.md) says how to check it.
+
+## Upgrading from v2.5.4
+
+v2.5.5 is v2.5.4 with the HTTP server of Go 1.27.5, whose HTTP/2 is written again: see [v2.5.5](#v255).
+
+Replace the binary (or your build), and nothing else: `turbo.config`, the API and `dx-lua` don't change, and going back to v2.5.4 needs nothing. What changes comes from Go:
+- **A request with more than 500 header fields gets 431,** also when they fit in `MHB`. A browser sends a few dozen.
+- **HTTP/2 follows the priorities of the client:** it sends first what the browser says is more urgent, among the responses of its own connection; they went out in turns.
+- **HTTP/2, in cases a browser doesn't send:** a request with two different `Content-Length`, or with one other than 0 and no body, is refused; and one that comes through HTTPS and says `:scheme: http` counts as HTTPS, also for the scripts.
+- **macOS:** 13 (Ventura) or later.
+- Building from the source needs Go 1.27.5 (`go.mod`).
 
 ## Upgrading from v2.5.3
 
@@ -181,6 +192,17 @@ Before upgrading:
 **The commits "v2.3.rc4." (`9307623`) and "v2.4." (`808dc6f`) of `main` are not releases:** `9307623` has stages 1 to 3 of v2.4 and `808dc6f` stages 1 to 4; v2.4 is the commit "v2.4." `57cbb3c`, with stages 1 to 5. If you built Turbo from one of the first two, upgrade too; its `turbo.config` already has schema 2, so points 2 and 3 don't apply, and the breaking changes to review are those of the stages it lacks (4 and 5 from `9307623`, 5 from `808dc6f`) and those of v2.4.1.
 
 ---
+
+## v2.5.5
+
+Not published yet: the next version after v2.5.4, with Go 1.27.
+
+### New
+- **Go 1.27.5 in `customNetHttp`:** the fork is regenerated from Go 1.27.5, the current series of Go, which has the security fixes of Go 1.26.12 too. What it changes for a client is above.
+
+### In the repository
+- **The patches:** the 15 are redone one by one on the code of Go 1.27, with the same effect. Those of HTTP/2 are on the new package of Go (`net/http/internal/http2`), and P2 also covers the 400 of HTTP/2, which no longer goes through `Error`.
+- **`regenerate`:** it also merges `net/http/internal/http2` and `net/http/internal/httpsfv`; it renames a field embedded through an alias and the name of a `//go:linkname`, and removes the `//go:linkname` that Go has for its own tests, which clashed in a program that also links `net/http`.
 
 ## v2.5.4
 

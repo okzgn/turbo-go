@@ -1,25 +1,37 @@
-diff --git a/1.net.http.h2_bundle.go b/1.net.http.h2_bundle.go
-index 786aeec..1681a0e 100644
---- a/1.net.http.h2_bundle.go
-+++ b/1.net.http.h2_bundle.go
-@@ -4531,7 +4531,7 @@ func (s *http2Server) serveConn(c net.Conn, opts *http2ServeConnOpts, newf func(
- 	// passes the connection off to us with the deadline already set.
- 	// Write deadlines are set per stream in serverConn.newStream.
- 	// Disarm the net.Conn write deadline here.
--	if sc.hs.WriteTimeout > 0 {
-+	if TurboTimeLimits.Load().WT > 0 { // turbo:P6
- 		sc.conn.SetWriteDeadline(time.Time{})
+diff --git a/1.net.http.http2.go b/1.net.http.http2.go
+index 91c60b6..12fbd36 100644
+--- a/1.net.http.http2.go
++++ b/1.net.http.http2.go
+@@ -198,17 +198,14 @@ func (s http2ServerConfig) ConnState(c net.Conn, st http2_ConnState) {
  	}
+ }
+ func (s http2ServerConfig) DoKeepAlives() bool             { return s.s.doKeepAlives() }
+-func (s http2ServerConfig) WriteTimeout() time.Duration    { return s.s.WriteTimeout }
++func (s http2ServerConfig) WriteTimeout() time.Duration    { return TurboTimeLimits.Load().WT } // turbo:P6
+ func (s http2ServerConfig) SendPingTimeout() time.Duration { return s.s.ReadTimeout }
+ func (s http2ServerConfig) ErrorLog() *log.Logger          { return s.s.ErrorLog }
+-func (s http2ServerConfig) ReadTimeout() time.Duration     { return s.s.ReadTimeout }
++func (s http2ServerConfig) ReadTimeout() time.Duration     { return TurboTimeLimits.Load().RT } // turbo:P6
+ func (s http2ServerConfig) DisableClientPriority() bool    { return s.s.DisableClientPriority }
  
-@@ -5035,10 +5035,14 @@ func (sc *http2serverConn) serve(conf http2http2Config) {
- 	sc.setConnState(StateActive)
- 	sc.setConnState(StateIdle)
+ func (s http2ServerConfig) IdleTimeout() time.Duration {
+-	if s.s.h2Config != nil {
+-		return s.s.h2Config.IdleTimeout()
+-	}
+-	return s.s.h2IdleTimeout
++	return turboIdleTimeout() // turbo:P6
+ }
  
--	if sc.srv.IdleTimeout > 0 {
--		sc.idleTimer = time.AfterFunc(sc.srv.IdleTimeout, sc.onIdleTimer)
+ func (s http2ServerConfig) HTTP2Config() http2_Config {
+diff --git a/1.net.http.internal.http2.server.go b/1.net.http.internal.http2.server.go
+index 543cb4d..2015ff1 100644
+--- a/1.net.http.internal.http2.server.go
++++ b/1.net.http.internal.http2.server.go
+@@ -796,8 +796,12 @@ func (sc *serverConn) serve(conf http2_Config) {
+ 
+ 	if idle := sc.hs.IdleTimeout(); idle > 0 {
+ 		sc.idleTimer = time.AfterFunc(idle, sc.onIdleTimer)
 -		defer sc.idleTimer.Stop()
-+	if it := turboIdleTimeout(); it > 0 { // turbo:P6
-+		sc.idleTimer = time.AfterFunc(it, sc.onIdleTimer)
  	}
 +	defer func() { // turbo:P6: closeStream may create the timer later
 +		if sc.idleTimer != nil {
@@ -29,58 +41,38 @@ index 786aeec..1681a0e 100644
  
  	if conf.SendPingTimeout > 0 {
  		sc.readIdleTimeout = conf.SendPingTimeout
-@@ -5824,8 +5828,12 @@ func (sc *http2serverConn) closeStream(st *http2stream, err error) {
+@@ -1582,9 +1586,12 @@ func (sc *serverConn) closeStream(st *stream, err error) {
  	delete(sc.streams, st.id)
  	if len(sc.streams) == 0 {
- 		sc.setConnState(StateIdle)
--		if sc.srv.IdleTimeout > 0 && sc.idleTimer != nil {
--			sc.idleTimer.Reset(sc.srv.IdleTimeout)
-+		if it := turboIdleTimeout(); it > 0 { // turbo:P6: IT may be enabled while the connection is open
+ 		sc.setConnState(ConnStateIdle)
+-		idleTimeout := sc.hs.IdleTimeout()
+-		if idleTimeout > 0 && sc.idleTimer != nil {
+-			sc.idleTimer.Reset(idleTimeout)
++		if it := sc.hs.IdleTimeout(); it > 0 { // turbo:P6: IT may be enabled while the connection is open
 +			if sc.idleTimer == nil {
 +				sc.idleTimer = time.AfterFunc(it, sc.onIdleTimer)
 +			} else {
 +				sc.idleTimer.Reset(it)
 +			}
  		}
- 		if http2h1ServerKeepAlivesDisabled(sc.hs) {
+ 		if h1ServerKeepAlivesDisabled(sc.hs) {
  			sc.startGracefulShutdownInternal()
-@@ -6198,9 +6206,9 @@ func (sc *http2serverConn) processHeaders(f *http2MetaHeadersFrame) error {
- 	// similar to how the http1 server works. Here it's
- 	// technically more like the http1 Server's ReadHeaderTimeout
- 	// (in Go 1.8), though. That's a more sane option anyway.
--	if sc.hs.ReadTimeout > 0 {
-+	if rt := TurboTimeLimits.Load().RT; rt > 0 { // turbo:P6
- 		sc.conn.SetReadDeadline(time.Time{})
--		st.readDeadline = time.AfterFunc(sc.hs.ReadTimeout, st.onReadTimeout)
+@@ -1974,8 +1981,8 @@ func (sc *serverConn) processHeaders(f *MetaHeadersFrame) error {
+ 		handler = serve400Handler{err}.ServeHTTP
+ 	}
+ 
+-	if sc.hs.ReadTimeout() > 0 {
+-		st.readDeadline = time.AfterFunc(sc.hs.ReadTimeout(), st.onReadTimeout)
++	if rt := sc.hs.ReadTimeout(); rt > 0 { // turbo:P6: read once, as RT may change in between
 +		st.readDeadline = time.AfterFunc(rt, st.onReadTimeout)
  	}
  
  	return sc.scheduleHandler(st, rw, req, handler)
-@@ -6219,7 +6227,7 @@ func (sc *http2serverConn) upgradeRequest(req *Request) {
- 
- 	// Disable any read deadline set by the net/http package
- 	// prior to the upgrade.
--	if sc.hs.ReadTimeout > 0 {
-+	if TurboTimeLimits.Load().RT > 0 { // turbo:P6
- 		sc.conn.SetReadDeadline(time.Time{})
- 	}
- 
-@@ -6296,8 +6304,8 @@ func (sc *http2serverConn) newStream(id, pusherID uint32, state http2streamState
- 	st.cw.Init()
- 	st.flow.conn = &sc.flow // link to conn-level counter
- 	st.inflow.init(sc.initialStreamRecvWindowSize)
--	if sc.hs.WriteTimeout > 0 {
--		st.writeDeadline = time.AfterFunc(sc.hs.WriteTimeout, st.onWriteTimeout)
-+	if wt := TurboTimeLimits.Load().WT; wt > 0 { // turbo:P6
-+		st.writeDeadline = time.AfterFunc(wt, st.onWriteTimeout)
- 	}
- 
- 	sc.streams[id] = st
 diff --git a/1.net.http.server.go b/1.net.http.server.go
-index 75842d6..2fa5503 100644
+index a0c0f73..5ffb057 100644
 --- a/1.net.http.server.go
 +++ b/1.net.http.server.go
-@@ -915,10 +915,11 @@ func (s *Server) initialReadLimitSize() int64 {
+@@ -966,10 +966,11 @@ func (s *Server) initialReadLimitSize() int64 {
  // ReadTimeout, or WriteTimeout.
  func (s *Server) tlsHandshakeTimeout() time.Duration {
  	var ret time.Duration
@@ -95,7 +87,7 @@ index 75842d6..2fa5503 100644
  	} {
  		if v <= 0 {
  			continue
-@@ -983,10 +984,11 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
+@@ -1034,10 +1035,11 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
  
  	t0 := time.Now()
  	var wholeReqDeadline time.Time // or zero if none
@@ -109,7 +101,7 @@ index 75842d6..2fa5503 100644
  		defer func() {
  			c.rwc.SetWriteDeadline(time.Now().Add(d))
  		}()
-@@ -3637,18 +3639,18 @@ func (s *Server) trackConn(c *conn, add bool) {
+@@ -3781,18 +3783,18 @@ func (s *Server) trackConn(c *conn, add bool) {
  	}
  }
  

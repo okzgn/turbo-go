@@ -27,8 +27,8 @@ jobs:
           persist-credentials: false
       - name: Compare UPSTREAM with go.dev/dl
         run: |
-          pinned="$(sed -n '1p' customNetHttp/UPSTREAM | tr -d '\r')"   # go1.26.12
-          series="${pinned%.*}"                                           # go1.26
+          pinned="$(sed -n '1p' customNetHttp/UPSTREAM | tr -d '\r')"   # go1.27.5
+          series="${pinned%.*}"                                           # go1.27
           latest="$(curl -fsS --retry 3 'https://go.dev/dl/?mode=json&include=all' |
             jq -r --arg series "$series." '[.[] | select(.stable) | .version | select(startswith($series)) | ltrimstr($series) | tonumber] | max // empty')"
           if [ -z "$latest" ]; then

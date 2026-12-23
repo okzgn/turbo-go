@@ -1,8 +1,8 @@
 diff --git a/1.net.http.server.go b/1.net.http.server.go
-index 5b9f791..0b50dba 100644
+index 05d5b7d..f79a02f 100644
 --- a/1.net.http.server.go
 +++ b/1.net.http.server.go
-@@ -2341,6 +2341,7 @@ func (f HandlerFunc) ServeHTTP(w ResponseWriter, r *Request) {
+@@ -2396,6 +2396,7 @@ func (f HandlerFunc) ServeHTTP(w ResponseWriter, r *Request) {
  // in case the caller had set it up expecting a successful output.
  func Error(w ResponseWriter, error string, code int) {
  	h := w.Header()
@@ -10,7 +10,7 @@ index 5b9f791..0b50dba 100644
  
  	// Delete the Content-Length header, which might be for some other content.
  	// Assuming the error string fits in the writer's buffer, we'll figure
-@@ -2353,14 +2354,15 @@ func Error(w ResponseWriter, error string, code int) {
+@@ -2408,14 +2409,15 @@ func Error(w ResponseWriter, error string, code int) {
  
  	// There might be content type already set, but we reset it to
  	// text/plain for the error message.

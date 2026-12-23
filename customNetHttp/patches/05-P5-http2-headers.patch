@@ -1,19 +1,19 @@
-diff --git a/1.net.http.h2_bundle.go b/1.net.http.h2_bundle.go
-index 91dd294..786aeec 100644
---- a/1.net.http.h2_bundle.go
-+++ b/1.net.http.h2_bundle.go
-@@ -3212,14 +3212,19 @@ func (fr *http2Framer) readMetaFrame(hf *http2HeadersFrame) (http2Frame, error)
- 	mh := &http2MetaHeadersFrame{
- 		http2HeadersFrame: hf,
+diff --git a/1.net.http.internal.http2.frame.go b/1.net.http.internal.http2.frame.go
+index 9c89294..2ef739b 100644
+--- a/1.net.http.internal.http2.frame.go
++++ b/1.net.http.internal.http2.frame.go
+@@ -1723,14 +1723,19 @@ func (fr *Framer) readMetaFrame(hf *HeadersFrame) (Frame, error) {
+ 		remainSize uint32
+ 		count      int
  	}
--	var headersRemainSize = fr.maxHeaderListSize()
--	var trailersRemainSize = fr.maxHeaderListSize()
+-	headers := headerBudget{remainSize: fr.maxHeaderListSize()}
+-	trailers := headerBudget{remainSize: fr.maxHeaderListSize()}
 +	// turbo:P5: the header list is limited to TurboMaxHeaderBytes (setting MHB), read once per
 +	// header block: the same limit the server announces. An HPACK field can be larger
 +	// (turboMaxHeaderStringLen): so one over MHB gets 431 on its stream and doesn't close the connection.
-+	maxHeaderBytes := http2turboMaxHeaderBytes()
-+	var headersRemainSize = maxHeaderBytes
-+	var trailersRemainSize = maxHeaderBytes
++	maxHeaderBytes := turboHTTP2MaxHeaderBytes()
++	headers := headerBudget{remainSize: maxHeaderBytes}
++	trailers := headerBudget{remainSize: maxHeaderBytes}
 +	var longPathSeen bool // turbo:P5
  	var sawRegular bool
  
@@ -23,9 +23,9 @@ index 91dd294..786aeec 100644
 -	hdec.SetMaxStringLength(fr.maxHeaderStringLen())
 +	hdec.SetMaxStringLength(turboMaxHeaderStringLen()) // turbo:P5
  	hdec.SetEmitFunc(func(hf HeaderField) {
- 		if http2VerboseLogs && fr.logReads {
+ 		if VerboseLogs && fr.logReads {
  			fr.debugReadLoggerf("http2: decoded hpack field %+v", hf)
-@@ -3245,6 +3250,14 @@ func (fr *http2Framer) readMetaFrame(hf *http2HeadersFrame) (http2Frame, error)
+@@ -1756,6 +1761,14 @@ func (fr *Framer) readMetaFrame(hf *HeadersFrame) (Frame, error) {
  			return
  		}
  
@@ -37,26 +37,23 @@ index 91dd294..786aeec 100644
 +			return
 +		}
 +
- 		var remainSize *uint32
+ 		var budget *headerBudget
  		var size uint32
  		if hf.Name == "trailer" {
-@@ -4703,11 +4716,17 @@ type http2serverConn struct {
+diff --git a/1.net.http.internal.http2.server.go b/1.net.http.internal.http2.server.go
+index 6a400a5..543cb4d 100644
+--- a/1.net.http.internal.http2.server.go
++++ b/1.net.http.internal.http2.server.go
+@@ -487,11 +487,7 @@ func (sc *serverConn) writeSchedIgnoresRFC7540() bool {
+ const http2_DefaultMaxHeaderBytes = 1 << 20 // keep this in sync with net/http
+ 
+ func (sc *serverConn) maxHeaderListSize() uint32 {
+-	n := sc.hs.MaxHeaderBytes()
+-	if n <= 0 {
+-		n = http2_DefaultMaxHeaderBytes
+-	}
+-	return uint32(adjustHTTP1MaxHeaderSize(int64(n)))
++	return turboHTTP2MaxHeaderBytes() // turbo:P5: SETTINGS_MAX_HEADER_LIST_SIZE announces the limit readMetaFrame applies
  }
  
- func (sc *http2serverConn) maxHeaderListSize() uint32 {
--	n := sc.hs.MaxHeaderBytes
-+	return http2turboMaxHeaderBytes() // turbo:P5: SETTINGS_MAX_HEADER_LIST_SIZE announces the limit readMetaFrame applies
-+}
-+
-+// http2turboMaxHeaderBytes is the limit of the header list (turbo:P5): TurboMaxHeaderBytes (MHB), in the
-+// units of HTTP/2 (name and value plus 32 bytes per field), without the margin of http2adjustHTTP1MaxHeaderSize.
-+func http2turboMaxHeaderBytes() uint32 {
-+	n := TurboMaxHeaderBytes.Load()
- 	if n <= 0 {
- 		n = DefaultMaxHeaderBytes
- 	}
--	return uint32(http2adjustHTTP1MaxHeaderSize(int64(n)))
-+	return uint32(n)
- }
- 
- func (sc *http2serverConn) curOpenStreams() uint32 {
+ func (sc *serverConn) curOpenStreams() uint32 {

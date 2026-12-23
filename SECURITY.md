@@ -2,12 +2,12 @@
 
 ## Supported versions
 
-Security fixes go into the latest release. Earlier versions (`v2.5.3`, `v2.5.2`, `v2.5.1`, `v2.5`, `v2.4.4`, `v2.4.3`, `v2.4.2`, `v2.4.1`, `v2.4`, `v2.3.rc3` and before) and builds of `main` that are not a release don't get fixes: upgrade, following the notes of [CHANGELOG.md](CHANGELOG.md).
+Security fixes go into the latest release. Earlier versions (`v2.5.4`, `v2.5.3`, `v2.5.2`, `v2.5.1`, `v2.5`, `v2.4.4`, `v2.4.3`, `v2.4.2`, `v2.4.1`, `v2.4`, `v2.3.rc3` and before) and builds of `main` that are not a release don't get fixes: upgrade, following the notes of [CHANGELOG.md](CHANGELOG.md).
 
 To know which version you run, look at the first line Turbo writes when it starts (`journalctl -u turbo | grep msg=Starting` under systemd):
 
 ```
-level=INFO msg=Starting server="OKZGN Turbo" version=v2.5.4 commit=<hash> go=go1.26.12
+level=INFO msg=Starting server="OKZGN Turbo" version=v2.5.5 commit=<hash> go=go1.27.5
 ```
 
 A binary built from the source says `version=development`, and `commit=unknown` if it was built without version-control information (from a source archive, for example).

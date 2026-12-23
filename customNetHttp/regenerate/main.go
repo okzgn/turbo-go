@@ -74,6 +74,8 @@ var sources = []source{
 	{dir: "net/http/internal", prefix: "1.net.http.internal."},
 	{dir: "net/http/internal/ascii", prefix: "1.net.http.internal.ascii."},
 	{dir: "net/http/internal/httpcommon", prefix: "1.net.http.internal.httpcommon."},
+	{dir: "net/http/internal/http2", prefix: "1.net.http.internal.http2."},
+	{dir: "net/http/internal/httpsfv", prefix: "1.net.http.internal.httpsfv."},
 	{dir: "net/http/cgi", prefix: "a.server.cgi.", files: []string{"host.go"}},
 	{dir: "mime/multipart", prefix: "c.mime."},
 	{dir: "internal/mediatype", prefix: "c.internal.mediatype."},
@@ -808,7 +810,10 @@ func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(str
 				if ptr, ok := t.(*types.Pointer); ok {
 					t = ptr.Elem()
 				}
-				if named, ok := t.(*types.Named); ok {
+				switch named := t.(type) {
+				case *types.Named:
+					obj = named.Obj()
+				case *types.Alias:
 					obj = named.Obj()
 				}
 			}
@@ -828,16 +833,27 @@ func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(str
 		return "", failure
 	}
 
-	// //go:linkname directives that name a renamed identifier.
+	// //go:linkname directives. One that gives a function written here (with its body) the symbol of another package
+	// ("//go:linkname name other/package.name", which Go uses for its own tests) goes away: a program that also links
+	// net/http would have that symbol twice. In the others, the name follows its renaming.
+	withBody := map[string]bool{}
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil {
+			withBody[fd.Name.Name] = true
+		}
+	}
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
-			if strings.HasPrefix(c.Text, "//go:linkname ") {
-				fields := strings.Fields(c.Text)
-				if len(fields) >= 2 {
-					if newName, ok := target(p.dir, fields[1]); ok && newName != fields[1] {
-						return "", fmt.Errorf("//go:linkname of a renamed name (%s)", fields[1])
-					}
-				}
+			fields := strings.Fields(c.Text)
+			if len(fields) < 2 || fields[0] != "//go:linkname" {
+				continue
+			}
+			if len(fields) > 2 && withBody[fields[1]] {
+				from, to := wholeLine(text, off(c.Pos()), off(c.End()))
+				edits = append(edits, edit{from, to, ""})
+			} else if newName, ok := target(p.dir, fields[1]); ok && newName != fields[1] {
+				at := off(c.Pos()) + strings.Index(c.Text, " "+fields[1]) + 1
+				edits = append(edits, edit{at, at + len(fields[1]), newName})
 			}
 		}
 	}

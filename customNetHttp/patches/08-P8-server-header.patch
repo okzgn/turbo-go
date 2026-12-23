@@ -1,36 +1,36 @@
-diff --git a/1.net.http.h2_bundle.go b/1.net.http.h2_bundle.go
-index 1681a0e..cdcced3 100644
---- a/1.net.http.h2_bundle.go
-+++ b/1.net.http.h2_bundle.go
-@@ -11139,7 +11139,12 @@ func (w *http2writeResHeaders) writeFrame(ctx http2writeContext) error {
- 		http2encKV(enc, ":status", http2httpCodeString(w.httpResCode))
+diff --git a/1.net.http.internal.http2.write.go b/1.net.http.internal.http2.write.go
+index 55e1eea..d8254e2 100644
+--- a/1.net.http.internal.http2.write.go
++++ b/1.net.http.internal.http2.write.go
+@@ -222,7 +222,12 @@ func (w *writeResHeaders) writeFrame(ctx writeContext) error {
+ 		encKV(enc, ":status", httpCodeString(w.httpResCode))
  	}
  
--	http2encodeHeaders(enc, w.h, w.trailers)
+-	encodeHeaders(enc, w.h, w.trailers)
 +	h := w.h
 +	if _, set := h["Server"]; set && w.httpResCode != 0 { // turbo:P8: a single Server header, Turbo's
-+		h = h.Clone()
++		h = http2_Header(Header(h).Clone())
 +		delete(h, "Server")
 +	}
-+	http2encodeHeaders(enc, h, w.trailers)
++	encodeHeaders(enc, h, w.trailers)
  
  	if w.contentType != "" {
- 		http2encKV(enc, "content-type", w.contentType)
-@@ -11150,6 +11155,9 @@ func (w *http2writeResHeaders) writeFrame(ctx http2writeContext) error {
+ 		encKV(enc, "content-type", w.contentType)
+@@ -233,6 +238,9 @@ func (w *writeResHeaders) writeFrame(ctx writeContext) error {
  	if w.date != "" {
- 		http2encKV(enc, "date", w.date)
+ 		encKV(enc, "date", w.date)
  	}
 +	if w.httpResCode != 0 { // turbo:P8: in every response (not in the trailers), even if the handler sets Date
-+		http2encKV(enc, "server", TurboServerName)
++		encKV(enc, "server", TurboServerName)
 +	}
  
  	headerBlock := buf.Bytes()
  	if len(headerBlock) == 0 && w.trailers == nil {
 diff --git a/1.net.http.server.go b/1.net.http.server.go
-index e68c409..5b9f791 100644
+index 4387d5b..05d5b7d 100644
 --- a/1.net.http.server.go
 +++ b/1.net.http.server.go
-@@ -560,6 +560,9 @@ func (w *response) declareTrailer(k string) {
+@@ -561,6 +561,9 @@ func (w *response) declareTrailer(k string) {
  		// Forbidden by RFC 7230, section 4.1.2
  		return
  	}
@@ -40,7 +40,7 @@ index e68c409..5b9f791 100644
  	w.trailers = append(w.trailers, k)
  }
  
-@@ -1234,6 +1237,8 @@ func (h extraHeader) Write(w *bufio.Writer) {
+@@ -1294,6 +1297,8 @@ func (h extraHeader) Write(w *bufio.Writer) {
  		w.Write(h.date)
  		w.Write(crlf)
  	}
@@ -49,7 +49,7 @@ index e68c409..5b9f791 100644
  	if h.contentLength != nil {
  		w.Write(headerContentLength)
  		w.Write(h.contentLength)
-@@ -1475,6 +1480,7 @@ func (cw *chunkWriter) writeHeader(p []byte) {
+@@ -1514,6 +1519,7 @@ func (cw *chunkWriter) writeHeader(p []byte) {
  	if !header.has("Date") {
  		setHeader.date = time.Now().UTC().AppendFormat(cw.res.dateBuf[:0], TimeFormat)
  	}

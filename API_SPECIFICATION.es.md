@@ -235,7 +235,7 @@ Modifica los parámetros globales del servidor y sus límites operativos. Cambia
 | `setC` | (Ignorado; `overwrite` para confirmar, ver abajo) | Contraseña Actual | Vuelca la configuración RAM actual al disco (`turbo.config`), incluidos el usuario y el hash de la contraseña (nunca la contraseña en claro). |
 | `setPA` | Hosts / redes CIDR | Contraseña Actual | Dónde responde el panel: nombres de host y/o redes CIDR separados por comas (como máximo 32 entradas y 1 024 bytes); con los dos tipos, una petición necesita los dos. Vacío o `*` = sin restricción (`*` solo como único valor). Un host que sirve un sitio (directamente, por un wildcard o como alias) se rechaza con 400 `"The panel host <host> serves the site <site>: …"`, y también los comodines de host (`*.example.com`, que nunca coinciden) y un valor que dejaría fuera a la propia petición que lo fija (su host o su IP), con el motivo. Una IP sin `/` es un host, que se compara con la cabecera `Host` (una IPv6 como `[::1]` o `::1`); para limitar la IP del cliente, use `/32` o `/128`. Solo con redes, un sitio `*` o `localhost`, o un alias `localhost`, comparte el origen del panel (§1.2): la respuesta es la misma, y el log lo avisa. |
 | `setMUB` | Valor entero | Contraseña Actual | Ajusta la longitud máxima de URI (40 - 10 240 bytes). |
-| `setMHB` | Valor entero | Contraseña Actual | Ajusta la longitud máx. de cabeceras (600 - 20 480 bytes). |
+| `setMHB` | Valor entero | Contraseña Actual | Ajusta la longitud máx. de cabeceras (600 - 20 480 bytes). Además, una petición con más de 500 campos de cabecera recibe `431` (límite de Go, no configurable). |
 | `setMBB` | Valor entero | Contraseña Actual | Ajusta tamaño máx. de cuerpo (1B - 100MB). |
 | `setCIL` | Valor ms | Contraseña Actual | Reinicio de contador (1 000 - 800 000 ms). |
 | `setCIS` | Valor ms | Contraseña Actual | Ventana de conteo (10 - 50 000 ms), como mínimo `CII` y como máximo 66 veces `CII`. |
@@ -567,7 +567,7 @@ Turbo usa un modelo de doble licencia.
 
 * **Componentes de terceros:**
 
-    El paquete `customNetHttp` contiene una versión modificada del `net/http` de la biblioteca estándar de Go (basada en Go 1.26.x; la versión exacta está en `customNetHttp/UPSTREAM` y los cambios en `customNetHttp/PATCHES.md`), distribuida bajo la **licencia BSD de 3 cláusulas**. Los archivos `customNetHttp/LICENCE`, `customNetHttp/PATENTS` y `customNetHttp/NOTICE` de esa carpeta tienen el texto completo y la atribución.
+    El paquete `customNetHttp` contiene una versión modificada del `net/http` de la biblioteca estándar de Go (basada en Go 1.27.x; la versión exacta está en `customNetHttp/UPSTREAM` y los cambios en `customNetHttp/PATCHES.md`), distribuida bajo la **licencia BSD de 3 cláusulas**. Los archivos `customNetHttp/LICENCE`, `customNetHttp/PATENTS` y `customNetHttp/NOTICE` de esa carpeta tienen el texto completo y la atribución.
 
 ---
 

@@ -235,7 +235,7 @@ Modifies the server's global parameters and operational limits. They change the 
 | `setC` | (Ignored; `overwrite` to confirm, see below) | Current Password | Dumps the current in-RAM configuration to disk (`turbo.config`), including the username and the password hash (never the plain password). |
 | `setPA` | Hosts / CIDR networks | Current Password | Where the panel answers: comma-separated host names and/or CIDR networks (at most 32 entries and 1,024 bytes); with both, a request needs both. Empty or `*` = no restriction (`*` only alone). A host that serves a site (directly, through a wildcard or as an alias) is refused with 400 `"The panel host <host> serves the site <site>: …"`, and so are host wildcards (`*.example.com`, which never match) and a value that would leave out the request that sets it (its host or its IP), with the reason. An IP without `/` is a host, compared with the `Host` header (an IPv6 one as `[::1]` or `::1`); to limit the client's IP, use `/32` or `/128`. With networks only, a site `*` or `localhost`, or an alias `localhost`, shares the panel's origin (§1.2): the answer is the same, and the log warns of it. |
 | `setMUB` | Integer value | Current Password | Adjusts the maximum URI length (40 - 10,240 bytes). |
-| `setMHB` | Integer value | Current Password | Adjusts the max. header length (600 - 20,480 bytes). |
+| `setMHB` | Integer value | Current Password | Adjusts the max. header length (600 - 20,480 bytes). Besides, a request with more than 500 header fields gets `431` (Go's limit, not configurable). |
 | `setMBB` | Integer value | Current Password | Adjusts the max. body size (1B - 100MB). |
 | `setCIL` | Value in ms | Current Password | Counter reset interval (1,000 - 800,000 ms). |
 | `setCIS` | Value in ms | Current Password | Counting window (10 - 50,000 ms), at least `CII` and at most 66 times `CII`. |
@@ -567,7 +567,7 @@ Turbo uses a dual licensing model.
 
 * **Third-Party Components:**
 
-    The `customNetHttp` package contains a modified version of the Go standard library `net/http` (based on Go 1.26.x; the exact version is in `customNetHttp/UPSTREAM` and the changes in `customNetHttp/PATCHES.md`), which is distributed under the **BSD 3-Clause License**. Please refer to the `customNetHttp/LICENCE`, `customNetHttp/PATENTS` and `customNetHttp/NOTICE` files within that directory for full details and attribution.
+    The `customNetHttp` package contains a modified version of the Go standard library `net/http` (based on Go 1.27.x; the exact version is in `customNetHttp/UPSTREAM` and the changes in `customNetHttp/PATCHES.md`), which is distributed under the **BSD 3-Clause License**. Please refer to the `customNetHttp/LICENCE`, `customNetHttp/PATENTS` and `customNetHttp/NOTICE` files within that directory for full details and attribution.
 
 ---
 
