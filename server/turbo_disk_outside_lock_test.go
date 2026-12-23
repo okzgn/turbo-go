@@ -161,14 +161,14 @@ func TestR6_V08_DeletionThatFailsChangesNothing(t *testing.T) {
 	if site == nil || panel == nil {
 		t.Fatal("no certificate in use")
 	}
-	remove := siteFileRemove
-	siteFileRemove = func(path string) error {
-		if strings.HasSuffix(path, certFileName) {
+	rename := renameFile // A certificate is moved aside before it is deleted (deleteTogether)
+	renameFile = func(from, to string) error {
+		if strings.HasSuffix(from, certFileName) {
 			return errors.New("permission denied")
 		}
-		return remove(path)
+		return rename(from, to)
 	}
-	t.Cleanup(func() { siteFileRemove = remove })
+	t.Cleanup(func() { renameFile = rename })
 	if code, body := postHost(t, base, "panel.test", "/admin:inside:cfgC?s=localhost&d=&a=0&x=1&b=Admin", token); code != 400 || body != "Error deleting the SSL files" {
 		t.Errorf("cfgC a=0 whose file can't be removed: %d %q", code, body)
 	}

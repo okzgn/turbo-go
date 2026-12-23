@@ -997,14 +997,20 @@ document.addEventListener('DOMContentLoaded', function(){
 			},
 			bad: function(a, b, c){
 				if(c === 'WAIT'){ return this.keepFields(siteSettingsDefs['E'].tmpValue, siteSettingsDefs['A'].tmpValue), this.poll(getCurrentContext(), 0), this.wait.setTrue(); }
-				// Refused: what the server kept of the e-mail and the adapter is read from it. The typed ones were taken
-				// as saved, also an invalid e-mail, which the next dialog then offered.
-				var def = this, context = getCurrentContext();
+				return this.wait.setFalse(), this.readAgain(getCurrentContext());
+			},
+			// readAgain takes from the server, after a refusal or an attempt that failed, what it kept of the site of
+			// context, if it is still open. The e-mail and the adapter typed were taken as saved, also an invalid
+			// e-mail, which the next dialog then offered (the server sends them escaped, as in applySettingsFromQuery:
+			// it offered admin%40...). And the server says whether the site has a certificate in its time: "Create SSL"
+			// was shown after any error, also for one that couldn't be deleted.
+			readAgain: function(context, def){
+				def = this;
 				apiRequest.call(parseProxyResponse, '/admin:inside:subdomainData' + context.request, function(r){
-					if(typeof (r = parseJsonResponse(r)) == 'string' || !r[CONFIG_KEYS.SITE_CONFIG] || getCurrentContext().request != context.request){ return; }
-					def.keepFields(r[CONFIG_KEYS.SITE_CONFIG]['E'] || '', r[CONFIG_KEYS.SITE_CONFIG]['A'] || '');
+					if(typeof (r = parseJsonResponse(r)) == 'string' || !(r = r[CONFIG_KEYS.SITE_CONFIG]) || getCurrentContext().request != context.request){ return; }
+					def.keepFields(decodeURIComponent(r['E'] || ''), decodeURIComponent(r['A'] || ''));
+					mainPanel.site[context.subdomain][CONFIG_KEYS.SITE_CONFIG]['C'] = def.value = (r['C'] || '0'), def.setting(def.value);
 				}, function(){});
-				return this.wait.setFalse();
 			},
 			// keepFields notes the e-mail and the adapter of the site open, for this dialog and the next time it opens.
 			keepFields: function(email, adapter, a){
@@ -1029,7 +1035,7 @@ document.addEventListener('DOMContentLoaded', function(){
 						delete def.pollTimers[context.request];
 						if(moveToHTTPS(s)){ return; }
 						if(getCurrentContext().request != context.request){ return def.settledElsewhere(context, 'error', e); }
-						statusMessageEl.dataset.error = e, def.wait.setFalse();
+						statusMessageEl.dataset.error = e, def.wait.setFalse(), def.readAgain(context);
 					});
 				}, 5000);
 			},

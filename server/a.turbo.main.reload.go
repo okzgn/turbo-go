@@ -332,8 +332,10 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	case carried:
 		options.carried.password = preparePlainPassword(options.carried.raw["."])
 		look = lookAheadSettings(*options.carried, baseDir, diskSites, restoring)
-	default:
+	case following:
 		look = lookAheadSettings(parsedConfig{}, baseDir, diskSites, restoring)
+	default: // The sites active already stay as they are: every 30 s, their files said nothing to anyone
+		look = lookAheadSettings(parsedConfig{}, baseDir, inactiveSites(diskSites), restoring)
 	}
 	var panelLook panelCertificateLook
 	if following {
@@ -461,11 +463,24 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	return configErr
 }
 
+// inactiveSites are the sites of found, the folders of the disk, that aren't active: those that a reload which applies no
+// turbo.config activates.
+func inactiveSites(found []diskSite) (inactive []diskSite) {
+	withReadLock(func() {
+		for _, site := range found {
+			if !siteExists(site.site, site.subdomain) {
+				inactive = append(inactive, site)
+			}
+		}
+	})
+	return inactive
+}
+
 // lookAheadSettings looks at the disk, before the reload takes the global lock, for what the validators will look
-// at under it: the sites directory of M, the folders of each site of config, the certificate files of each site
-// of config (also of a site without a "" section, which gets the state of its certificate as a new site), of the
-// disk and of restoring (the settings kept for the sites of the disk that come back; loaded when the site has
-// HTTPS on) and the executables of their preprocessors.
+// at under it: the sites directory of M, the folders of each site of config, the certificate of each site of config
+// (also of a site without a "" section, which gets the state of its certificate as a new site), of disk (the sites
+// found there that it activates) and of restoring (the settings kept for the sites of the disk that come back) and
+// the executables of their preprocessors.
 func lookAheadSettings(config parsedConfig, baseDir string, disk []diskSite, restoring map[diskSite]map[string]interface{}) *diskLook {
 	look := newDiskLook()
 	if value, present := configSitesDir(config.raw); present {
@@ -483,7 +498,7 @@ func lookAheadSettings(config parsedConfig, baseDir string, disk []diskSite, res
 		}
 		look.siteFolders(baseDir, domain, "")
 		if _, described := subdomains[""]; !described { // It gets the state of its certificate, as a new site
-			look.siteFiles(baseDir+siteFolder(domain, ""), false)
+			look.siteFiles(baseDir+siteFolder(domain, ""), true)
 		}
 		for subdomain, content := range subdomains {
 			if subdomain != "" {
@@ -494,7 +509,7 @@ func lookAheadSettings(config parsedConfig, baseDir string, disk []diskSite, res
 		}
 	}
 	for _, site := range disk {
-		look.siteFiles(baseDir+siteFolder(site.site, site.subdomain), false)
+		look.siteFiles(baseDir+siteFolder(site.site, site.subdomain), true)
 	}
 	for site, settings := range restoring {
 		look.siteSection(baseDir, site.site, site.subdomain, settings)

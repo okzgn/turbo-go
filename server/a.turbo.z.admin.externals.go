@@ -866,7 +866,7 @@ func createSiteSettingsList(siteKey string) string {
 		}
 		return "0"
 	}
-	certificate := flag(settings.certificate.active)
+	certificate := flag(settings.certificate.current())
 	if settings.certificate.failed {
 		certificate = url.QueryEscape(settings.certificate.failure)
 	}

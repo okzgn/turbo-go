@@ -18,7 +18,7 @@ func TestR6_M76_MaintenanceDoesTheWorkOfEachTick(t *testing.T) {
 	dir := initForTest(t)
 	// A site whose certificate ends in 10 days, issued by Turbo (with an e-mail and its Certbot folder): due
 	os.MkdirAll(dir+"soon.test/@", 0755)
-	writeTestCertificate(t, dir+"soon.test/", 10*24*time.Hour, "soon.test")
+	writeAgedTestCertificate(t, dir+"soon.test/", 80*24*time.Hour, 10*24*time.Hour, "soon.test")
 	updateSettings(false)
 	withGlobalLock(func() {
 		siteSSLSettingCheckers["E"](false, "admin@soon.test", "soon.test", "")

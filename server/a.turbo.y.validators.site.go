@@ -28,10 +28,10 @@ package server
 import (
 	"log/slog"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // msgAnyHostSiteHasNoWWW is why R and W can't be on for the site *: it serves the hosts that no other site does, IP
@@ -78,8 +78,9 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return false, "No configuration defined"
 		}
 		// An empty one removes it: the certificate stays, and is no longer renewed (renewCertificates renews those
-		// of the sites with an e-mail); "Create SSL" asks for one again. No empty e-mail was accepted, so the only
-		// way to stop the renewal was to delete the certificate.
+		// of the sites with an e-mail, and obtainCertificate looks at it again when the turn of an attempt that waited
+		// comes); "Create SSL" asks for one again. No empty e-mail was accepted, so the only way to stop the renewal
+		// was to delete the certificate.
 		if args[0] == "" {
 			if siteSSLConfig[args[2]].email == "" {
 				return false, "E-mail unchanged"
@@ -175,22 +176,15 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			}
 		}
 
-		filesExist, anyFile := true, false
-		fileInfo, statErr := diskStat(siteDir + certFileName)
-		if statErr != nil || fileInfo.IsDir() {
-			filesExist = false
-		} else {
-			anyFile = true
-		}
-		fileInfo, statErr = diskStat(siteDir + keyFileName)
-		if statErr != nil || fileInfo.IsDir() {
-			filesExist = false
-		} else {
-			anyFile = true
+		anyFile := false // One that can't be looked at (permissions, an I/O error) is there: its deletion says why it can't be done
+		for _, name := range []string{certFileName, keyFileName} {
+			if fileInfo, err := diskStat(siteDir + name); err == nil && !fileInfo.IsDir() || err != nil && !os.IsNotExist(err) {
+				anyFile = true
+			}
 		}
 
-		// "Delete SSL", also for a certificate older than certificateStaleAfter, and for what a deletion that failed
-		// halfway left: with only one of the files there (the key, which another program held open), the answer was
+		// "Delete SSL", also for a certificate that no longer counts (certificateStateIn), and for what a deletion that
+		// failed halfway left: with only one of the files there (the key, which another program held open), the answer was
 		// "No certificate", and it could no longer be deleted from the panel. The certificate in use stays until
 		// another one is installed or Turbo restarts, so that replacing a certificate doesn't leave the site
 		// without HTTPS meanwhile, unless the administrator asks to stop using it too (stopUsing; the panel asks):
@@ -229,37 +223,41 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return true, "SSL certificate deleted"
 		}
 
-		if filesExist && time.Since(fileInfo.ModTime()) > certificateStaleAfter {
-			filesExist = false
+		var inPlace certificateState // What its files give now: nothing to a deletion that comes this far
+		if fromFile || args[0] != "0" {
+			inPlace = certificateStateIn(diskCertificate(siteDir))
 		}
 
-		if filesExist {
-			siteSSLConfig[siteKey].certificate = certificateState{active: true}
+		// It is the state from now on, also after a deletion that found no files (it stayed active, and the panel went on
+		// offering to delete them), unless the error of the last attempt waits there for the next "Create SSL".
+		state := siteSSLConfig[siteKey].certificate
+		if fromFile || args[0] == "1" || !state.failed {
+			siteSSLConfig[siteKey].certificate = inPlace
+		}
+
+		// That error is answered once, also that of a renewal, whose previous certificate is still there: "SSL certificate
+		// active" was answered then, and why it wasn't renewed was lost without being seen.
+		if !fromFile && args[0] == "1" && state.failed {
+			return false, state.failure
+		}
+
+		if inPlace.current() {
 			return true, "SSL certificate active"
 		}
 
-		// Without valid certificate files, Certbot only runs when the administrator asks for it (a=1):
-		if fromFile { // Read from the config file or found with the site folder: only record the state
-			siteSSLConfig[siteKey].certificate = certificateState{}
+		// Without a certificate in its time, Certbot only runs when the administrator asks for it (a=1), and not when the
+		// state is read from the config file or found with the site folder. One that is due for its renewal, or has
+		// expired, stays in use until the new one is in place:
+		if fromFile || args[0] != "1" {
 			return false, "No certificate"
-		}
-		if args[0] != "1" {
-			return false, "No certificate"
-		}
-
-		if state := siteSSLConfig[siteKey].certificate; state.failed { // The error of the last attempt is answered once
-			siteSSLConfig[siteKey].certificate = certificateState{}
-			return false, state.failure
 		}
 
 		if siteSSLConfig[siteKey].email == "" {
 			return false, "E-mail required to create the certificate"
 		}
 
-		siteSSLConfig[siteKey].certificate = certificateState{}
-
 		certificatesDir := sitesDir.Get() + putSlash(certificatesDirName)
-		fileInfo, statErr = diskStat(certificatesDir)
+		fileInfo, statErr := diskStat(certificatesDir)
 		if statErr != nil || !fileInfo.IsDir() {
 			slog.Info("Creating the certificates directory", "directory", certificatesDir)
 			if diskMakeDir(certificatesDir, 0700) != nil { // Made before the lock, by the action that asks for it
@@ -423,10 +421,6 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		return true, "Precompressed files disabled"
 	},
 }
-
-// certificateStaleAfter is the age of a site's certificate files from which they don't count as a certificate in
-// use (Certbot's last 90 days): "Create SSL" issues a new one, and "Delete SSL" deletes them.
-const certificateStaleAfter = 75 * 24 * time.Hour
 
 // certbotEmailProblem says why an e-mail can't be given to Certbot (cfgE, and z of cfgC), or "": 5 to 40 bytes,
 // one "@" with something before it and a domain with a dot after it, and no spaces, "#", "--", a leading "-" or

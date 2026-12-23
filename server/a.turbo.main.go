@@ -1023,7 +1023,7 @@ func constructSiteWithoutIndex(domain string, subdomain string) {
 // letter that names it there.
 type siteSettings struct {
 	https       bool             // "S": its HTTP requests are redirected to HTTPS, with its certificate
-	certificate certificateState // "C": whether its certificate files are there, or why Certbot didn't get them
+	certificate certificateState // "C": whether it has a certificate in its time, or why Certbot didn't get it
 	wwwToRoot   bool             // "R": www.<site> is redirected to <site>
 	rootToWWW   bool             // "W": <site> is redirected to www.<site>
 	email       string           // "E": the e-mail of its certificate; with one, Turbo renews it
@@ -1033,12 +1033,30 @@ type siteSettings struct {
 	precompressed bool
 }
 
-// certificateState is the "C" of a site: whether its certificate is there (active) or, after an attempt of Certbot
-// that failed, why (failure), which the next "Create SSL" answers, once.
+// certificateState is the "C" of a site: whether its certificate is there (active), and until when it counts (until, when
+// it is due for its renewal; zero, not known) or, after an attempt of Certbot that failed, why (failure), which the next
+// "Create SSL" answers, once.
 type certificateState struct {
 	active  bool
+	until   time.Time
 	failed  bool
 	failure string
+}
+
+// certificateStateIn is the state that a pair of certificate files gives, as they were loaded (cert and err): active if
+// they could be, until it is due for its renewal (certificateDueAt). It went by the date of the files: one that had
+// expired, or whose key wasn't its own, counted while they had less than 75 days, and one for a year didn't after them.
+func certificateStateIn(cert *tls.Certificate, err error) certificateState {
+	if leaf := certificateLeaf(cert); err == nil && leaf != nil {
+		return certificateState{active: true, until: certificateDueAt(leaf)}
+	}
+	return certificateState{}
+}
+
+// current reports whether the certificate is there and isn't due for its renewal: "Create SSL" then has nothing to do,
+// and the panel offers "Delete SSL". It changes with time, without another look at the files.
+func (state certificateState) current() bool {
+	return state.active && (state.until.IsZero() || time.Now().Before(state.until))
 }
 
 // certificateStateOf is the state that an attempt of Certbot leaves: true, or why it failed (startCertbot).
@@ -1057,7 +1075,7 @@ func (state certificateState) asSetting() interface{} {
 	if state.failed {
 		return state.failure
 	}
-	return state.active
+	return state.current()
 }
 
 // settingsOf returns the settings of a site, or those of a new one for a key without them (a domain that only
@@ -1432,7 +1450,7 @@ func probeNameFoldingKnown(baseDir string, sites []diskSite) (folds bool, known 
 	return false, false
 }
 
-// folderListings are the folders that a pass of checkSites listed, each listed once.
+// folderListings are the folders that a pass of checkSites, or a look at the panel's certificate, listed, each once.
 type folderListings map[string]folderListing
 
 type folderListing struct {

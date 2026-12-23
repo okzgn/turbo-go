@@ -1747,10 +1747,11 @@ const (
 // delete it: another Turbo with the same sites directory could still be in the middle of it.
 const interruptedWorkAge = time.Hour
 
-// cleanInterruptedWork deals, at start, with what an upload, a deletion of a site or a save cut by a stop of Turbo
-// left in the sites directory baseDir (and in the start directory, for turbo.config). A site cut between the two
-// renames of an upload had no @, so it wasn't a site, until it was put back by hand: its @, left aside, is put back
-// if it is the only one there. The folders of an upload or of a deleted site, and the temporary files of a save,
+// cleanInterruptedWork deals, at start, with what an upload, a deletion of a site, a save or a change of a
+// certificate cut by a stop of Turbo left in the sites directory baseDir (and in the start directory, for
+// turbo.config). A site cut between the two renames of an upload had no @, so it wasn't a site, until it was put
+// back by hand: its @, left aside, is put back if it is the only one there. The folders of an upload or of a
+// deleted site, and the temporary files of a save or of a certificate (one that was being copied, or deleted),
 // older than an hour, are deleted. An @ left aside next to one in place is only warned about: it may be the only
 // copy of something. It reports whether an @ was put back.
 func cleanInterruptedWork(baseDir string, startDir string) bool {
@@ -1764,19 +1765,19 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 		}
 		slog.Info("Deleted what an interrupted "+what+" left", "path", path)
 	}
-	temporaryOf := func(dir string, names ...string) {
+	temporaryOf := func(what string, dir string, names ...string) {
 		entries, _ := os.ReadDir(dir)
 		for _, entry := range entries {
 			for _, name := range names {
 				if strings.HasPrefix(entry.Name(), name+".") && strings.HasSuffix(entry.Name(), ".tmp") {
-					remove(dir+entry.Name(), "save")
+					remove(dir+entry.Name(), what)
 				}
 			}
 		}
 	}
-	temporaryOf(baseDir, configFileName)
+	temporaryOf("save", baseDir, configFileName)
 	if startDir != baseDir {
-		temporaryOf(startDir, configFileName)
+		temporaryOf("save", startDir, configFileName)
 	}
 	entries, err := os.ReadDir(baseDir)
 	if err != nil {
@@ -1804,7 +1805,7 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 	}
 	restored := false
 	for _, folder := range folders {
-		temporaryOf(folder, certFileName, keyFileName)
+		temporaryOf("change of a certificate", folder, certFileName, keyFileName)
 		contents, _ := os.ReadDir(folder)
 		var previous []string
 		for _, entry := range contents {
@@ -2630,24 +2631,23 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					certificatesDir := sitesDir.Get() + putSlash(certificatesDirName)
 					if known {
 						folder := sitesDir.Get() + siteFolder(request.Form["s"][0], request.Form["d"][0])
-						look.siteFiles(folder, apiPath == "S" && request.Form["a"][0] != "0")
+						look.siteFiles(folder, request.Form["a"][0] != "0")
 						look.stat(certificatesDir)
 						// Made before the lock only when Certbot is going to run, as the validator decides it: with an e-mail,
-						// without a certificate in its time (certificateStaleAfter) and without an error waiting to be answered.
+						// without a certificate in its time (certificateStateIn) and without an error waiting to be answered.
 						// It was made for every "Create SSL", also where the site already had its certificate.
-						chain, key := look.stats[folder+certFileName], look.stats[folder+keyFileName]
-						current := chain.err == nil && !chain.info.IsDir() && key.err == nil && !key.info.IsDir() && time.Since(key.info.ModTime()) <= certificateStaleAfter
+						pair := look.certificates[folder]
+						current := certificateStateIn(pair.cert, pair.err).current()
 						if apiPath == "C" && request.Form["a"][0] == "1" && certbotEmail() && !current && !errorPending && look.missing(certificatesDir) {
 							look.makeDir(certificatesDir, 0700)
 						}
 					}
 					if apiPath == "PC" {
 						panelDir := sitesDir.Get() + panelCertDirName + "/"
-						look.siteFiles(panelDir, false)
+						look.siteFiles(panelDir, request.Form["a"][0] == "1")
 						if request.Form["a"][0] == "1" {
 							hasHosts := false
 							withReadLock(func() { savedEmail, hasHosts = panelCertEmail, len(panelOwnHosts()) > 0 })
-							look.expiry(panelDir + certFileName)
 							look.stat(certificatesDir)
 							look.stat(panelDir + acmeWebrootDirName)
 							for _, dir := range []string{certificatesDir, panelDir + acmeWebrootDirName} {

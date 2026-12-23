@@ -249,12 +249,19 @@ func TestW_SSL_TLSFlow(t *testing.T) {
 // privkey.pem for the given names, valid for validFor.
 func writeTestCertificate(t *testing.T, folder string, validFor time.Duration, names ...string) {
 	t.Helper()
+	writeAgedTestCertificate(t, folder, time.Hour, validFor, names...)
+}
+
+// writeAgedTestCertificate is writeTestCertificate with a certificate that
+// has been valid for age.
+func writeAgedTestCertificate(t *testing.T, folder string, age time.Duration, validFor time.Duration, names ...string) {
+	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: names[0]},
 		DNSNames:     names,
-		NotBefore:    time.Now().Add(-time.Hour),
+		NotBefore:    time.Now().Add(-age),
 		NotAfter:     time.Now().Add(validFor),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
@@ -294,15 +301,15 @@ func TestW_SSL_WildcardAndLegacyS(t *testing.T) {
 }
 
 // DP5: the daily renewal asks Certbot for a new certificate only for those
-// issued by Turbo that expire in less than 30 days, and puts it in use
-// without restarting.
+// issued by Turbo that are due (of 90 days, with less than 30 left), and
+// puts it in use without restarting.
 func TestW_SSL_Renewal(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
 	sites := map[string]time.Duration{"soon.test": 10 * 24 * time.Hour, "later.test": 60 * 24 * time.Hour, "external.test": 5 * 24 * time.Hour}
 	for s, validFor := range sites {
 		os.MkdirAll(dir+s+"/@", 0755)
-		writeTestCertificate(t, dir+s+"/", validFor, s)
+		writeAgedTestCertificate(t, dir+s+"/", 90*24*time.Hour-validFor, validFor, s)
 	}
 	updateSettings(false)
 	globalMutex.Lock()
@@ -350,7 +357,7 @@ func TestW_SSL_RenewalSubdomains(t *testing.T) {
 	os.MkdirAll(dir+"r.test/@", 0755)
 	for _, sub := range []string{"manual", "old"} {
 		os.MkdirAll(dir+"r.test/"+sub+"/@", 0755)
-		writeTestCertificate(t, dir+"r.test/"+sub+"/", 10*24*time.Hour, sub+".r.test")
+		writeAgedTestCertificate(t, dir+"r.test/"+sub+"/", 80*24*time.Hour, 10*24*time.Hour, sub+".r.test")
 	}
 	writeTestCertificate(t, dir+"r.test/", 60*24*time.Hour, "r.test")
 	os.MkdirAll(dir+"turbo.certificates/r.test/archive/old.r.test", 0700) // Issued before, in the domain's folder

@@ -157,6 +157,18 @@ func (w *scriptStderr) flush() {
 	w.pending, w.dropping = w.pending[:0], false
 }
 
+// logLine is what a program wrote in several lines, as Certbot does, as one line for an attribute of the log: its line
+// breaks and runs of blanks are one space and, if it is longer than maxScriptLine, its middle is left out, as the reason
+// of a failure is at its start (what Certbot answers) or at its end (an error of Python).
+func logLine(text string) string {
+	line := strings.Join(strings.Fields(strings.ToValidUTF8(text, "\uFFFD")), " ")
+	if len(line) <= maxScriptLine {
+		return line
+	}
+	start, end := line[:maxScriptLine/2], line[len(line)-maxScriptLine/2:]
+	return strings.ToValidUTF8(start, "") + " [...] " + strings.ToValidUTF8(end, "")
+}
+
 // aggregatedLog writes lines that anyone can make the server write, one per connection or per frame (a failed TLS
 // handshake, a bogus HTTP/2 preface, a GOAWAY with an error, a protocol error, a client gone from a CGI…), as
 // warnings: the first of each kind at once, and those that follow within aggregatedLogInterval counted, and written

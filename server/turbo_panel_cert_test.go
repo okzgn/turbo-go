@@ -173,7 +173,7 @@ func TestN04_PanelCertificateRenewal(t *testing.T) {
 	dir, _, _, certbotLog := panelCertSetup(t, "ok")
 	os.MkdirAll(dir+"turbo.panel", 0700)
 	os.MkdirAll(dir+"turbo.certificates/turbo.panel", 0700)
-	writeTestCertificate(t, dir+"turbo.panel/", 10*24*time.Hour, "panel.test", "admin.panel.test")
+	writeAgedTestCertificate(t, dir+"turbo.panel/", 80*24*time.Hour, 10*24*time.Hour, "panel.test", "admin.panel.test")
 	withGlobalLock(func() { panelCertEmail = "admin@example.com" })
 	updateSettings(true)
 	renewCertificates()

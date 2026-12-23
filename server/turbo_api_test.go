@@ -66,7 +66,7 @@ func TestB9_RHTWithoutRT(t *testing.T) {
 	}
 }
 
-// H20: "Delete SSL" deletes the certificate even when it is older than 75 days.
+// H20: "Delete SSL" deletes the certificate files whatever they hold: those of more than 75 days were kept.
 func TestB9_DeleteOldCertificate(t *testing.T) {
 	dir := initForTest(t)
 	for _, name := range []string{"fullchain.pem", "privkey.pem"} {

@@ -33,6 +33,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -929,7 +930,8 @@ var (
 )
 
 // panelCertificateLook is what the files of <sites>/turbo.panel/ say: the dates and sizes of fullchain.pem and
-// privkey.pem and, if they changed from what was known when they were looked at, the certificate they hold.
+// privkey.pem and, if they changed from what was known when they were looked at, the certificate they hold. The zero
+// value is that they aren't there.
 type panelCertificateLook struct {
 	stamp  string
 	loaded bool
@@ -937,26 +939,66 @@ type panelCertificateLook struct {
 	err    error
 }
 
-// lookAtPanelCertificate looks at the panel's certificate files, and loads them unless their stamp is
-// knownStamp. It doesn't need the global lock.
+// unreadableStamp is the stamp of the panel's certificate files when neither can be looked at, which isn't that of files
+// that aren't there ("").
+const unreadableStamp = "unreadable"
+
+// lookAtPanelCertificate looks at the panel's certificate files, and loads them unless their stamp is knownStamp. It
+// doesn't need the global lock. Files that aren't there take the certificate out of use, so it has to be certain, as for
+// the folder of a site (siteFolderGone): their folder can be listed and has neither, or the sites directory doesn't have
+// it. Any other answer (permissions, I/O, a link that leads nowhere, a network share that doesn't answer, whose errors
+// Windows also gives as "not found") says nothing about them: it was taken as their absence, and left the panel without
+// HTTPS.
 func lookAtPanelCertificate(baseDir string, knownStamp string) panelCertificateLook {
-	return lookAtPanelCertificateWith(baseDir, knownStamp, siteDirStat, func(dir string) (*tls.Certificate, error) {
+	look := lookAtPanelCertificateWith(baseDir, knownStamp, siteDirStat, func(dir string) (*tls.Certificate, error) {
 		cert, err := certificatePairLoad(dir+certFileName, dir+keyFileName)
 		return &cert, err
 	})
+	if look.stamp == unreadableStamp && os.IsNotExist(look.err) {
+		switch listed, err := panelCertificateListed(baseDir); {
+		case err != nil:
+			look.err = err
+		case !listed:
+			return panelCertificateLook{}
+		}
+	}
+	return look
 }
 
-// lookAtPanelCertificateWith is lookAtPanelCertificate with stat and load: diskStat and diskCertificate, with the
-// global lock, take what the look of its holder read before taking it.
+// panelCertificateListed reports whether the folder of the panel's certificate has any of its files, by its listing and
+// that of the sites directory.
+func panelCertificateListed(baseDir string) (bool, error) {
+	listings := folderListings{}
+	if listed, err := listings.has(baseDir, panelCertDirName); err != nil || !listed {
+		return false, err
+	}
+	for _, name := range []string{certFileName, keyFileName} {
+		if listed, err := listings.has(baseDir+panelCertDirName+"/", name); err != nil || listed {
+			return listed, err
+		}
+	}
+	return false, nil
+}
+
+// lookAtPanelCertificateWith is lookAtPanelCertificate with stat and load, and without telling files that aren't there
+// from those that can't be looked at: diskStat and diskCertificate, with the global lock, take what the look of its
+// holder read before taking it.
 func lookAtPanelCertificateWith(baseDir string, knownStamp string, stat func(string) (os.FileInfo, error), load func(string) (*tls.Certificate, error)) panelCertificateLook {
 	dir := baseDir + panelCertDirName + "/"
 	var look panelCertificateLook
+	var statErr error
 	for _, name := range []string{certFileName, keyFileName} {
 		if info, err := stat(dir + name); err == nil {
 			look.stamp += strconv.FormatInt(info.ModTime().UnixNano(), 10) + "/" + strconv.FormatInt(info.Size(), 10) + ";"
+		} else {
+			statErr = err
 		}
 	}
-	if look.stamp != knownStamp && look.stamp != "" {
+	switch look.stamp {
+	case "":
+		look.stamp, look.loaded, look.err = unreadableStamp, true, statErr
+	case knownStamp:
+	default:
 		look.cert, look.err = load(dir)
 		look.loaded = true
 	}
@@ -973,38 +1015,40 @@ func loadPanelCertificate(baseDir string) {
 // the global lock.
 func applyPanelCertificate(baseDir string, look panelCertificateLook) {
 	dir := baseDir + panelCertDirName + "/"
-	stamp := look.stamp
-	if stamp == panelCertificateStamp {
+	if look.stamp != "" && look.stamp != panelCertificateStamp && !look.loaded { // The stamp in use changed after the look: read them now
+		look = lookAtPanelCertificate(baseDir, panelCertificateStamp)
+	}
+	if look.stamp == panelCertificateStamp {
 		return
 	}
-	if stamp != "" && !look.loaded { // The stamp in use changed after the look: read them now
-		look = lookAtPanelCertificate(baseDir, "")
-	}
-	if stamp != "" && look.err != nil {
-		// A pair that can't be loaded (a renewal half copied, a key that can't be read yet) changes nothing: the
-		// certificate in use, if any, stays, as a site's does (it was dropped, and the panel left without HTTPS), and
-		// the files are read again at every look until they can be loaded (unloadableStampMark). Warned once.
-		if unloadable := unloadableStampMark + stamp; panelCertificateStamp != unloadable {
+	if look.err != nil {
+		// A pair that can't be loaded (a renewal half copied, a key that can't be read yet), or not even looked at
+		// (unreadableStamp), changes nothing: the certificate in use, if any, stays, as a site's does (it was dropped,
+		// and the panel left without HTTPS), and the files are read again at every look until they can be loaded
+		// (unloadableStampMark). Warned once.
+		if unloadable := unloadableStampMark + look.stamp; panelCertificateStamp != unloadable {
 			panelCertificateStamp = unloadable
-			if panelCertificate != nil {
+			switch unreadable := look.stamp == unreadableStamp; {
+			case unreadable && panelCertificate != nil:
+				slog.Warn("The panel's certificate files can't be looked at: the certificate in use stays", "folder", dir, "error", look.err)
+			case unreadable:
+				slog.Warn("The panel's certificate files can't be looked at: not used", "folder", dir, "error", look.err)
+			case panelCertificate != nil:
 				slog.Warn("The panel's certificate files changed and can't be loaded: the certificate in use stays", "folder", dir, "error", look.err)
-			} else {
+			default:
 				slog.Warn("Panel certificate invalid or incomplete: not used", "folder", dir, "error", look.err)
 			}
 		}
 		return
 	}
-	panelCertificateStamp = stamp
-	var cert *tls.Certificate
-	if stamp != "" {
-		cert = look.cert
-		slog.Info("Panel certificate in use", "names", strings.Join(certificateNames(cert), ","))
+	if look.stamp != "" {
+		slog.Info("Panel certificate in use", "names", strings.Join(certificateNames(look.cert), ","))
 	} else if panelCertificate != nil {
 		slog.Info("Panel certificate removed", "folder", dir)
 	}
-	panelCertificate = cert
+	panelCertificate, panelCertificateStamp = look.cert, look.stamp
 	publishCertificates()
-	if cert != nil && servers[0] != nil && !httpsListening.Load() {
+	if panelCertificate != nil && servers[0] != nil && !httpsListening.Load() {
 		safeServerStart(servers[0], tlsConfig) // Opens httpsAddr (:443), also with no site on HTTPS
 	}
 }
@@ -1034,7 +1078,17 @@ func loadSiteCertificate(siteKey string, siteDir string) error {
 		return err
 	}
 	setSiteCertificate(siteKey, cert)
+	recordCertificate(siteKey, cert, nil)
 	return nil
+}
+
+// recordCertificate notes in the state of a site ("C") what its certificate files gave now that they were read (cert and
+// err), unless an error of Certbot waits there to be answered. The state was that of the files there were when
+// turbo.config was applied, and the panel went by it. Callers hold the global lock.
+func recordCertificate(siteKey string, cert *tls.Certificate, err error) {
+	if settings := siteSSLConfig[siteKey]; settings != nil && !settings.certificate.failed {
+		settings.certificate = certificateStateIn(cert, err)
+	}
 }
 
 // activeSiteFolders are the folders of the active sites and subdomains, by site key ("sub.example.com" for a
@@ -1081,6 +1135,7 @@ func loadPendingCertificates() {
 				return
 			}
 			setSiteCertificate(siteKey, &cert)
+			recordCertificate(siteKey, &cert, nil)
 			if servers[0] != nil && !httpsListening.Load() {
 				safeServerStart(servers[0], tlsConfig) // Opens httpsAddr (:443), as enabling HTTPS does
 			}
@@ -1097,6 +1152,10 @@ var siteCertificateStamps = make(map[string]string)
 // the files themselves, so the next look reads them again.
 const unloadableStampMark = "unloadable:"
 
+// missingStampMark is the stamp kept for the certificate files of a site that are no longer there, while its
+// certificate stays in use: nor is it the stamp of any files, so those that come back are read, also if they are the same.
+const missingStampMark = "missing"
+
 // certificateFilesStamp is the dates and sizes of the certificate files (fullchain.pem and privkey.pem) of a folder,
 // "" without them.
 func certificateFilesStamp(dir string) string {
@@ -1112,8 +1171,8 @@ func certificateFilesStamp(dir string) string {
 // refreshSiteCertificates reads again the certificate of each site with HTTPS on whose files changed since they
 // were looked at (a renewal outside Turbo, or files copied by hand), as the panel's: it was read only when
 // turbo.config was applied, and a renewal wasn't seen until Turbo restarted. The files are looked at, and read,
-// without the global lock. A pair that can't be loaded (a new chain whose key hasn't come yet) leaves the
-// certificate in use, and one is put in use only if nothing changed the site's certificate meanwhile.
+// without the global lock. A pair that can't be loaded (a new chain whose key hasn't come yet), or that is no longer
+// there, leaves the certificate in use, and one is put in use only if nothing changed the site's certificate meanwhile.
 func refreshSiteCertificates() {
 	type inUse struct {
 		folder, stamp string
@@ -1130,15 +1189,24 @@ func refreshSiteCertificates() {
 	})
 	for siteKey, site := range sites {
 		stamp := certificateFilesStamp(site.folder)
-		if stamp == site.stamp || stamp == "" { // Without its files, the one in use stays
+		if stamp == "" {
+			stamp = missingStampMark
+		}
+		if stamp == site.stamp {
 			continue
 		}
-		cert, err := certificatePairLoad(site.folder+certFileName, site.folder+keyFileName)
+		var cert tls.Certificate
+		err := os.ErrNotExist
+		if stamp != missingStampMark {
+			cert, err = certificatePairLoad(site.folder+certFileName, site.folder+keyFileName)
+		}
 		withGlobalLock(func() {
 			if siteCertificates[siteKey] != site.cert || siteCertificateStamps[siteKey] != site.stamp || !httpsEnabled(siteKey) {
 				return // It changed meanwhile: the next look sees it
 			}
+			recordCertificate(siteKey, &cert, err) // What "Create SSL" would find, also when the one in use stays
 			switch {
+			case stamp == missingStampMark: // The one in use stays
 			case err != nil:
 				// Not kept as the stamp of files that were read: they are read again at every look until they can be
 				// loaded, as what makes them readable (the owner or the permissions of a key copied by a renewal
@@ -1220,7 +1288,7 @@ func (look *diskLook) expiry(path string) {
 }
 
 // removeDeferred removes the files that the lock's holder decided to delete, once the lock is released, and reports
-// the answer if one of them can't be removed (with undo already run). One that is already gone counts as removed.
+// the answer if they can't be (deleteTogether: none is then, and undo has already run).
 // lockedCheckLooking and withDiskLook call it when they release the lock: no caller of theirs has to remember.
 // Callers don't hold the global lock.
 func (look *diskLook) removeDeferred() string {
@@ -1229,16 +1297,51 @@ func (look *diskLook) removeDeferred() string {
 	}
 	removals := look.removals
 	look.removals = nil
-	for _, path := range removals {
-		if err := siteFileRemove(path); err != nil && !os.IsNotExist(err) {
-			slog.Error("A certificate file can't be deleted: nothing changes", "file", path, "error", err)
-			if look.undo != nil {
-				withGlobalLock(look.undo)
+	if deleteTogether(removals...) == nil {
+		return ""
+	}
+	if look.undo != nil {
+		withGlobalLock(look.undo)
+	}
+	return look.failure
+}
+
+// deleteTogether deletes files that are of no use apart, a certificate and its key: every one, or none, and then it
+// returns why. They are moved aside first, next to their place, and deleted once all have been; if one can't be moved or
+// deleted (another program has it open, on Windows; it is a mount of its own, on Linux), they go back. Deleted one after
+// the other, the certificate was gone when its key couldn't be deleted: the log said that nothing changed, and at the next
+// start there was no HTTPS. One already gone counts as deleted. What is left aside if Turbo is stopped meanwhile is
+// deleted at the next start, as any ".tmp" of a certificate (cleanInterruptedWork).
+func deleteTogether(paths ...string) error {
+	aside := "." + strconv.FormatInt(time.Now().UnixNano(), 36) + ".tmp"
+	var moved []string
+	giveUp := func(err error) error {
+		outcome := "A certificate can't be deleted: nothing changes"
+		for _, path := range moved {
+			if backErr := renameFile(path+aside, path); backErr != nil {
+				outcome = "A certificate can't be deleted"
+				slog.Error("A certificate file moved aside can't go back: rename it by hand before Turbo starts again, which would delete it", "file", path+aside, "to", path, "error", backErr)
 			}
-			return look.failure
+		}
+		slog.Error(outcome, "error", err)
+		return err
+	}
+	for _, path := range paths {
+		if err := renameFile(path, path+aside); err == nil {
+			moved = append(moved, path)
+		} else if !os.IsNotExist(err) {
+			return giveUp(err)
 		}
 	}
-	return ""
+	for i := len(moved) - 1; i >= 0; i-- { // The key first: once it is gone, the certificate is too
+		if err := siteFileRemove(moved[i] + aside); err != nil && !os.IsNotExist(err) {
+			if i == len(moved)-1 { // None is deleted yet
+				return giveUp(err)
+			}
+			slog.Warn("A certificate was deleted, but one of its files is left aside: Turbo tries again when it starts", "file", moved[i]+aside, "error", err)
+		}
+	}
+	return nil
 }
 
 // stat looks at a path. Callers don't hold the global lock.
@@ -1249,12 +1352,21 @@ func (look *diskLook) stat(path string) {
 	}
 }
 
-// certificate looks at a site folder's certificate files and loads them. Callers don't hold the global lock.
+// certificate looks at a site folder's certificate files and, if both are there, loads them. Callers don't hold the
+// global lock.
 func (look *diskLook) certificate(siteDir string) {
-	if _, done := look.certificates[siteDir]; !done {
-		cert, err := certificatePairLoad(siteDir+certFileName, siteDir+keyFileName)
-		look.certificates[siteDir] = lookedCertificate{&cert, err}
+	if _, done := look.certificates[siteDir]; done {
+		return
 	}
+	for _, path := range []string{siteDir + certFileName, siteDir + keyFileName} {
+		look.stat(path)
+		if err := look.stats[path].err; err != nil { // Not there, as in the sites without one: there is nothing to read
+			look.certificates[siteDir] = lookedCertificate{err: err}
+			return
+		}
+	}
+	cert, err := certificatePairLoad(siteDir+certFileName, siteDir+keyFileName)
+	look.certificates[siteDir] = lookedCertificate{&cert, err}
 }
 
 // siteFiles looks at the certificate files of a site folder, and loads them if withCertificate.
@@ -1274,11 +1386,12 @@ func (look *diskLook) siteFolders(baseDir string, domain string, subdomain strin
 	look.stat(folder + publicDirName)
 }
 
-// siteSection looks at what a site's section of turbo.config has the validators look at: its certificate files
-// (loaded if HTTPS is on) and the executables of its preprocessors.
+// siteSection looks at what a site's section of turbo.config has the validators look at: its certificate, for "C" and
+// for HTTPS, and the executables of its preprocessors.
 func (look *diskLook) siteSection(baseDir string, domain string, subdomain string, settings map[string]interface{}) {
 	if ssl, isMap := settings["!"].(map[string]interface{}); isMap {
-		look.siteFiles(baseDir+siteFolder(domain, subdomain), httpsSetting(ssl["S"]))
+		_, withState := ssl["C"]
+		look.siteFiles(baseDir+siteFolder(domain, subdomain), withState || httpsSetting(ssl["S"]))
 	}
 	preprocessorEntries, _ := settings["?"].(map[string]interface{})
 	for _, entry := range preprocessorEntries {
@@ -1339,8 +1452,8 @@ func diskCertificateExpiry(path string) (time.Time, error) {
 	return certificateExpiry(path)
 }
 
-// removeFiles deletes files for the holder of the global lock: with a look, once the lock is released (by
-// lockedCheckLooking or withDiskLook, with removeDeferred), and if one can't be removed, undo puts back what the
+// removeFiles deletes files for the holder of the global lock, all or none (deleteTogether): with a look, once the lock
+// is released (by lockedCheckLooking or withDiskLook, with removeDeferred), and if they can't be, undo puts back what the
 // holder changed, and failure is the answer;
 // without one, at once, and the error is returned before anything changes. Files already gone count as removed.
 // Callers hold the global lock.
@@ -1350,12 +1463,7 @@ func removeFiles(failure string, undo func(), paths ...string) error {
 		lookedDisk.failure, lookedDisk.undo = failure, undo
 		return nil
 	}
-	for _, path := range paths {
-		if err := siteFileRemove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return nil
+	return deleteTogether(paths...)
 }
 
 // withDiskLook runs f holding the global lock, with look for the validators it calls. What they decided to delete,
@@ -1377,18 +1485,36 @@ func siteFolder(domain string, subdomain string) string {
 	return changeWildcards(domain) + "/"
 }
 
-// certificateRenewBefore is how long before a certificate expires that Turbo renews it, and certbotFilesMaxAge
-// how old the files in Certbot's archive may be to be taken as the certificate it just issued.
+// certificateRenewBefore is how long before a certificate expires, at most, that Turbo renews it (certificateDueAt),
+// certificateWarnBefore how long before, at most, that the log says that one in use expires and isn't being renewed
+// (certificateExpiresSoon), and certbotFilesMaxAge how old the files in Certbot's archive may be to be taken as the
+// certificate it just issued.
 const (
 	certificateRenewBefore = 30 * 24 * time.Hour
+	certificateWarnBefore  = 14 * 24 * time.Hour
 	certbotFilesMaxAge     = 60 * time.Hour
 )
 
+// certificateDueAt is when a certificate is due for its renewal: when it has certificateRenewBefore left or, if that is
+// less, a third of its life (half, in one of less than ten days), as Let's Encrypt recommends and Certbot does. With 30
+// days for all, one of 45 was renewed two weeks after it was issued, and one of less than 30, in every daily pass.
+func certificateDueAt(leaf *x509.Certificate) time.Time {
+	life := max(0, leaf.NotAfter.Sub(leaf.NotBefore)) // Below 0 in one that never was valid
+	left := life / 3
+	if life < 10*24*time.Hour {
+		left = life / 2
+	}
+	return leaf.NotAfter.Add(-min(certificateRenewBefore, left))
+}
+
 // renewCertificates asks Certbot, one site at a time, to renew the certificates issued by Turbo (the site has
-// an e-mail and a folder in turbo.certificates) that expire in less than 30 days. It runs daily.
+// an e-mail and a folder in turbo.certificates) that are due (certificateDueAt), and writes in the log the ones that
+// can't be read, which are never due, and those in use that expire without being renewed (warnCertificatesEnding). It
+// runs at the start and daily.
 func renewCertificates() {
 	type renewal struct{ siteKey, certDir, siteDir, lineageDir string }
 	var candidates, due []renewal
+	renewing := make(map[string]bool) // The keys of the attempts of this pass (startCertbot)
 	var certificatesDir, panelDir string
 	var epoch uint64
 	panelCandidate := false
@@ -1422,16 +1548,23 @@ func renewCertificates() {
 		if !dirExists(site.certDir) && (site.lineageDir == "" || !dirExists(site.lineageDir)) {
 			continue
 		}
-		if expiry, err := certificateExpiry(site.siteDir + certFileName); err == nil && time.Until(expiry) < certificateRenewBefore {
+		switch leaf, err := certificateInFile(site.siteDir + certFileName); {
+		case err == nil && !time.Now().Before(certificateDueAt(leaf)):
 			due = append(due, site)
+			renewing[site.siteKey] = true
+		case err != nil && !os.IsNotExist(err): // Not there, it was deleted: there is nothing to renew
+			slog.Warn("The certificate of a site can't be read, so it isn't renewed: put it right, or create it again", "site", site.siteKey, "error", err)
 		}
 	}
-	panelDue := false
 	if panelCandidate && dirExists(certificatesDir+panelCertDirName) {
-		if expiry, err := certificateExpiry(panelDir + certFileName); err == nil && time.Until(expiry) < certificateRenewBefore {
-			panelDue = true
+		switch leaf, err := certificateInFile(panelDir + certFileName); {
+		case err == nil && !time.Now().Before(certificateDueAt(leaf)):
+			renewing[panelCertDirName] = true
+		case err != nil && !os.IsNotExist(err):
+			slog.Warn("The panel's certificate can't be read, so it isn't renewed: put it right, or create it again", "error", err)
 		}
 	}
+	warnCertificatesEnding(renewing)
 	for _, site := range due {
 		withGlobalLock(func() {
 			if epoch == certSitesEpoch { // Else the sites directory changed (setM): these folders are of the one left
@@ -1440,7 +1573,7 @@ func renewCertificates() {
 			}
 		})
 	}
-	if panelDue {
+	if renewing[panelCertDirName] {
 		withGlobalLock(func() {
 			if epoch == certSitesEpoch {
 				slog.Info("Renewing the panel certificate")
@@ -1450,22 +1583,77 @@ func renewCertificates() {
 	}
 }
 
+// warnCertificatesEnding writes in the log the certificates in use that have expired, and those that expire soon
+// (certificateExpiresSoon) and aren't in renewing, the keys of the attempts of this pass, whose failure is written as it
+// comes (certificateNotIssued): one put by hand, or of a site whose e-mail was removed, expired without a word. One
+// whose names are all served with another certificate (publishCertificates) isn't in use.
+func warnCertificatesEnding(renewing map[string]bool) {
+	now := time.Now()
+	ending := make(map[string]time.Time) // Site key, or panelCertDirName -> when its certificate expires
+	withReadLock(func() {
+		served := make(map[*tls.Certificate]bool)
+		if byName := certificatesByName.Load(); byName != nil {
+			for _, cert := range *byName {
+				served[cert] = true
+			}
+		}
+		look := func(key string, cert *tls.Certificate) {
+			if leaf := certificateLeaf(cert); leaf != nil && served[cert] && (now.After(leaf.NotAfter) || !renewing[key] && certificateExpiresSoon(leaf, now)) {
+				ending[key] = leaf.NotAfter
+			}
+		}
+		for siteKey, cert := range siteCertificates {
+			look(siteKey, cert)
+		}
+		look(panelCertDirName, panelCertificate)
+	})
+	for _, key := range sortedKeys(ending) {
+		what, attributes := "The certificate of a site", []any{"site", key}
+		if key == panelCertDirName {
+			what, attributes = "The panel's certificate", nil
+		}
+		attributes = append(attributes, expiryAttributes(ending[key])...)
+		if now.After(ending[key]) {
+			slog.Error(what+" has expired, and is still in use: browsers refuse it", attributes...)
+		} else {
+			slog.Warn(what+" expires soon, and Turbo isn't renewing it", attributes...)
+		}
+	}
+}
+
+// certificateExpiresSoon reports whether a certificate is so near its end that whoever renews it should have done it:
+// it has less than certificateWarnBefore left, or than a quarter of its life if that is less, as one of a few days is
+// renewed later.
+func certificateExpiresSoon(leaf *x509.Certificate, now time.Time) bool {
+	return leaf.NotAfter.Sub(now) < min(certificateWarnBefore, leaf.NotAfter.Sub(leaf.NotBefore)/4)
+}
+
+// expiryAttributes say in the log when a certificate expires, and the whole days left until then (below 0 once it has).
+func expiryAttributes(expiry time.Time) []any {
+	return []any{"expires", expiry.UTC().Format(time.RFC3339), "daysLeft", int(math.Floor(time.Until(expiry).Hours() / 24))}
+}
+
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
 }
 
-// certificateExpiry returns when the first certificate of a PEM file expires.
-func certificateExpiry(path string) (time.Time, error) {
+// certificateInFile returns the first certificate of a PEM file.
+func certificateInFile(path string) (*x509.Certificate, error) {
 	data, err := certificateFileRead(path) // #nosec G304 -- certificate file of a site, path under the sites directory chosen by the administrator (TURBO_DIR or M)
 	if err != nil {
-		return time.Time{}, err
+		return nil, err
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return time.Time{}, errors.New("no PEM certificate")
+		return nil, errors.New("no PEM certificate")
 	}
-	leaf, err := x509.ParseCertificate(block.Bytes)
+	return x509.ParseCertificate(block.Bytes)
+}
+
+// certificateExpiry returns when the first certificate of a PEM file expires.
+func certificateExpiry(path string) (time.Time, error) {
+	leaf, err := certificateInFile(path)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -1551,7 +1739,9 @@ func loadPanelCertSettings(settings map[string]interface{}) {
 }
 
 // panelCertSettingsJSON is PCE and PCA for "." of turbo.config and, for the panel (withStatus), "PCC": true with a
-// certificate in use, "WAIT" while Certbot issues it, or else false. Callers hold the global lock.
+// certificate in use that isn't due for its renewal and that its files still give, "WAIT" while Certbot issues it, or
+// else false. With one that had expired it was true too, and the panel offered to delete it, never to create it again.
+// Callers hold the global lock.
 func panelCertSettingsJSON(withStatus bool) string {
 	settings := ""
 	if panelCertEmail != "" {
@@ -1564,7 +1754,7 @@ func panelCertSettingsJSON(withStatus bool) string {
 		status := "false"
 		if certbotBusyWith(panelCertDirName) {
 			status = "\"WAIT\""
-		} else if panelCertificate != nil {
+		} else if certificateStateIn(panelCertificate, nil).current() && !strings.HasPrefix(panelCertificateStamp, unloadableStampMark) {
 			status = "true"
 		}
 		settings += ",\"PCC\":" + status
@@ -1612,9 +1802,11 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 		return false, certificateBeingIssued
 	}
 	if action == "0" {
+		// Files that can't be looked at (permissions, an I/O error) are there to be deleted, and the deletion says why it
+		// can't be done: the answer was that there were none, and the certificate was taken out of use
 		_, certErr := diskStat(panelDir + certFileName)
 		_, keyErr := diskStat(panelDir + keyFileName)
-		if certErr != nil && keyErr != nil {
+		if os.IsNotExist(certErr) && os.IsNotExist(keyErr) {
 			panelCertStatus = false
 			panelCertificate, panelCertificateStamp = nil, ""
 			publishCertificates()
@@ -1641,11 +1833,9 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 		return false, certificateWait("Please wait, certificate being processed")
 	}
 	hosts := panelOwnHosts()
-	if panelCertificate != nil && panelCertificateCovers(hosts) {
-		if expiry, err := diskCertificateExpiry(panelDir + certFileName); err == nil && time.Until(expiry) > certificateRenewBefore {
-			panelCertStatus = true
-			return true, "Panel certificate active"
-		}
+	if panelCertificate != nil && panelCertificateCovers(hosts) && certificateStateIn(diskCertificate(panelDir)).current() {
+		panelCertStatus = true
+		return true, "Panel certificate active"
 	}
 	if message, failed := panelCertStatus.(string); failed {
 		panelCertStatus = false
@@ -1746,12 +1936,17 @@ func obtainCertificate(domain string, certDir string, siteDir string) {
 			slog.Warn("Certificate issuance interrupted: the site was deleted", "site", domain)
 			return certbotJob{}, false
 		}
+		if settings.email == "" { // Removed while it waited for its turn, which stops the renewal (cfgE): Certbot ran with an empty one
+			slog.Warn("Certificate issuance interrupted: the site's e-mail was removed", "site", domain)
+			return certbotJob{}, false
+		}
 		return certbotJob{names: []string{domain}, email: settings.email, adapter: settings.adapter, webroot: siteDir + publicDirName, certDir: certDir, destDir: siteDir, site: true}, true
 	}, func(status interface{}) {
 		if settings, siteFound := siteSSLConfig[domain]; siteFound {
-			settings.certificate = certificateStateOf(status)
+			settings.certificate = certificateStateAfter(status, siteDir)
 		}
 		if status != true {
+			certificateNotIssued("Certificate not issued", status, siteDir, "site", domain)
 			return
 		}
 		if httpsEnabled(domain) { // A renewed certificate replaces the one in use, without restarting
@@ -1770,18 +1965,61 @@ func obtainPanelCertificate(certDir string, panelDir string) {
 		hosts := panelOwnHosts()
 		if len(hosts) == 0 {
 			panelCertStatus = "PA no longer has hosts of its own for the panel"
+			slog.Warn("Panel certificate issuance interrupted: PA no longer has hosts of its own for the panel")
+			return certbotJob{}, false
+		}
+		if panelCertEmail == "" { // PCE was removed from turbo.config while it waited for its turn: as in obtainCertificate
+			slog.Warn("Panel certificate issuance interrupted: its e-mail was removed")
 			return certbotJob{}, false
 		}
 		return certbotJob{names: hosts, email: panelCertEmail, adapter: panelCertAdapter, webroot: panelDir + acmeWebrootDirName, certDir: certDir, destDir: panelDir}, true
 	}, func(status interface{}) {
-		panelCertStatus = status
+		panelCertStatus = certificateStateAfter(status, panelDir).asSetting()
 		if status != true {
+			certificateNotIssued("Panel certificate not issued", status, panelDir, "hosts", strings.Join(panelOwnHosts(), ","))
 			return
 		}
 		panelCertificateStamp = "" // The new files: read before taking the lock (startCertbot)
 		applyPanelCertificate(sitesDir.Get(), lookAtPanelCertificateWith(sitesDir.Get(), "", diskStat, diskCertificate))
 		slog.Info("Panel certificate issued", "hosts", strings.Join(panelOwnHosts(), ","))
 	})
+}
+
+// certificateStateAfter is the state that an attempt of Certbot leaves (status, as finish of startCertbot gets it) for
+// the certificate of dir: why it failed or, with the new one in place, until when it counts. One that doesn't count even
+// then, as where the clock is months ahead, is answered as an error: the panel asks for a certificate every 5 s until it
+// has an answer, and each time another one would have been issued, up to the limit of Let's Encrypt. Callers hold the
+// global lock, with a look at the certificate.
+func certificateStateAfter(status interface{}, dir string) certificateState {
+	if status != true {
+		return certificateStateOf(status)
+	}
+	cert, err := diskCertificate(dir)
+	state := certificateStateIn(cert, err)
+	if state.current() {
+		return state
+	}
+	reason := "The certificate was issued, but by the clock of this system it is already due for its renewal: check the clock"
+	if err != nil {
+		reason = "The certificate was issued, but it can't be loaded: " + err.Error()
+	}
+	slog.Warn("The certificate just issued isn't active", "folder", dir, "reason", reason)
+	return certificateStateOf(reason)
+}
+
+// certificateNotIssued writes in the log (message) that an attempt of Certbot for the certificate of dir failed, why
+// (status, as finish of startCertbot gets it), and when the one there expires, if there is one. It was written nowhere: a
+// renewal could fail every day for the month that it has, and it was known once the certificate had expired. An attempt
+// that Turbo cancels because it stops hasn't failed. Callers hold the global lock, with a look at the certificate.
+func certificateNotIssued(message string, status interface{}, dir string, attributes ...any) {
+	if certbotStopping.Load() {
+		return
+	}
+	if expiry, err := diskCertificateExpiry(dir + certFileName); err == nil {
+		attributes = append(attributes, expiryAttributes(expiry)...)
+	}
+	reason, _ := status.(string)
+	slog.Warn(message, append(attributes, "reason", logLine(reason))...)
 }
 
 // startCertbot starts a Certbot attempt for key (a site, or the panel) if none is running. prepare reads, with
@@ -1821,12 +2059,15 @@ func startCertbot(key string, prepare func() (certbotJob, bool), finish func(sta
 			// Cancelled when Turbo stops; a certificate it puts in place is put whole, as installCertificate doesn't look at
 			// the context
 			status := runCertbot(timeoutCtx, job)
-			var issued *diskLook // The files just installed, read before taking the lock that puts them in use
+			// Read before taking the lock: the files just installed, to put them in use or, after a failure, when the
+			// certificate that stays there expires, for the log
+			look := newDiskLook()
 			if status == true {
-				issued = newDiskLook()
-				issued.siteFiles(job.destDir, true)
+				look.siteFiles(job.destDir, true)
+			} else {
+				look.expiry(job.destDir + certFileName)
 			}
-			withDiskLook(issued, func() {
+			withDiskLook(look, func() {
 				currentCertDomain = ""
 				if epoch != certSitesEpoch { // Issued in the folders of the sites directory left (setM): nothing here changes
 					if status == true {
@@ -1965,11 +2206,58 @@ func keepSubdomainLineages(certDir string, site string) {
 	}
 }
 
+// certbotFailure is why a run of Certbot that ended with err failed: what Certbot wrote, or that it wrote nothing, and
+// whether its time (limit) ran out. It is the answer of the panel and what the log says: one whose time ran out before
+// it wrote anything gave an empty one.
+func certbotFailure(timeoutCtx context.Context, limit time.Duration, output []byte, err error) string {
+	written := strings.TrimSpace(string(output))
+	if errors.Is(timeoutCtx.Err(), context.DeadlineExceeded) {
+		reason := "Certbot didn't end within its time limit (" + limit.String() + ") and was stopped"
+		if written != "" {
+			reason += ". It had written: " + written
+		}
+		return reason
+	}
+	if written == "" {
+		return "Certbot failed and wrote nothing: " + err.Error()
+	}
+	return string(output)
+}
+
+// certificateFolderProblem is what keeps new certificate files from being put in dir, the folder of a site or the
+// panel's, or nil: a file of more bytes than a long chain has is written there, next to their place, and removed.
+func certificateFolderProblem(dir string) error {
+	file, err := createTempFile(dir, certFileName+".*.tmp") // Created anew (O_EXCL, 0600): an existing file or link is never used
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(make([]byte, 16<<10))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if removeErr := os.Remove(file.Name()); err == nil {
+		err = removeErr
+	}
+	return err
+}
+
 // runCertbot runs Certbot for job and moves the new certificate to job.destDir. It returns true, or why it
-// failed (Certbot's output when Certbot fails).
+// failed (Certbot's output when Certbot fails), never an empty text.
 func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
-	if _, err := certbotCommand(timeoutCtx, "--version").CombinedOutput(); err != nil {
-		return "Certbot is not installed"
+	limit := certbotTimeLimitFor(job)
+	if output, err := certbotCommand(timeoutCtx, "--version").CombinedOutput(); err != nil {
+		switch {
+		case errors.Is(err, exec.ErrNotFound):
+			return "Certbot is not installed"
+		case len(output) == 0 && timeoutCtx.Err() == nil: // It didn't even start: the Python of its folder is gone…
+			return "Certbot can't be run: " + err.Error()
+		}
+		return "Certbot can't be run: " + certbotFailure(timeoutCtx, limit, output, err) // As the one of snap, under the reference unit of systemd
+	}
+	// Before asking for a certificate: that its files can't be written was found out once it was issued, it was thrown
+	// away, and each daily renewal issued another one, up to Let's Encrypt's limit of certificates for the same names.
+	if err := certificateFolderProblem(job.destDir); err != nil {
+		return "The certificate wasn't asked for, as its files can't be written in their folder: " + err.Error()
 	}
 	if job.site {
 		keepSubdomainLineages(job.certDir, job.names[0])
@@ -1979,7 +2267,7 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 	// hours, refused the next sites issued in a row.
 	for _, previous := range []string{"archive", "live", "renewal"} {
 		if err := os.RemoveAll(job.certDir + "/" + previous); err != nil {
-			return "Error emptying the previous certificate directory"
+			return "Error emptying the previous certificate directory: " + err.Error()
 		}
 	}
 	// Nor one for each site: Certbot's folder of each site gets the account of its e-mail that another site's Certbot
@@ -2022,14 +2310,14 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 			os.RemoveAll(job.certDir + "/accounts")       // #nosec G104 -- best effort: Certbot's own error is the answer
 			os.RemoveAll(strings.TrimSuffix(shared, "/")) // #nosec G104 -- as above
 		}
-		return string(cmdOutput)
+		return certbotFailure(timeoutCtx, limit, cmdOutput, err)
 	}
 	copyACMEAccounts(job.certDir+"/accounts/", shared) // The account it made, for the next sites
 
 	archiveDir := job.certDir + "/archive/"
 	archiveEntries, err := os.ReadDir(archiveDir)
 	if err != nil {
-		return "Certificate directory unreadable when obtaining it"
+		return "Certificate directory unreadable when obtaining it: " + err.Error()
 	}
 	var fullchainPath string
 	var privkeyPath string
@@ -2068,18 +2356,17 @@ var renameFile = os.Rename
 // moveFile moves a file with renameFile and, where a rename can't (the folder of the site is in another volume than
 // Certbot's: a mount point, or a link to another disk), copies it there (written whole next to its place, 0600, and
 // then renamed: writeFileAtomic) and removes the original. Every new certificate was lost there, each attempt issuing
-// another one.
+// another one. The error is the copy's: that of the rename may be only that the volume is another one.
 func moveFile(from string, to string) error {
-	renameErr := renameFile(from, to)
-	if renameErr == nil {
+	if renameFile(from, to) == nil {
 		return nil
 	}
 	data, err := os.ReadFile(from) // #nosec G304 -- a file that Certbot just wrote in Turbo's certificates directory
 	if err != nil {
-		return renameErr
+		return err
 	}
 	if err = writeFileAtomic(to, data); err != nil {
-		return renameErr
+		return err
 	}
 	os.Remove(from) // #nosec G104 -- its copy is in place; Certbot's folder is emptied before the next attempt
 	return nil
@@ -2097,23 +2384,23 @@ func installCertificate(chainPath string, keyPath string, dir string) interface{
 		os.Remove(newChain) // #nosec G104 -- best effort: what failed is what the caller reports
 		os.Remove(newKey)   // #nosec G104 -- as above
 	}
-	if moveFile(chainPath, newChain) != nil {
-		return "'Fullchain' can't be moved when obtaining it"
+	if err := moveFile(chainPath, newChain); err != nil {
+		return "'Fullchain' can't be moved when obtaining it: " + err.Error()
 	}
-	if moveFile(keyPath, newKey) != nil {
+	if err := moveFile(keyPath, newKey); err != nil {
 		discard()
-		return "'Privkey' can't be moved when obtaining it"
+		return "'Privkey' can't be moved when obtaining it: " + err.Error()
 	}
 	if _, err := tls.LoadX509KeyPair(newChain, newKey); err != nil {
 		discard()
 		return "The new certificate can't be loaded: " + err.Error()
 	}
 	previousKey, previousErr := os.ReadFile(key) // #nosec G304 -- the key of a site's or the panel's folder, to put back
-	if renameFile(newKey, key) != nil {
+	if err := renameFile(newKey, key); err != nil {
 		discard()
-		return "'Privkey' can't be put in place when obtaining it"
+		return "'Privkey' can't be put in place when obtaining it: " + err.Error()
 	}
-	if renameFile(newChain, chain) != nil {
+	if err := renameFile(newChain, chain); err != nil {
 		switch {
 		case previousErr == nil:
 			if err := writeFileAtomic(key, previousKey); err != nil {
@@ -2123,7 +2410,7 @@ func installCertificate(chainPath string, keyPath string, dir string) interface{
 			os.Remove(key) // #nosec G104 -- there was no certificate: none, as before the attempt
 		}
 		discard()
-		return "'Fullchain' can't be put in place when obtaining it"
+		return "'Fullchain' can't be put in place when obtaining it: " + err.Error()
 	}
 	return true
 }

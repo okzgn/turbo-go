@@ -34,8 +34,8 @@ func TestR6_V12a_EmptyEmailStopsTheRenewal(t *testing.T) {
 	if code, body := send("/admin:inside:cfgE?s=localhost&d=&a=" + url.QueryEscape("admin@example.test")); code != 200 || body != "E-mail saved" {
 		t.Fatalf("cfgE with an e-mail: %d %q", code, body)
 	}
-	// With the e-mail, a certificate issued by Turbo that expires in less than 30 days is renewed
-	writeTestCertificate(t, dir+"localhost/", 24*time.Hour, "localhost")
+	// With the e-mail, a certificate issued by Turbo that is due is renewed
+	writeAgedTestCertificate(t, dir+"localhost/", 89*24*time.Hour, 24*time.Hour, "localhost")
 	os.MkdirAll(dir+"turbo.certificates/localhost", 0700)
 	renewCertificates()
 	waitIdle()
@@ -59,7 +59,7 @@ func TestR6_V12a_EmptyEmailStopsTheRenewal(t *testing.T) {
 	if code, body := send("/admin:inside:cfgE?s=localhost&d=&a="); code != 400 || body != "E-mail unchanged" {
 		t.Errorf("cfgE with an empty value, without an e-mail: %d %q; expected 400 \"E-mail unchanged\"", code, body)
 	}
-	writeTestCertificate(t, dir+"localhost/", 24*time.Hour, "localhost")
+	writeAgedTestCertificate(t, dir+"localhost/", 89*24*time.Hour, 24*time.Hour, "localhost")
 	renewCertificates()
 	waitIdle()
 	if after := calls(); after != before {

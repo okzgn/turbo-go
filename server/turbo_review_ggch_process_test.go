@@ -215,7 +215,7 @@ func TestGGCH_H10_ALineageInTheFolderOfTheDomainMovesOn(t *testing.T) {
 	if err := os.MkdirAll(lineage, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeTestCertificate(t, dir+"localhost/www/", 10*24*time.Hour, "www.localhost") // Due for its renewal
+	writeAgedTestCertificate(t, dir+"localhost/www/", 80*24*time.Hour, 10*24*time.Hour, "www.localhost") // Due for its renewal
 	withGlobalLock(func() { siteSSLConfig["www.localhost"].email = "admin@localhost.test" })
 	globalMutex.Lock()
 	siteSSLSettingCheckers["C"](false, "1", "localhost", "", "admin@localhost.test", "") // No pass of the renewals before

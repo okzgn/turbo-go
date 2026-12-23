@@ -5,7 +5,8 @@
 // uses the ACME account of its config folder, or makes one as Certbot does, and logs which
 // ("new <id>" or "existing <id>"); with FAKE_CERTBOT_REFUSE_ACCOUNT=<id> too, that account is
 // refused, as a deactivated one. With FAKE_CERTBOT_HOLD=<ms>, it leaves a child that keeps its
-// output open that long after it ends well, as a hook may.
+// output open that long after it ends well, as a hook may. With FAKE_CERTBOT_DATES=<age>,<left>,
+// the certificate has been valid for age and expires within left ("1h,144h"), and not 1h and 90 days.
 package main
 
 import (
@@ -42,7 +43,12 @@ func main() {
 		f.Close()
 	}
 	args := os.Args[1:]
+	mode := os.Getenv("FAKE_CERTBOT_MODE")
 	if len(args) > 0 && args[0] == "--version" {
+		if mode == "broken" { // Installed, and can't run: as the one of snap where its confinement isn't allowed
+			fmt.Println("Simulated failure: snap-confine has elevated permissions and is not confined but should be.")
+			os.Exit(46)
+		}
 		fmt.Println("certbot 9.9.9 (simulated)")
 		return
 	}
@@ -59,7 +65,16 @@ func main() {
 	if delay, err := time.ParseDuration(os.Getenv("FAKE_CERTBOT_DELAY") + "ms"); err == nil {
 		time.Sleep(delay)
 	}
-	if os.Getenv("FAKE_CERTBOT_MODE") != "ok" {
+	switch mode {
+	case "ok":
+	case "silent":
+		os.Exit(1)
+	case "refused": // In several lines, as Certbot says why the authority refused
+		fmt.Print("Saving debug log to /tmp/letsencrypt.log\nRequesting a certificate for ", strings.Join(domains, " and "), "\n\n",
+			"Certbot failed to authenticate some domains (authenticator: webroot). The Certificate Authority reported these problems:\n",
+			"  Domain: ", strings.Join(domains, " "), "\n  Type:   unauthorized\n  Detail: 192.0.2.1: Invalid response: 404\n\nSome challenges have failed.\n")
+		os.Exit(1)
+	default:
 		fmt.Println("Simulated failure: Requested domain is not a FQDN")
 		os.Exit(1)
 	}
@@ -93,12 +108,17 @@ func main() {
 	dir := filepath.Join(cfgDir, "archive", strings.ReplaceAll(domain, "*", "_"))
 	os.MkdirAll(dir, 0700)
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	age, left := time.Hour, 90*24*time.Hour
+	if first, second, given := strings.Cut(os.Getenv("FAKE_CERTBOT_DATES"), ","); given {
+		age, _ = time.ParseDuration(first)
+		left, _ = time.ParseDuration(second)
+	}
 	tpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: domain},
 		DNSNames:     domains,
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(90 * 24 * time.Hour),
+		NotBefore:    time.Now().Add(-age),
+		NotAfter:     time.Now().Add(left),
 	}
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	kb := x509.MarshalPKCS1PrivateKey(key)

@@ -121,7 +121,7 @@ func TestV25R_S5_NoDeletionWhileCertbotWorks(t *testing.T) {
 	if code, body, _ := post(base, "/admin:inside:cfgE?s=localhost&d=&a="+url.QueryEscape("admin@example.test"), tok); code != 200 {
 		t.Fatalf("cfgE: %d %q", code, body)
 	}
-	writeTestCertificate(t, dir+"localhost/", 24*time.Hour, "localhost") // Due for renewal
+	writeAgedTestCertificate(t, dir+"localhost/", 89*24*time.Hour, 24*time.Hour, "localhost") // Due for renewal
 	os.MkdirAll(dir+"turbo.certificates/localhost", 0700)
 	renewCertificates()
 	globalMutex.RLock()

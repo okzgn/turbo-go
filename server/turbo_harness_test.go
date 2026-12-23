@@ -124,6 +124,7 @@ func resetTestState(dir string) {
 	clear(sessionDeadlines)
 	publishDeniedIPs(map[string]int64{}) // With its /64s, which a test's denial of an IPv6 would leave behind
 	configFileStamp = configStamp{}
+	panelCertStatus = false // Why the last attempt failed is kept until it is answered: the next test would get this one's
 	globalMutex.Unlock()
 	certbotStopping.Store(false) // Certbot starts again, also after a test that stopped it (stopCertbot)
 	certbotContextMutex.Lock()
@@ -476,7 +477,9 @@ func rawGet(base, host, path string) (*http.Response, string, error) {
 }
 
 // useFakeCertbot puts the fake Certbot in the PATH and returns the file where
-// it logs each invocation. Mode "ok" issues a self-signed certificate.
+// it logs each invocation. Mode "ok" issues a self-signed certificate; "refused"
+// fails as when the authority refuses it, in several lines, "silent" without
+// writing anything, "broken" even with --version, and any other in one line.
 func useFakeCertbot(t *testing.T, mode string) string {
 	t.Helper()
 	logf := filepath.ToSlash(filepath.Join(t.TempDir(), "certbot.log"))
