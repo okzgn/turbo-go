@@ -97,9 +97,11 @@ pairs:                          u32 count, then for each: u32 length, name, u32 
   this before it starts (its head and the length of its first chunk) gets a 500, and one that breaks it later is cut,
   with a line in the log. An error status without a body is answered with the site's template, without the worker's
   headers that describe a body (`Content-Encoding`, `Content-Range`, `Content-Disposition`, `ETag`,
-  `Last-Modified`) and with its others, `Cache-Control` among them: this a CGI doesn't get. The body of a status that
-  has none (204, 304) is read and dropped. The status is the one of the answer: a header named `Status` is one more
-  header, not the status that a CGI gives with it.
+  `Last-Modified`) and with its others, `Cache-Control` among them: this a CGI doesn't get. The status is the one of
+  the answer: a header named `Status` is one more header, not the status that a CGI gives with it.
+- An answer needs no `Content-Length`. With one, no more bytes than it declares go out: the rest is read and dropped,
+  as is the body of a status that has none (204, 304). With fewer bytes than it declares, the answer is cut. The log
+  says which script it was, at most once a minute, and the worker is used again in every case.
 - A worker reads a whole request before it answers, writes only the protocol to its standard output (its messages go
   to its standard error, which Turbo's log takes, grouped), and ends when its input closes.
 

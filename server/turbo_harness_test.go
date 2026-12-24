@@ -222,7 +222,7 @@ func notedTestHooks() []testHook {
 		hookOf("certRetryDelay", &certRetryDelay), hookOf("certbotDNSTimeLimit", &certbotDNSTimeLimit),
 		hookOf("certbotTimeLimit", &certbotTimeLimit), hookOf("certbotWaitDelay", &certbotWaitDelay),
 		hookOf("cgiBodyBudget", &cgiBodyBudget), hookOf("cgiBodyFileBudgetMin", &cgiBodyFileBudgetMin),
-		hookOf("cgiOutputLimits", &cgiOutputLimits), hookOf("foldRewrites", &foldRewrites),
+		hookOf("cgiOutputLimits", &cgiOutputLimits), hookOf("cgiTempFile", &cgiTempFile), hookOf("foldRewrites", &foldRewrites),
 		hookOf("http2WriteByteTimeout", &http2WriteByteTimeout), hookOf("httpsAddr", &httpsAddr),
 		hookOf("httpsRetryDelay", &httpsRetryDelay), hookOf("ipReferenceLimit", &ipReferenceLimit),
 		hookOf("passwordHashSlots", &passwordHashSlots), hookOf("shutdownGrace", &shutdownGrace),

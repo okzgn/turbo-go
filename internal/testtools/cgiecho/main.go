@@ -5,7 +5,9 @@
 // bigheader=<bytes>, a header line of that size. With after=<ms> it keeps
 // running that long after writing, with its output open. With raw=1 it
 // only writes, as is, the content of the requested script (SCRIPT_FILENAME):
-// any CGI response, headers included. With big=<bytes> it responds with
+// any CGI response, headers included; and with again=<n>, n lines more after
+// it, 20 ms apart. With done=<path> it creates that file once it has written
+// all of it. With big=<bytes> it responds with
 // that many bytes, in chunks (a large streaming output, for the tests of the
 // CGIs' output and the manual stability test). With child=<ms> it leaves a child
 // that inherits its output, waits that long and creates the file childmark=<path>;
@@ -14,7 +16,9 @@
 // to it before the file. With
 // procstatus=1 it writes the Cap* lines of /proc/self/status (Linux). With
 // env=<NAME,NAME…> it also writes those variables. With stderr=<n> it writes n
-// lines to its standard error, as a PHP with log_errors.
+// lines to its standard error, as a PHP with log_errors. With early=1 it writes
+// its headers and a line before it reads its body. With whole=<path> it creates
+// that file when its input ends: it takes what it read for the whole body.
 package main
 
 import (
@@ -45,6 +49,16 @@ func main() {
 		if script, err := os.Open(os.Getenv("SCRIPT_FILENAME")); err == nil {
 			io.Copy(os.Stdout, script)
 			script.Close()
+		}
+		again, _ := strconv.Atoi(q.Get("again"))
+		for ; again > 0; again-- {
+			time.Sleep(20 * time.Millisecond)
+			if _, err := io.WriteString(os.Stdout, "again\n"); err != nil {
+				return // No one takes it
+			}
+		}
+		if done := q.Get("done"); done != "" {
+			os.WriteFile(done, nil, 0644)
 		}
 		return
 	}
@@ -80,6 +94,10 @@ func main() {
 		child.Stdin = os.Stdin
 		child.Start()
 	}
+	early := q.Get("early") != ""
+	if early { // Its answer starts before it reads its body
+		fmt.Print("Content-Type: text/plain\r\n\r\nearly\n")
+	}
 	if ms, err := strconv.Atoi(q.Get("sleep")); err == nil {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		if mark := q.Get("mark"); mark != "" {
@@ -87,6 +105,13 @@ func main() {
 		}
 	}
 	n, _ := io.Copy(io.Discard, os.Stdin)
+	if whole := q.Get("whole"); whole != "" {
+		os.WriteFile(whole, nil, 0644)
+	}
+	if early {
+		fmt.Printf("BODY_BYTES=%d\n", n)
+		return
+	}
 	for _, line := range q["header"] {
 		fmt.Print(line + "\r\n")
 	}

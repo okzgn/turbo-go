@@ -30,9 +30,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -215,10 +217,18 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 			releaseCGISlot(slotKeys)
 		}
 		releaseBody() // No one reads it any more: the mode has returned, and its process has ended
-		if completed {
-			output.finish() // What is left reaches the client, the slot already free
-		} else {
+		if !completed {
 			output.abort() // Cut (the client went away, or WT ran out): nothing more is written
+			return
+		}
+		if output.finish() != nil { // What is left reaches the client, the slot already free
+			panic(customNetHttp.ErrAbortHandler) // Not all of it did: cut, so that it doesn't look complete
+		}
+		if !output.lengthReached(request.Method, basePath+requestPath) {
+			// Its client gets what there is of it, and sees it cut. Over HTTP/2 it ended as if it were whole, with fewer
+			// bytes than it declared, which closes the connection of a client that counts them (nghttp2: curl).
+			_ = customNetHttp.NewResponseController(responseWriter).Flush()
+			panic(customNetHttp.ErrAbortHandler)
 		}
 	}()
 	withoutPanelCredentials(request)
@@ -476,6 +486,9 @@ func (output *cgiOutput) stopWaitingLocked() {
 type cgiOutput struct {
 	customNetHttp.ResponseWriter // cgiResponseWriter: the headers the CGI may set, and the client's writer
 
+	declared     int64              // The Content-Length of its headers, once written: no more goes out (-1, none)
+	bodyless     bool               // Its status has no body (bodylessStatus): none of it goes out
+	written      int64              // The bytes of body that its script has written, also those that don't go out
 	limits       cgiOutputLimitSet  // cgiOutputLimits when the response started
 	client       string             // limiterKey of its client
 	network      string             // The /48 of its client in IPv6 (cgiOutputNetworkKey)
@@ -513,7 +526,7 @@ var errCGIOutputWaitLimit = errors.New("the response was cut: its client already
 
 // newCGIOutput is the output of a CGI for the client at ip (an address, as ipAddr gives it); cancel ends the CGI.
 func newCGIOutput(w customNetHttp.ResponseWriter, ip string, cancel context.CancelFunc) *cgiOutput {
-	output := &cgiOutput{ResponseWriter: w, client: limiterKey(ip), network: cgiOutputNetworkKey(ip), cancel: cancel, done: make(chan struct{})}
+	output := &cgiOutput{ResponseWriter: w, declared: -1, client: limiterKey(ip), network: cgiOutputNetworkKey(ip), cancel: cancel, done: make(chan struct{})}
 	output.more = sync.NewCond(&output.mutex)
 	output.joinShares()
 	cgiSlots.mutex.Lock()
@@ -568,20 +581,90 @@ func (output *cgiOutput) onDiskLocked() int64 {
 	return size
 }
 
-// Write keeps a copy of p to be sent: in memory while this response, its client and all of them are within their
-// limits (a response with nothing waiting always gets a chunk in), else at the end of its temporary files, while
-// within its limits; else it waits until the client takes some. A response that would wait while its client already
-// has its share of CGIs waiting is cut, and its CGI ended.
+// bodylessStatus reports whether an answer with a status has no body: neither what its script writes of one nor its
+// length go out. (Both modes refuse a 1xx, which has none either: it isn't an answer.)
+func bodylessStatus(code int) bool {
+	return code == 204 || code == 304
+}
+
+// declaredLength is the length that the headers of an answer declare for its body, or -1: without a Content-Length, with
+// more than one, or with one that isn't a length. Go takes "+4" or "-0" as a number, but sends it as written; and one
+// that no body has (beyond an int64), it refuses, and sends over HTTP/1 all the same.
+func declaredLength(header customNetHttp.Header) int64 {
+	lengths := header.Values("Content-Length")
+	if len(lengths) != 1 || !onlyDigits(lengths[0]) {
+		return -1
+	}
+	length, err := strconv.ParseInt(lengths[0], 10, 64)
+	if err != nil {
+		return -1
+	}
+	return length
+}
+
+// WriteHeader writes the headers of the answer, and takes from them what goes out of its body, for every mode: as many
+// bytes as they declare, and none with a status that has no body. The rest of what the script writes is dropped, and the
+// script goes on to its end (outgoingLocked). The server refuses a write that goes beyond: over HTTP/1, whole, with what
+// did fit of it, so that a short answer came empty; over HTTP/2 the first bytes went out, beyond what was declared, which
+// closes the connection of a client that counts them (nghttp2: curl) with its other requests. And a CGI was killed at
+// its next write: one that answered 204 at once, and went on, halfway through its work.
+func (output *cgiOutput) WriteHeader(code int) {
+	output.ResponseWriter.WriteHeader(code) // cgiResponseWriter, which drops what isn't a length
+	output.mutex.Lock()
+	defer output.mutex.Unlock()
+	output.declared, output.bodyless = declaredLength(output.Header()), bodylessStatus(code)
+}
+
+// outgoingLocked counts p among what the script has written, and returns the part of it that goes out. Callers hold
+// output.mutex.
+func (output *cgiOutput) outgoingLocked(p []byte) []byte {
+	before := output.written
+	output.written += int64(len(p))
+	if output.bodyless {
+		return nil
+	}
+	if output.declared >= 0 {
+		return p[:min(int64(len(p)), max(output.declared-before, 0))]
+	}
+	return p
+}
+
+// lengthReached reports whether the script wrote all that the headers of its answer declare, and warns, once a minute for
+// each script, when it wrote another length: neither its client nor the log said why its answer came cut, or broke its
+// connection. The headers of an answer to HEAD declare the length of the one to GET.
+func (output *cgiOutput) lengthReached(method string, script string) bool {
+	output.mutex.Lock()
+	declared, written := output.declared, output.written
+	output.mutex.Unlock()
+	if declared < 0 || written == declared || method == "HEAD" {
+		return true
+	}
+	problem := "The answer of a script is longer than the Content-Length it declares, and the rest of it isn't sent"
+	if written < declared {
+		problem = "The answer of a script is shorter than the Content-Length it declares, and its client sees it cut"
+	}
+	if logDueOnceAMinute("length|" + strings.ToLower(script)) { // Where names have no case, a request can write it in any
+		slog.Warn(problem+" (reported once a minute)", "script", script, "declared", declared, "written", written)
+	}
+	return written > declared
+}
+
+// Write keeps a copy of what goes out of p (outgoingLocked), to be sent: in memory while this response, its client and
+// all of them are within their limits (a response with nothing waiting always gets a chunk in), else at the end of its
+// temporary files, while within its limits; else it waits until the client takes some. A response that would wait while
+// its client already has its share of CGIs waiting is cut, and its CGI ended.
 func (output *cgiOutput) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
+	taken := len(p) // Also what doesn't go out
+	output.mutex.Lock()
+	if p = output.outgoingLocked(p); len(p) == 0 {
+		output.mutex.Unlock()
+		return taken, nil
 	}
 	size := int64(len(p))
 	keep := func() {
 		output.chunks = append(output.chunks, append([]byte(nil), p...)) // io.Copy reuses its buffer
 		output.pending += len(p)
 	}
-	output.mutex.Lock()
 admit:
 	for {
 		if output.err != nil {
@@ -651,8 +734,11 @@ admit:
 	}
 	output.more.Broadcast()
 	output.mutex.Unlock()
-	return len(p), nil
+	return taken, nil
 }
+
+// cgiTempFile creates the temporary files of the CGIs (a variable so that tests can give one that fails).
+var cgiTempFile = openCGITempFile
 
 // spill writes p at the end of the last temporary file, or of a new one when p doesn't fit in the last (segmentMax),
 // and reports whether it could. A chunk is never split: an empty file takes any. A new file that can't be created
@@ -665,7 +751,7 @@ func (output *cgiOutput) spill(p []byte) bool {
 		last = output.segments[count-1]
 	}
 	if last == nil || (!output.oneFile && last.written > 0 && last.written+size > output.limits.segmentMax()) {
-		file, err := openCGITempFile("turbo-cgi-output-*") // 0600, in Turbo's temporary folder, gone when closed
+		file, err := cgiTempFile("turbo-cgi-output-*") // 0600, in Turbo's temporary folder, gone when closed
 		if err != nil {
 			cgiErrorLog.Printf("Can't create a temporary file for the output of a CGI: %v", err)
 		}
@@ -783,8 +869,11 @@ func (output *cgiOutput) send() {
 			if read > 0 {
 				_, err = output.ResponseWriter.Write(buffer[:read])
 			}
-			if err == nil && readErr != nil && !errors.Is(readErr, io.EOF) {
-				err = readErr
+			if err == nil && int64(read) < fromFile { // The response is cut there (finish)
+				if err = readErr; errors.Is(err, io.EOF) { // The file is shorter than what was written to it
+					err = io.ErrUnexpectedEOF
+				}
+				cgiErrorLog.Printf("Can't read the temporary file of the output of a CGI: %v", err)
 			}
 			output.mutex.Lock()
 			output.unflushed = output.unflushed || read > 0
@@ -889,14 +978,18 @@ func (output *cgiOutput) end() {
 	output.leaveShares()
 }
 
-// finish waits until all the output is sent, or writing to the client failed: the CGI is done, and no longer counts
-// among those that wait for their client while the rest reaches it.
-func (output *cgiOutput) finish() {
+// finish waits until all the output is sent, or can't be: the CGI is done, and no longer counts among those that wait for
+// their client while the rest reaches it. It returns why a part of it wasn't sent: its client went away, or let the time
+// to write it run out, or its temporary file couldn't be read. A response that ended without the rest looked complete.
+func (output *cgiOutput) finish() error {
 	output.mutex.Lock()
 	output.closed = true
 	output.notWaitingLocked()
 	output.mutex.Unlock()
 	output.end()
+	output.mutex.Lock()
+	defer output.mutex.Unlock()
+	return output.err
 }
 
 // abort drops what wasn't sent and waits until the sender stops writing: the response was cut, and the handler,
@@ -968,10 +1061,11 @@ var cgiTempVariables = []string{"TMPDIR", "TEMP", "TMP"}
 
 // cgiResponseWriter is what a CGI's answer is written to. How the response is framed is the server's: the
 // hop-by-hop headers a CGI may write (Transfer-Encoding, Connection and the like) are dropped, and so is a
-// Content-Length given more than once, which would leave the client, or a proxy, unable to tell where the
-// response ends, and a header value with control characters, which would make it unreadable. The headers of vary
-// are added to the CGI's Vary: set before the CGI, they would take its place, as the site's headers do. hostPages says
-// that the answer comes through the CGI host, whose own error pages (its 500 and its 504) are Turbo's.
+// Content-Length given more than once, or that isn't a length (declaredLength), which would leave the client, or a
+// proxy, unable to tell where the response ends, and a header value with control characters, which would make it
+// unreadable. The headers of vary are added to the CGI's Vary: set before the CGI, they would take its place, as the
+// site's headers do. hostPages says that the answer comes through the CGI host, whose own error pages (its 500 and its
+// 504) are Turbo's.
 type cgiResponseWriter struct {
 	customNetHttp.ResponseWriter
 	vary      []string
@@ -992,8 +1086,10 @@ func (w cgiResponseWriter) WriteHeader(code int) {
 	if w.hostPages && header.Get("Content-Security-Policy") == customNetHttp.TurboErrorCSP {
 		withoutBodyHeaders(header)
 	}
-	if lengths := header.Values("Content-Length"); len(lengths) > 1 || len(lengths) == 1 && !onlyDigits(lengths[0]) {
-		header.Del("Content-Length") // Go takes "+4" or "-0" as a number, but would send it as written
+	// The length of a status that has no body goes too. Over HTTP/1 Go drops it; over HTTP/2 it went out, and its client
+	// took the answer for a cut one, or closed the connection (curl, with a 204).
+	if declaredLength(header) < 0 || bodylessStatus(code) {
+		header.Del("Content-Length")
 	}
 	for name, values := range header {
 		kept := values[:0]
@@ -1208,7 +1304,7 @@ func bufferedRequestBodyOf(keys []string, body io.Reader, expected int64) (io.Re
 		}
 		block *= 2
 	}
-	file, err := openCGITempFile("turbo-cgi-*")
+	file, err := cgiTempFile("turbo-cgi-*")
 	if err != nil {
 		release()
 		return nil, 0, nil, cgiBodyFileError{err}

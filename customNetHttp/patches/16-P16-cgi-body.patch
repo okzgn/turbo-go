@@ -1,0 +1,50 @@
+diff --git a/a.server.cgi.host.go b/a.server.cgi.host.go
+index 41ac2f5..e2deae2 100644
+--- a/a.server.cgi.host.go
++++ b/a.server.cgi.host.go
+@@ -241,8 +241,11 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+ 	cmd.Env = env
+ 	cmd.Stderr = h.stderr()
+ 	cmd.WaitDelay = time.Second // don't wait for children that keep the input open
++	// turbo:P16: if the body can't be read whole, the CGI ends before its input does (see 0.turbo.cgi.go)
++	var input *turboCGIInput
+ 	if req.ContentLength != 0 {
+-		cmd.Stdin = req.Body
++		input = newTurboCGIInput(req.Body, req.ContentLength)
++		cmd.Stdin = input
+ 	}
+ 	// turbo:P12: the output is read separately and the process goes in a group of its own (a Job Object on
+ 	// Windows): when the context expires the whole group is killed, and if the CGI ends, the processes it left
+@@ -265,6 +268,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+ 		return
+ 	}
+ 	group.started(cmd)
++	input.started(func() { // turbo:P16
++		group.kill()
++		cmd.Process.Kill() // Also where it has no group to kill (Windows, without its Job Object)
++	})
+ 	if hook := testHookStartProcess; hook != nil {
+ 		hook(cmd.Process)
+ 	}
+@@ -344,6 +351,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+ 	if ctx.Err() != nil { // turbo:P14: the client went away before the headers of the CGI, which was ended: no one to answer, and no error of the CGI
+ 		panic(ErrAbortHandler)
+ 	}
++	if err := input.failed(); err != nil { // turbo:P16: it was ended, whatever it wrote
++		internalError(fmt.Errorf("cgi: the body of the request couldn't be read whole: %w", err))
++		return
++	}
+ 	if headerLines == 0 || !sawBlankLine {
+ 		internalError(fmt.Errorf("cgi: no headers"))
+ 		return
+@@ -398,6 +409,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+ 	if ctx.Err() != nil { // turbo:P12: cut off when the time ran out or because the client went away: it mustn't look complete
+ 		panic(ErrAbortHandler)
+ 	}
++	if err := input.failed(); err != nil { // turbo:P16: ended after its headers: nor does this look complete
++		h.printf("cgi: the body of the request couldn't be read whole: %v", err)
++		panic(ErrAbortHandler)
++	}
+ }
+ 
+ func (h *CgiHandler) printf(format string, v ...any) {

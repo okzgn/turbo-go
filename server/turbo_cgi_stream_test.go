@@ -48,7 +48,7 @@ func (w *flushRecorder) flushes() []string {
 func TestRP3_Stream_QuietCGIFlushed(t *testing.T) {
 	client := &flushRecorder{header: customNetHttp.Header{}}
 	output := newCGIOutput(client, "192.0.2.47", nil)
-	t.Cleanup(output.finish)
+	t.Cleanup(func() { output.finish() })
 	if _, err := output.Write([]byte("event: first\n\n")); err != nil {
 		t.Fatal(err)
 	}

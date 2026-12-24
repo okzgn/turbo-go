@@ -155,7 +155,7 @@ func TestRP2_V1_FileNeverExceedsItsLimit(t *testing.T) {
 	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 64 << 10, budget: 64 << 20, fileMax: 1 << 20, fileBudget: 1 << 30})
 	client := newTestClientWriter(nil, 200*time.Microsecond) // Slower than the CGI
 	output := newCGIOutput(client, "192.0.2.10", nil)
-	t.Cleanup(output.finish) // Also when the test fails: finish can run twice
+	t.Cleanup(func() { output.finish() }) // Also when the test fails: finish can run twice
 	var written bytes.Buffer
 	chunk := make([]byte, 16<<10) // What the CGI host writes at a time
 	for i := 0; written.Len() < 16<<20; i++ {

@@ -616,17 +616,14 @@ func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err
 		reqMsg(job.output, int(status))
 		return true, nil
 	}
+	// What its status, or the length that it declares, doesn't take of its body is read and dropped (cgiOutput), and the
+	// worker kept
 	job.output.WriteHeader(int(status))
-	// A status without a body (204, 304) takes none: what the worker sends is read and dropped, and the worker kept
-	var body io.Writer = job.output
-	if status == 204 || status == 304 {
-		body = io.Discard
-	}
 	for chunk != 0 {
 		if chunk > dxMaxChunk {
 			return true, errDXProtocol
 		}
-		if _, err := io.CopyN(body, worker.reader, int64(chunk)); err != nil {
+		if _, err := io.CopyN(job.output, worker.reader, int64(chunk)); err != nil {
 			return true, err
 		}
 		if chunk, err = readU32(); err != nil {

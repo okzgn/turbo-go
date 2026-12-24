@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -140,8 +141,8 @@ func TestN47_CGIErrorsWithTemplate(t *testing.T) {
 
 // FuzzCGIResponse: whatever a CGI writes as its answer (cgiecho with raw=1 writes the script file as it is),
 // the client gets a well-formed HTTP/1.1 response with a status of 200-599, a single Server header and no CR or
-// LF inside a header; an answer without a line break gets the 500 of the template; nothing panics, and the
-// server keeps serving.
+// LF inside a header; its body is the CGI's, as far as its headers say (all that it declares, and cut if there is
+// less); an answer without a line break gets the 500 of the template; nothing panics, and the server keeps serving.
 func FuzzCGIResponse(f *testing.F) {
 	for _, seed := range []string{
 		"Content-Type: text/plain\r\n\r\nhola",
@@ -156,8 +157,12 @@ func FuzzCGIResponse(f *testing.F) {
 		"Bad name: x\r\nContent-Type: text/plain\r\n\r\n",
 		"Server: other\r\nContent-Type: text/plain\r\n\r\n",
 		"Content-Type: text/plain\r\nContent-Length: 2\r\n\r\nabcdef",
+		"Content-Type: text/plain\r\nContent-Length: 0\r\n\r\nabcdef",
+		"Content-Type: text/plain\r\nContent-Length: 10\r\n\r\nabcdef",
+		"Content-Type: text/plain\r\nContent-Length: 99999999999999999999\r\n\r\nabcdef",
 		"Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
 		"Status: 204\r\nContent-Type: text/plain\r\n\r\nbody",
+		"Status: 304\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nbody",
 		"Content-Type: text/plain\r\nX-Long: " + strings.Repeat("a", 17000) + "\r\n\r\n",
 		"\r\n\r\n",
 		"",
@@ -190,7 +195,7 @@ func FuzzCGIResponse(f *testing.F) {
 		base, errLog = startServerAs(f, nextAddress)
 	}
 	addr := strings.TrimPrefix(base, "http://")
-	request := func(t *testing.T, path string) (*http.Response, string) {
+	request := func(t *testing.T, path string) (response *http.Response, body string, cut error) {
 		dialer := &net.Dialer{}
 		if aliases {
 			dialer.LocalAddr = &net.TCPAddr{IP: nextAddress()}
@@ -201,11 +206,11 @@ func FuzzCGIResponse(f *testing.F) {
 		io.WriteString(conn, "GET "+path+" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
 		if err != nil {
-			return nil, err.Error()
+			return nil, err.Error(), nil
 		}
-		body, _ := io.ReadAll(res.Body) // A body shorter than the CGI's Content-Length is the CGI's fault
+		read, err := io.ReadAll(res.Body)
 		res.Body.Close()
-		return res, string(body)
+		return res, string(read), err
 	}
 	f.Fuzz(func(t *testing.T, output []byte) {
 		if len(output) > 128<<10 {
@@ -214,7 +219,7 @@ func FuzzCGIResponse(f *testing.F) {
 		if err := os.WriteFile(script, output, 0644); err != nil {
 			t.Fatal(err)
 		}
-		res, body := request(t, "/x.cgi?raw=1")
+		res, body, cut := request(t, "/x.cgi?raw=1")
 		if res == nil {
 			t.Fatalf("CGI output %q: unreadable response: %s", output, body)
 		}
@@ -231,16 +236,39 @@ func FuzzCGIResponse(f *testing.F) {
 				}
 			}
 		}
+		if !isTemplate(body, strconv.Itoa(res.StatusCode)) {
+			sent, whole := bodyWritten(output), true
+			if res.StatusCode == 204 || res.StatusCode == 304 {
+				sent = nil
+			} else if declared := res.ContentLength; declared >= 0 {
+				whole = declared <= int64(len(sent))
+				sent = sent[:min(declared, int64(len(sent)))]
+			}
+			if body != string(sent) || (cut == nil) != whole {
+				t.Errorf("CGI output %q: %d with Content-Length %q and the body %q, cut: %v; expected %q, whole: %v", output, res.StatusCode, res.Header.Get("Content-Length"), body, cut, sent, whole)
+			}
+		}
 		if !bytes.Contains(output, []byte("\n")) && (res.StatusCode != 500 || !isTemplate(body, "500")) {
 			t.Errorf("CGI output without line breaks %q: %d %q; expected the 500 of the template", output, res.StatusCode, body)
 		}
 		if log := errLog.String(); strings.Contains(log, "panic") {
 			t.Fatalf("CGI output %q: panic in the server:\n%s", output, log)
 		}
-		if res, body := request(t, "/"); res == nil || res.StatusCode != 200 || body != "hello" {
+		if res, body, _ := request(t, "/"); res == nil || res.StatusCode != 200 || body != "hello" {
 			t.Fatalf("after the CGI output %q, the site answers %v %q", output, res, body)
 		}
 	})
+}
+
+// bodyWritten is what the output of a CGI has after its headers, which end at its first empty line.
+func bodyWritten(output []byte) []byte {
+	for {
+		line, rest, found := bytes.Cut(output, []byte("\n"))
+		if !found || len(bytes.TrimSuffix(line, []byte("\r"))) == 0 {
+			return rest
+		}
+		output = rest
+	}
 }
 
 // N83: the framing of a response is Turbo's: the hop-by-hop headers a CGI writes (Transfer-Encoding,

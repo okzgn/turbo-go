@@ -1,0 +1,623 @@
+package server
+
+// Review of v2.5.5: the answer of a script and what it says of itself. Its Content-Length (M4), the body of a status
+// that has none (B26), and an answer, or the body of a request, that can't be read back from its temporary file (B25).
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptrace"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"turbo/customNetHttp"
+)
+
+// r255Written is an answer as its script writes it.
+type r255Written struct {
+	status int    // 0: it says none, which is a 200
+	length string // The Content-Length that it declares; "", none
+	body   int    // The bytes of body that it writes
+}
+
+// r255ScriptsSite makes localhost run its .cgi with cgiecho and its .dx with dxecho, and starts the servers of Turbo.
+func r255ScriptsSite(t *testing.T) (string, map[string]r255Server) {
+	t.Helper()
+	dir := initForTest(t)
+	for extension, program := range map[string]string{"cgi": toolPath("cgiecho"), "dx": "dx>" + toolPath("dxecho")} {
+		if applied, answer := lockedCheck(func() (bool, string) {
+			return subdomainContentCheckers["?"](true, map[string]interface{}{extension: program}, false, "localhost", "")
+		}); !applied {
+			t.Fatal(answer)
+		}
+		if err := os.WriteFile(dir+"localhost/@/x."+extension, []byte("the script"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { stopPreprocessorModes(time.Second) })
+	previous := maxBodySize.Load()
+	maxBodySize.Store(5 << 20)
+	t.Cleanup(func() { maxBodySize.Store(previous) })
+	return dir, r255Servers(t)
+}
+
+// r255Script writes a script of a mode (cgi or dx) that answers as written says, and returns what to ask for.
+func r255Script(t *testing.T, dir string, mode string, name string, written r255Written) string {
+	t.Helper()
+	text, path := "the script", "/"+name+"."+mode
+	if mode == "cgi" { // The file is the answer
+		text = "Content-Type: text/plain\r\n"
+		if written.status != 0 {
+			text += "Status: " + strconv.Itoa(written.status) + "\r\n"
+		}
+		if written.length != "" {
+			text += "Content-Length: " + written.length + "\r\n"
+		}
+		text += "\r\n" + strings.Repeat("x", written.body)
+		path += "?raw=1"
+	} else {
+		query := url.Values{"chunks": {"1"}, "size": {strconv.Itoa(written.body)}}
+		if written.body == 0 {
+			query.Set("chunks", "0")
+		}
+		if written.status != 0 {
+			query.Set("status", strconv.Itoa(written.status))
+		}
+		if written.length != "" {
+			query.Set("header", "Content-Length: "+written.length)
+		}
+		path += "?" + query.Encode()
+	}
+	if err := os.WriteFile(dir+"localhost/@/"+name+"."+mode, []byte(text), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// r255ErrorLines is where the lines of the errors of the CGIs go until the test ends.
+func r255ErrorLines(t *testing.T) *syncBuffer {
+	t.Helper()
+	lines := &syncBuffer{}
+	previous := cgiErrorLog.Writer()
+	cgiErrorLog.SetOutput(lines)
+	t.Cleanup(func() { cgiErrorLog.SetOutput(previous) })
+	return lines
+}
+
+// r255Get asks a server for a path of localhost. opened is whether it took a new connection.
+func r255Get(server r255Server, method string, path string) (response *http.Response, body string, opened bool, err error) {
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { opened = !got.Reused }})
+	request, _ := http.NewRequestWithContext(ctx, method, server.base+path, nil)
+	request.Host = "localhost"
+	if response, err = server.client.Do(request); err != nil {
+		return nil, "", opened, err
+	}
+	defer response.Body.Close()
+	text, err := io.ReadAll(response.Body)
+	return response, string(text), opened, err
+}
+
+// M4: an answer has the bytes that its Content-Length declares, however many more its script writes, and its connection
+// goes on. Over HTTP/1 the write that went beyond was refused whole, with what did fit of it: a short answer came empty,
+// and a long one without its last piece. Over HTTP/2 the first ones went out, beyond what was declared.
+func TestR255_M4_WhatIsDeclaredIsWhatIsSent(t *testing.T) {
+	dir, servers := r255ScriptsSite(t)
+	lines := r255ErrorLines(t)
+	connections := map[string]int{}
+	for _, method := range []string{"GET", "HEAD"} {
+		for i, test := range []struct {
+			what    string
+			written r255Written
+			sent    int
+		}{
+			{"a byte more", r255Written{length: "10", body: 11}, 10},
+			{"a byte more, in many writes", r255Written{length: "100000", body: 100001}, 100000},
+			{"many more", r255Written{length: "10", body: 300000}, 10},
+			{"a body after declaring none", r255Written{length: "0", body: 5}, 0},
+			{"as many", r255Written{length: "10", body: 10}, 10},
+			{"none", r255Written{length: "0"}, 0},
+			{"a length that no body has", r255Written{length: "99999999999999999999", body: 5}, 5},
+		} {
+			for _, mode := range []string{"cgi", "dx"} {
+				path := r255Script(t, dir, mode, "sent"+strconv.Itoa(i), test.written)
+				for protocol, server := range servers {
+					what := fmt.Sprintf("%s, %s, %s, %s", protocol, mode, method, test.what)
+					response, body, opened, err := r255Get(server, method, path)
+					if opened {
+						connections[protocol]++
+					}
+					if err != nil {
+						t.Errorf("%s: %d bytes, and %v", what, len(body), err)
+						continue
+					}
+					sent := test.sent
+					if method == "HEAD" {
+						sent = 0
+					}
+					if response.StatusCode != 200 || len(body) != sent {
+						t.Errorf("%s: %d with %d bytes; expected 200 with %d", what, response.StatusCode, len(body), sent)
+					}
+					if length := response.Header.Get("Content-Length"); length != test.written.length && len(test.written.length) < 19 {
+						t.Errorf("%s: Content-Length %q; expected its script's, %s", what, length, test.written.length)
+					}
+				}
+			}
+		}
+		if text := lines.String(); method == "GET" && text != "" { // Over HTTP/2 a HEAD ends with its headers, and lets go of its script
+			t.Errorf("errors of the CGIs: %q; expected none", text)
+		}
+	}
+	for protocol, count := range connections {
+		if count > 1 {
+			t.Errorf("%s: %d connections; expected that the first one went on", protocol, count)
+		}
+	}
+}
+
+// r255Client is a client of an output that takes everything.
+type r255Client struct {
+	header customNetHttp.Header
+	status int
+	mutex  sync.Mutex
+	body   bytes.Buffer
+}
+
+func (client *r255Client) Header() customNetHttp.Header { return client.header }
+func (client *r255Client) WriteHeader(status int)       { client.status = status }
+func (client *r255Client) Write(p []byte) (int, error) {
+	client.mutex.Lock()
+	defer client.mutex.Unlock()
+	return client.body.Write(p)
+}
+
+// M4: whatever the pieces that a script writes its answer in, what goes out is its beginning, and every write is taken.
+func TestR255_M4_InWhateverPieces(t *testing.T) {
+	const text = "0123456789ab"
+	for _, status := range []int{200, 204, 304, 404} {
+		for declared := -1; declared <= len(text)+1; declared++ {
+			for cuts := 0; cuts < 1<<(len(text)-1); cuts += 7 { // A cut after each byte whose bit is set
+				client := &r255Client{header: customNetHttp.Header{}}
+				output := newCGIOutput(client, "203.0.113.9", nil)
+				expected := text
+				if declared >= 0 {
+					output.Header().Set("Content-Length", strconv.Itoa(declared))
+					expected = text[:min(declared, len(text))]
+				}
+				if status == 204 || status == 304 {
+					expected = ""
+				}
+				output.WriteHeader(status)
+				for from, to := 0, 1; to <= len(text); to++ {
+					if to == len(text) || cuts&(1<<(to-1)) != 0 {
+						if n, err := output.Write([]byte(text[from:to])); n != to-from || err != nil {
+							t.Fatalf("%d declaring %d, cut as %b: a write of %d bytes: %d, %v", status, declared, cuts, to-from, n, err)
+						}
+						from = to
+					}
+				}
+				output.finish()
+				if sent := client.body.String(); sent != expected || client.status != status {
+					t.Fatalf("%d declaring %d, cut as %b: %d with %q; expected %q", status, declared, cuts, client.status, sent, expected)
+				}
+			}
+		}
+	}
+	checkCGIOutputsEnded(t)
+}
+
+// r255Stream is an answer as it came over HTTP/2.
+type r255Stream struct {
+	fields map[string]string
+	data   int    // Its bytes of body
+	end    string // "whole", or how it was cut
+}
+
+// r255Streams asks for some paths of localhost over one HTTP/2 connection, all at once, and returns their answers.
+func r255Streams(t *testing.T, server r255Server, paths ...string) []*r255Stream {
+	t.Helper()
+	h := dialH2(t, strings.TrimPrefix(server.base, "https://"))
+	decoder := customNetHttp.NewDecoder(4096, nil)
+	answers, streams := make([]*r255Stream, len(paths)), map[uint32]*r255Stream{}
+	for i, path := range paths {
+		var fields bytes.Buffer
+		for _, field := range [][2]string{{":method", "GET"}, {":scheme", "https"}, {":path", path}, {":authority", "localhost"}} {
+			hpackLiteral(&fields, field[0], field[1])
+		}
+		answers[i] = &r255Stream{fields: map[string]string{}}
+		streams[h.id] = answers[i]
+		h.frame(1, 0x5, h.id, fields.Bytes()) // HEADERS, with END_STREAM and END_HEADERS
+		h.id += 2
+	}
+	for left := len(paths); left > 0; {
+		header := make([]byte, 9)
+		if _, err := io.ReadFull(h.br, header); err != nil {
+			t.Fatalf("%d answers haven't ended: %v", left, err)
+		}
+		payload := make([]byte, int(header[0])<<16|int(header[1])<<8|int(header[2]))
+		if _, err := io.ReadFull(h.br, payload); err != nil {
+			t.Fatal(err)
+		}
+		kind, flags := header[3], header[4]
+		answer := streams[binary.BigEndian.Uint32(header[5:])&0x7fffffff]
+		switch {
+		case kind == 4 && flags&1 == 0: // SETTINGS
+			h.frame(4, 1, 0, nil)
+		case kind == 7: // GOAWAY
+			t.Fatalf("the server closes the connection, with %d answers to come", left)
+		case answer == nil || answer.end != "":
+		case kind == 3: // RST_STREAM
+			answer.end = fmt.Sprintf("reset %d", binary.BigEndian.Uint32(payload))
+			left--
+		case kind == 0 || kind == 1: // DATA, HEADERS
+			if kind == 0 {
+				answer.data += len(payload)
+			} else {
+				fields, err := decoder.DecodeFull(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, field := range fields {
+					answer.fields[field.Name] = field.Value
+				}
+			}
+			if flags&1 == 1 {
+				answer.end = "whole"
+				left--
+			}
+		}
+	}
+	return answers
+}
+
+// M4: over HTTP/2, no answer that ends well has another length than the one it declares: a client that counts (nghttp2:
+// curl, and what is made with it) takes it for a broken server, and closes the connection with every other request that
+// it had there. One that is shorter is cut alone.
+func TestR255_M4_OneAnswerDoesNotEndTheOthers(t *testing.T) {
+	dir, servers := r255ScriptsSite(t)
+	tests := []struct {
+		what    string
+		written r255Written
+		data    int
+		end     string
+	}{
+		{"longer", r255Written{length: "10", body: 11}, 10, "whole"},
+		{"longer than nothing", r255Written{length: "0", body: 5}, 0, "whole"},
+		{"as long", r255Written{length: "10", body: 10}, 10, "whole"},
+		{"shorter", r255Written{length: "20", body: 10}, 10, "reset 2"},
+		{"nothing of what it declares", r255Written{length: "20"}, 0, "reset 2"},
+		{"without a length", r255Written{body: 10}, 10, "whole"},
+		{"a 204 with a length", r255Written{status: 204, length: "4", body: 4}, 0, "whole"},
+		{"a 304 with a length", r255Written{status: 304, length: "4", body: 4}, 0, "whole"},
+	}
+	for _, mode := range []string{"cgi", "dx"} {
+		paths := []string{"/x." + mode + "?sleep=400"} // In progress while the others are answered
+		for i, test := range tests {
+			paths = append(paths, r255Script(t, dir, mode, "stream"+strconv.Itoa(i), test.written))
+		}
+		answers := r255Streams(t, servers["HTTP/2"], paths...)
+		if slow := answers[0]; slow.end != "whole" || slow.fields[":status"] != "200" || slow.data == 0 {
+			t.Errorf("%s, the request in progress: %v, %d bytes, %s", mode, slow.fields, slow.data, slow.end)
+		}
+		for i, test := range tests {
+			answer := answers[i+1]
+			length, declared := answer.fields["content-length"]
+			if answer.data != test.data || answer.end != test.end {
+				t.Errorf("%s, %s: %d bytes, %s; expected %d, %s", mode, test.what, answer.data, answer.end, test.data, test.end)
+			}
+			if answer.end == "whole" && declared && length != strconv.Itoa(answer.data) {
+				t.Errorf("%s, %s: %d bytes, declaring %s", mode, test.what, answer.data, length)
+			}
+			if test.written.status != 0 && declared {
+				t.Errorf("%s, %s: Content-Length %s; expected none", mode, test.what, length)
+			}
+		}
+	}
+}
+
+// M4: an answer shorter than what it declares reaches its client as far as it goes, and is seen cut.
+func TestR255_M4_AShorterAnswerIsSeenCut(t *testing.T) {
+	dir, servers := r255ScriptsSite(t)
+	for protocol, server := range servers {
+		for _, mode := range []string{"cgi", "dx"} {
+			what := protocol + ", " + mode
+			path := r255Script(t, dir, mode, "shorter", r255Written{length: "20", body: 10})
+			if response, body, _, err := r255Get(server, "GET", path); err == nil || response == nil || body != strings.Repeat("x", 10) {
+				t.Errorf("%s: %q, %v; expected its 10 bytes, and an error", what, body, err)
+			}
+			if response, _, _, err := r255Get(server, "HEAD", path); err != nil || response.Header.Get("Content-Length") != "20" {
+				t.Errorf("%s, HEAD: %v, %v; expected its headers, as they are", what, response, err)
+			}
+			if response, _, _, err := r255Get(server, "GET", "/x."+mode); err != nil || response.StatusCode != 200 {
+				t.Errorf("%s, the next request: %v, %v", what, response, err)
+			}
+		}
+	}
+}
+
+// M4: the log says which script writes another length than the one it declares, once a minute for each one. It said nothing
+// of it, or spoke of a copy error without a name, neither when its answer came cut nor when it broke the connection of its
+// client.
+func TestR255_M4_TheScriptIsInTheLog(t *testing.T) {
+	logs := captureLog(t)
+	dir, servers := r255ScriptsSite(t)
+	tests := []struct {
+		name    string
+		written r255Written
+		method  string
+		texts   []string // Of its line; none, no line
+	}{
+		{"longer", r255Written{length: "10", body: 11}, "GET", []string{"longer than", "declared=10", "written=11"}},
+		{"much-longer", r255Written{length: "0", body: 300000}, "GET", []string{"longer than", "declared=0", "written=300000"}},
+		{"shorter", r255Written{length: "20", body: 10}, "GET", []string{"shorter than", "declared=20", "written=10"}},
+		{"as-long", r255Written{length: "10", body: 10}, "GET", nil},
+		{"undeclared", r255Written{body: 10}, "GET", nil},
+		{"no-content", r255Written{status: 204, length: "4", body: 5}, "GET", nil},
+		{"not-modified", r255Written{status: 304, length: "4", body: 5}, "GET", nil},
+		{"head-longer", r255Written{length: "10", body: 11}, "HEAD", nil},
+		{"head-shorter", r255Written{length: "20"}, "HEAD", nil},
+	}
+	for _, mode := range []string{"cgi", "dx"} {
+		for _, test := range tests {
+			path := r255Script(t, dir, mode, test.name, test.written)
+			for range 2 {
+				for _, server := range servers {
+					r255Get(server, test.method, path)
+					if runtime.GOOS == "windows" { // The same script
+						r255Get(server, test.method, strings.Replace(path, test.name, strings.ToUpper(test.name), 1))
+					}
+				}
+			}
+		}
+	}
+	for _, mode := range []string{"cgi", "dx"} {
+		for _, test := range tests {
+			script := "localhost/@/" + test.name + "." + mode
+			lines := append(r255Lines(logs, script), r255Lines(logs, "localhost/@/"+strings.ToUpper(test.name)+"."+mode)...)
+			if len(test.texts) == 0 {
+				if len(lines) > 0 {
+					t.Errorf("%s: %q; expected nothing of it", script, lines)
+				}
+				continue
+			}
+			if len(lines) != 1 || len(r255Lines(logs, append(test.texts, script, "level=WARN")...)) != 1 {
+				t.Errorf("%s: %q; expected one line, with %q", script, lines, test.texts)
+			}
+		}
+	}
+}
+
+// B26, and M4: a CGI whose answer takes no more of what it writes goes on to its end. It was killed at its next write: one
+// that answered 204 at once, and went on with its work, left it halfway, and who called it saw a good answer.
+func TestR255_B26_TheScriptGoesOnToItsEnd(t *testing.T) {
+	dir, servers := r255ScriptsSite(t)
+	lines := r255ErrorLines(t)
+	folder := t.TempDir()
+	var group sync.WaitGroup
+	for protocol, server := range servers {
+		for i, test := range []struct {
+			what, method string
+			status, sent int
+			written      r255Written
+		}{
+			{"204", "GET", 204, 0, r255Written{status: 204, body: 5}},
+			{"304", "GET", 304, 0, r255Written{status: 304, body: 5}},
+			{"longer than declared", "GET", 200, 10, r255Written{length: "10", body: 11}},
+			{"HEAD, longer than declared", "HEAD", 200, 0, r255Written{length: "10", body: 11}},
+		} {
+			if test.method == "HEAD" && protocol == "HTTP/2" {
+				continue // Its answer ends with its headers, and the request with it
+			}
+			path := r255Script(t, dir, "cgi", "goes"+strconv.Itoa(i), test.written)
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				what := protocol + ", " + test.what
+				done := filepath.Join(folder, strings.ReplaceAll(protocol, "/", "")+"-"+strconv.Itoa(i))
+				response, body, _, err := r255Get(server, test.method, path+"&again=10&done="+url.QueryEscape(done))
+				if err != nil || response.StatusCode != test.status || len(body) != test.sent {
+					t.Errorf("%s: %d bytes, %v; expected a %d with %d", what, len(body), err, test.status, test.sent)
+				}
+				if !eventually(5*time.Second, func() bool { _, err := os.Stat(done); return err == nil }) {
+					t.Errorf("%s: its script didn't get to its end", what)
+				}
+			}()
+		}
+	}
+	group.Wait()
+	if text := lines.String(); text != "" {
+		t.Errorf("errors of the CGIs: %q; expected none", text)
+	}
+}
+
+// B26: with a status that has no body, what a script writes of one is read and dropped, in both modes, and nothing says
+// that there was one; the worker of the mode dx is kept.
+func TestR255_B26_AStatusWithoutABody(t *testing.T) {
+	_, servers := r255ScriptsSite(t)
+	lines := r255ErrorLines(t)
+	before := pidAfter(t, servers["HTTP/1"].base)
+	for protocol, server := range servers {
+		for _, status := range []int{204, 304} {
+			for mode, path := range map[string]string{
+				"cgi": fmt.Sprintf("/x.cgi?header=Status:%%20%d&header=Content-Length:%%2015", status),
+				"dx":  fmt.Sprintf("/x.dx?status=%d&header=Content-Length:%%2015&chunks=3&size=5&pause=20", status),
+			} {
+				response, body, _, err := r255Get(server, "GET", path)
+				if err != nil || response.StatusCode != status || body != "" {
+					t.Errorf("%s, %s, %d: %q, %v", protocol, mode, status, body, err)
+				} else if length := response.Header.Get("Content-Length"); length != "" {
+					t.Errorf("%s, %s, %d: Content-Length %s; expected none", protocol, mode, status, length)
+				}
+			}
+		}
+	}
+	if after := pidAfter(t, servers["HTTP/1"].base); after != before {
+		t.Errorf("the worker after those answers: %s; it was %s", after, before)
+	}
+	if text := lines.String(); text != "" {
+		t.Errorf("errors of the CGIs: %q; expected none", text)
+	}
+}
+
+// r255TempFiles gives the scripts the temporary files that open makes, until the test ends.
+func r255TempFiles(t *testing.T, open func(pattern string) (*os.File, error)) {
+	t.Helper()
+	previous := cgiTempFile
+	cgiTempFile = open
+	t.Cleanup(func() { cgiTempFile = previous })
+}
+
+// r255Unreadable makes temporary files that can be written and not read, as on a disk that fails.
+func r255Unreadable(folder string) func(string) (*os.File, error) {
+	var mutex sync.Mutex
+	made := 0
+	return func(string) (*os.File, error) {
+		mutex.Lock()
+		defer mutex.Unlock()
+		made++
+		return os.OpenFile(filepath.Join(folder, "unreadable"+strconv.Itoa(made)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	}
+}
+
+// B25: an answer whose temporary file can't be read back is cut there, and the log says why. The rest of it was dropped,
+// and it ended as if it were whole, with a 200 that a cache could keep; with a file cut short, it never ended.
+func TestR255_B25_AnAnswerThatCantBeReadBackIsCut(t *testing.T) {
+	const size = 16 << 20 // More than what a client that doesn't read takes meanwhile
+	_, servers := r255ScriptsSite(t)
+	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 64 << 10, budget: 64 << 20, fileMax: 256 << 20, fileBudget: 1 << 30})
+	var mutex sync.Mutex
+	var files []*os.File
+	noted := func(pattern string) (*os.File, error) {
+		file, err := openCGITempFile(pattern)
+		if err == nil {
+			mutex.Lock()
+			files = append(files, file)
+			mutex.Unlock()
+		}
+		return file, err
+	}
+	for what, open := range map[string]func(string) (*os.File, error){"a file that can't be read": r255Unreadable(t.TempDir()), "a file cut short": noted} {
+		lines := r255ErrorLines(t)
+		r255TempFiles(t, open)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		answers := map[string]*http.Response{}
+		for protocol, server := range servers {
+			for mode, path := range map[string]string{"cgi": "/x.cgi?big=" + strconv.Itoa(size), "dx": "/x.dx?chunks=16&size=" + strconv.Itoa(size/16)} {
+				request, _ := http.NewRequestWithContext(ctx, "GET", server.base+path, nil)
+				request.Host = "localhost"
+				response, err := server.client.Do(request)
+				if err != nil {
+					t.Errorf("%s, %s, %s: %v", what, protocol, mode, err)
+					continue
+				}
+				defer response.Body.Close()
+				answers[protocol+", "+mode] = response
+			}
+		}
+		if !eventually(10*time.Second, func() bool { return cgiSlotsRunning() == 0 }) {
+			t.Errorf("%s: the scripts go on", what)
+		}
+		mutex.Lock()
+		for _, file := range files { // The answers are written, and most of each one waits there
+			if info, err := file.Stat(); err == nil {
+				_ = file.Truncate(info.Size() / 3)
+			}
+		}
+		mutex.Unlock()
+		var group sync.WaitGroup
+		for which, response := range answers {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				got, err := io.Copy(io.Discard, response.Body)
+				if got >= size || err == nil || errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("%s, %s: %d bytes of %d, %v; expected that it was seen cut", what, which, got, size, err)
+				}
+			}()
+		}
+		group.Wait()
+		cancel()
+		if text := lines.String(); strings.Count(text, "Can't read the temporary file of the output of a CGI") != len(answers) {
+			t.Errorf("%s: the errors of the CGIs: %q; expected the reason of each of the %d", what, text, len(answers))
+		}
+	}
+	checkCGIOutputsEnded(t)
+}
+
+// B25: a script never takes a part of the body of its request for the whole of it, when the temporary file of that body
+// can't be read to its end: it is ended, and its client gets a 500, or sees the answer that had started cut. A CGI saw its
+// input end, with the CONTENT_LENGTH of the whole, and answered as if it had it.
+func TestR255_B25_AScriptDoesNotTakeAPartOfABodyForAllOfIt(t *testing.T) {
+	const size = 2 << 20 // More than what is kept in memory
+	_, servers := r255ScriptsSite(t)
+	unreadable, marks := r255Unreadable(t.TempDir()), t.TempDir()
+	mark := func(name string) string {
+		return "whole=" + url.QueryEscape(filepath.ToSlash(marks)+"/"+strings.ReplaceAll(name, " ", "-")) + "{protocol}"
+	}
+	cutShort := func(pattern string) (*os.File, error) { // Once all of the body is there, while its script sleeps
+		file, err := openCGITempFile(pattern)
+		if err == nil {
+			go func() {
+				eventually(5*time.Second, func() bool { info, err := file.Stat(); return err != nil || info.Size() == size })
+				_ = file.Truncate(100 << 10)
+			}()
+		}
+		return file, err
+	}
+	for what, open := range map[string]func(string) (*os.File, error){"unreadable": unreadable, "cut short": cutShort} {
+		lines := r255ErrorLines(t)
+		r255TempFiles(t, open)
+		requests := []r255Request{
+			{what: "a CGI", path: "/x.cgi?sleep=500&" + mark(what), body: r255Pieces(size/len(r255Piece), 0), length: true},
+			{what: "a CGI whose answer has started", path: "/x.cgi?early=1&sleep=500&" + mark(what+" early"), body: r255Pieces(size/len(r255Piece), 0), length: true},
+		}
+		if what == "unreadable" { // A worker gets a body at once: it would be before the file was cut
+			requests = append(requests, r255Request{what: "a worker", path: "/x.dx?echo=body", body: r255Pieces(size/len(r255Piece), 0), length: true})
+		}
+		for _, answer := range r255Ask(servers, requests...) {
+			switch started := strings.HasSuffix(answer.what, "started"); {
+			case started && answer.err == nil && answer.status != 500: // Its first line may not have gone out yet
+				t.Errorf("%s, %s: %d %.200q; expected that it was seen cut", what, answer.what, answer.status, answer.body)
+			case !started && (answer.err != nil || answer.status != 500 || !isTemplate(answer.body, "500")):
+				t.Errorf("%s, %s: %d %.200q, %v; expected a 500", what, answer.what, answer.status, answer.body, answer.err)
+			}
+		}
+		if text := lines.String(); strings.Count(text, "the body of the request") != 4 {
+			t.Errorf("%s: the errors of the CGIs: %q; expected the reason of each one", what, text)
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if left, _ := os.ReadDir(marks); len(left) > 0 {
+		t.Errorf("%d scripts took what they got for the whole body: %v", len(left), left)
+	}
+}
+
+// B25: a CGI that doesn't read the body of its request, or not all of it, goes on as it was.
+func TestR255_B25_ABodyThatIsNotRead(t *testing.T) {
+	dir, servers := r255ScriptsSite(t)
+	lines := r255ErrorLines(t)
+	path := r255Script(t, dir, "cgi", "unread", r255Written{body: 10})
+	done := filepath.ToSlash(t.TempDir()) + "/"
+	for _, answer := range r255Ask(servers, r255Request{what: "a body that no one reads", path: path + "&again=10&done=" + url.QueryEscape(done) + "{protocol}", body: r255Pieces(256, 0), length: true}) {
+		if answer.err != nil || answer.status != 200 || answer.body != strings.Repeat("x", 10)+strings.Repeat("again\n", 10) {
+			t.Errorf("%s: %d %q, %v", answer.what, answer.status, answer.body, answer.err)
+		}
+	}
+	if left, _ := os.ReadDir(done); len(left) != 2 {
+		t.Errorf("%d scripts got to their end; expected 2", len(left))
+	}
+	if text := lines.String(); text != "" {
+		t.Errorf("errors of the CGIs: %q; expected none", text)
+	}
+}

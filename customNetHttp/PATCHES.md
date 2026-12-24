@@ -13,10 +13,10 @@
 | `x.net.http2.hpack.*.go`, `z.x.net.*.go`, `y.x.text.*.go` | `vendor/golang.org/x/net` (`http2/hpack`, `http/httpguts`, `http/httpproxy`, `idna`) and `vendor/golang.org/x/text` (what `idna` needs) |
 | `0.turbo.shared.globals.go` | Own: what Turbo shares with the server (`TurboTimeLimits`, `TurboErrorTemplates`, `TurboMaxURILength`, `TurboMaxHeaderBytes`, `TurboMaxBodySize`, `TurboMaxFormParts`, `TurboMaxFormHeaders`, `TurboServerName`) |
 | `0.turbo.patches.go` | Own: functions the patches call |
-| `0.turbo.cgi.go`, `0.turbo.cgi_unix.go`, `0.turbo.cgi_linux.go`, `0.turbo.cgi_unix_other.go`, `0.turbo.cgi_windows.go` | Own: the output of the CGIs and their process group (a Job Object on Windows), used by P12 |
+| `0.turbo.cgi.go`, `0.turbo.cgi_unix.go`, `0.turbo.cgi_linux.go`, `0.turbo.cgi_unix_other.go`, `0.turbo.cgi_windows.go` | Own: the output of the CGIs and their process group (a Job Object on Windows), used by P12, and their input, used by P16 |
 | `0.turbo.cgi_linux_test.go` | Own: test (Linux) that the leader of a CGI's group stays a zombie, keeping the group's ID, until the group is released |
 | `0.turbo.cgi_unix_test.go` | Own: test (Unix) that the group of a CGI dies if the client leaves when the CGI has already finished |
-| `0.turbo.cgi_test.go` | Own: test (Unix and Windows) that the group of a CGI can be killed until its output stops being read, also if the CGI has already finished |
+| `0.turbo.cgi_test.go` | Own: tests (Unix and Windows) that the group of a CGI can be killed until its output stops being read, also if the CGI has already finished, and that a CGI whose body can't be read whole ends before its input does (P16) |
 | `0.turbo.process.go` | Own: `TurboProcess`, a process that Turbo keeps running for a mode of its preprocessors (a worker), in a group of its own as a CGI's, so that killing it, or releasing it once it ended (outside Linux, as soon as it ends: the ID of its group may soon be another's), ends what it started; `TurboCombinedOutput`, which runs a program to its end (Certbot) in such a group, so that when its context ends first, whatever it started ends too; and `TurboInheritedEnvironment`, what the CGI host gives a CGI of Turbo's environment, which a worker gets too |
 | `0.turbo.process_test.go` | Own: tests (Unix and Windows) that a process kept by Turbo ends with what it started, killed while it runs or released once it ended, and so does a program that `TurboCombinedOutput` runs when its context ends, but not when it ends by itself |
 | `0.turbo.godebug.go` | Own: substitute for `internal/godebug`: it doesn't read `GODEBUG` for the compatibility settings (each one is `""`, Go's default with the language version of `go.mod`, 1.27); the `http2debug` traces of Go's code do read it |
@@ -187,6 +187,13 @@ Each patch cites its tests with the file they are in (in `server/`).
 - **Where:** `a.server.cgi.host.go` (`(*CgiHandler).ServeHTTP`).
 - **Why:** found by the review of v2.5. Read after the host, by Turbo's own writer of a CGI's response, it changed only a 200, and reached the answers of the workers of the mode dx too, whose status is the one of their protocol.
 - **Patch:** `patches/15-P15-cgi-status-any-case.patch`. **Test:** `TestV25R_E14_AStatusInOtherCase` (`turbo_review_v25_engine_test.go`).
+
+### P16. A CGI never takes a part of a body for all of it
+
+- **What it does:** the input of a CGI ends only where the body of its request does. If the body can't be read to its end (Turbo keeps in a temporary file one that doesn't fit in memory, and a disk can fail), or ends before the length that the request declares, the CGI is killed, with whatever it started, before its input is closed: it gets the 500 of the template or, if its headers had gone out, its answer is cut (`ErrAbortHandler`). Either way, a line of the CGIs' errors says why. `exec` closes the input as soon as its copy ends, also when reading the body gave an error, which it says only once the process has ended: the CGI found the end of its input, with the whole length in `CONTENT_LENGTH`, and its answer to a part of the body went out as good. A CGI that doesn't read its body is as before: its input isn't read either.
+- **Where:** `a.server.cgi.host.go` (`(*CgiHandler).ServeHTTP`); the input is `turboCGIInput` (`0.turbo.cgi.go`).
+- **Why:** found by the review of v2.5.5.
+- **Patch:** `patches/16-P16-cgi-body.patch`. **Tests:** `TestP16_ABodyThatCantBeReadWhole` (`0.turbo.cgi_test.go`), `TestR255_B25_AScriptDoesNotTakeAPartOfABodyForAllOfIt` and `TestR255_B25_ABodyThatIsNotRead` (`turbo_review_v255_scripts_test.go`).
 
 ## What Go's comments and fields no longer describe
 

@@ -1,12 +1,19 @@
 package customNetHttp
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -59,4 +66,127 @@ func TestN106_GroupKilledAfterOutputEnds(t *testing.T) {
 	if _, err := os.Stat(mark); err == nil {
 		t.Error("the child the CGI left kept running: killing the group after its output ended didn't reach it")
 	}
+}
+
+// answerNoted is a ResponseWriter that notes what is written to it.
+type answerNoted struct {
+	header Header
+	status int
+	body   bytes.Buffer
+}
+
+func (answer *answerNoted) Header() Header              { return answer.header }
+func (answer *answerNoted) WriteHeader(status int)      { answer.status = status }
+func (answer *answerNoted) Write(p []byte) (int, error) { return answer.body.Write(p) }
+
+// P16: a CGI whose body can't be read whole ends, with what it started, before its input does: it never takes what it got
+// for all of it. It is answered with a 500, or its answer is cut if it had started.
+func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
+	mark := os.Getenv("TURBO_P16_MARK")
+	switch os.Getenv("TURBO_P16_HELPER") {
+	case "cgi":
+		if os.Getenv("TURBO_P16_CHILD") != "" {
+			child := exec.Command(os.Args[0], "-test.run=^TestP16_ABodyThatCantBeReadWhole$")
+			child.Env = append(os.Environ(), "TURBO_P16_HELPER=child")
+			child.Start()
+		}
+		answer := "Content-Type: text/plain\r\n\r\nan answer"
+		if os.Getenv("TURBO_P16_EARLY") != "" {
+			io.WriteString(os.Stdout, answer)
+		}
+		io.Copy(io.Discard, os.Stdin)
+		os.WriteFile(mark+".whole", nil, 0o644) // Its input ended
+		if os.Getenv("TURBO_P16_EARLY") == "" {
+			io.WriteString(os.Stdout, answer)
+		}
+		os.Exit(0)
+	case "child":
+		time.Sleep(1500 * time.Millisecond)
+		os.WriteFile(mark+".child", nil, 0o644)
+		os.Exit(0)
+	}
+	const some = "0123456789"
+	fails := func() io.Reader { return iotest.ErrReader(errors.New("the disk fails")) }
+	dir := t.TempDir()
+	var group sync.WaitGroup
+	for i, test := range []struct {
+		what   string
+		body   func() io.Reader
+		length int64
+		reason string // Why it can't be read whole; "", it can
+	}{
+		{"that fails at once", fails, 100, "the disk fails"},
+		{"that fails at once, of no known length", fails, -1, "the disk fails"},
+		{"that fails halfway", func() io.Reader { return io.MultiReader(strings.NewReader(some), fails()) }, 100, "the disk fails"},
+		{"that fails with its last bytes", func() io.Reader { return iotest.DataErrReader(io.MultiReader(strings.NewReader(some), fails())) }, 100, "the disk fails"},
+		{"that ends before its length", func() io.Reader { return strings.NewReader(some) }, 100, "unexpected EOF"},
+		{"that is empty", func() io.Reader { return strings.NewReader("") }, 100, "unexpected EOF"},
+		{"that ends with its length", func() io.Reader { return strings.NewReader(some) }, 10, ""},
+		{"that ends with its last bytes", func() io.Reader { return iotest.DataErrReader(strings.NewReader(some)) }, 10, ""},
+		{"of no known length", func() io.Reader { return strings.NewReader(some) }, -1, ""},
+	} {
+		for _, early := range []string{"", "1"} {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				what := "a body " + test.what
+				if early != "" {
+					what += ", after the headers"
+				}
+				mark := filepath.Join(dir, fmt.Sprintf("%d%s", i, early))
+				var logged bytes.Buffer
+				handler := &CgiHandler{Path: os.Args[0], Args: []string{"-test.run=^TestP16_ABodyThatCantBeReadWhole$"}, Logger: log.New(&logged, "", 0)}
+				handler.Env = append(os.Environ(), "TURBO_P16_HELPER=cgi", "TURBO_P16_MARK="+mark, "TURBO_P16_EARLY="+early)
+				if test.reason != "" {
+					handler.Env = append(handler.Env, "TURBO_P16_CHILD=1")
+				}
+				body := test.body()
+				if early != "" { // Once it has written its headers
+					body = io.MultiReader(waits(300*time.Millisecond), body)
+				}
+				request, err := NewRequest("POST", "http://localhost/x.cgi", io.NopCloser(body))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				request.ContentLength = test.length
+				answer := &answerNoted{header: Header{}}
+				var cut any
+				func() {
+					defer func() { cut = recover() }()
+					handler.ServeHTTP(answer, request)
+				}()
+				time.Sleep(2 * time.Second) // Longer than the process that it started waits
+				_, notWhole := os.Stat(mark + ".whole")
+				_, noChild := os.Stat(mark + ".child")
+				if test.reason == "" {
+					if cut != nil || answer.status != 200 || answer.body.String() != "an answer" || notWhole != nil || logged.Len() > 0 {
+						t.Errorf("%s: %d %q, cut: %v, read whole: %v, the log: %q; expected its answer", what, answer.status, answer.body.String(), cut, notWhole == nil, logged.String())
+					}
+					return
+				}
+				if notWhole == nil {
+					t.Errorf("%s: the CGI took what it got for all of it", what)
+				}
+				if noChild == nil {
+					t.Errorf("%s: what the CGI started went on", what)
+				}
+				if early == "" && (cut != nil || answer.status != 500) || early != "" && cut != ErrAbortHandler {
+					t.Errorf("%s: %d %q, cut: %v; expected a 500, or a cut once it had started", what, answer.status, answer.body.String(), cut)
+				}
+				if text := logged.String(); strings.Count(text, "\n") != 1 || !strings.Contains(text, "the body of the request couldn't be read whole: "+test.reason) {
+					t.Errorf("%s: the log: %q; expected its reason", what, text)
+				}
+			}()
+		}
+	}
+	group.Wait()
+}
+
+// waits is a reader that ends after a time, without a byte.
+type waits time.Duration
+
+func (wait waits) Read([]byte) (int, error) {
+	time.Sleep(time.Duration(wait))
+	return 0, io.EOF
 }

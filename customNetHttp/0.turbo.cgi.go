@@ -26,7 +26,8 @@ package customNetHttp
 // the CGI leaves running inherits its output: without this, the request would
 // wait for that process to close it. What depends on the system (the process
 // group or the Job Object) is in 0.turbo.cgi_unix.go and
-// 0.turbo.cgi_windows.go.
+// 0.turbo.cgi_windows.go. And its input, which doesn't end before the body of
+// the request does (turbo:P16).
 
 import (
 	"context"
@@ -52,6 +53,63 @@ var turboCGIClockStart = time.Now()
 // since turboCGIClockStart: a change of the system time neither shortens nor
 // lengthens the turboCGIOutputGrace wait.
 func turboCGINow() int64 { return int64(time.Since(turboCGIClockStart)) }
+
+// turboCGIInput is the body of a request on its way to a CGI (turbo:P16). exec
+// closes the CGI's input when its copy ends, also when the body gave an error:
+// a CGI whose body couldn't be read to its end (its temporary file, on a disk
+// that fails) saw its input end as if it had all of it, and did its work with
+// a part. Here the CGI is ended before its input is, and whoever reads its
+// answer knows (failed).
+type turboCGIInput struct {
+	body    io.Reader
+	missing int64         // What is left of the length that the request declares, or -1 if it declares none
+	running chan struct{} // Closed once end can be used
+	end     func()        // Ends the CGI and what it started
+	failure atomic.Pointer[error]
+}
+
+// newTurboCGIInput is the input of a CGI that isn't running yet (started) for
+// a body of a length, or -1 if it isn't known.
+func newTurboCGIInput(body io.Reader, length int64) *turboCGIInput {
+	return &turboCGIInput{body: body, missing: length, running: make(chan struct{})}
+}
+
+// started says how to end the CGI, now that it runs. exec reads the body from
+// before Start returns.
+func (in *turboCGIInput) started(end func()) {
+	if in != nil {
+		in.end = end
+		close(in.running)
+	}
+}
+
+func (in *turboCGIInput) Read(p []byte) (int, error) {
+	n, err := in.body.Read(p)
+	if in.missing > 0 {
+		in.missing = max(in.missing-int64(n), 0)
+	}
+	if err == io.EOF && in.missing > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil && err != io.EOF {
+		<-in.running
+		in.failure.Store(&err) // Before the CGI ends: what it leaves of an answer isn't taken for one
+		in.end()
+	}
+	return n, err
+}
+
+// failed is why the CGI was ended without the whole body, or nil. Without a
+// body there is no input (nil).
+func (in *turboCGIInput) failed() error {
+	if in == nil {
+		return nil
+	}
+	if failure := in.failure.Load(); failure != nil {
+		return *failure
+	}
+	return nil
+}
 
 // turboCGIOutput is the output of a CGI. It is read from the pipe in a
 // goroutine of its own, so that reading can stop when the CGI has ended even
