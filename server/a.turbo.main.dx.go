@@ -193,6 +193,9 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 	}
 	switch {
 	case err == nil: // Complete, but the worker had to end: it wrote more than its answer, or ctx ended right then
+	case errors.Is(err, errCGIOutputWaitLimit) || errors.Is(err, errCGIOutputSlotNeeded): // Turbo cut it: not a client that went away
+		cgiErrorLog.Printf("dx: copy error: %v", err)
+		panic(customNetHttp.ErrAbortHandler)
 	case ctx.Err() == context.DeadlineExceeded && !answered:
 		dxLogFailure(job, "dx preprocessor out of time (WT): 504", err)
 		siteErrorMsg(job.output, 504)

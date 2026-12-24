@@ -193,7 +193,8 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 	// The CGI's output waits in output for the client (newCGIOutput), so that the CGI, done, frees its slot at once,
 	// however slowly the client reads: holding it until the client had read everything let a few clients that don't
 	// read keep every slot, and every site's CGIs answered 503. The CGI runs with a context of its own, which the output
-	// cancels when it cuts the response (its client already has its share of CGIs waiting for it).
+	// cancels when it cuts the response (its client already has its share of CGIs waiting for it, or a request needs the
+	// slot of one of them).
 	// That context ends also when the CGI's time runs out, as the one the CGI host derives from it (P12): the output
 	// watches it, so that a CGI ended while it waited in Write for its client frees its slot then.
 	var cgiContext context.Context
@@ -282,7 +283,8 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 // (limiterKey) may take a quarter of each budget and, in IPv6, its /48 half. Within them a CGI never waits for its
 // client, so it ends, and frees its slot, as soon as it is done; beyond them it waits for its client, as it did
 // writing straight to it (as nginx's FastCGI buffers do), and only a quarter of the CGI slots may wait like that for
-// the responses of one client (a half for a /48): a response beyond is cut. A variable, so that tests can lower them
+// the responses of one client (a half for a /48): a response beyond is cut, or, if it waits because Turbo has no
+// temporary file for it, once a request needs its slot (cutOutputForSlot). A variable, so that tests can lower them
 // (under cgiOutputSharesMutex).
 type cgiOutputLimitSet struct {
 	memory, budget, fileMax, fileBudget int64
@@ -324,6 +326,10 @@ type cgiOutputShare struct {
 	waiting       int64 // Its responses whose CGI has had to wait for the client
 	responses     int   // Its responses in progress: the entry goes with the last one
 }
+
+// cgiOutputsWithoutFile are the responses whose CGI has had to wait for their client because Turbo has no temporary file
+// for them (noFile: its temporary folder is full, or isn't there). Guarded by cgiOutputSharesMutex.
+var cgiOutputsWithoutFile = map[*cgiOutput]bool{}
 
 // cgiOutputNetworkKey is the /48 of an IPv6 client, whose /64s are each a client; "" for IPv4.
 func cgiOutputNetworkKey(ip string) string {
@@ -449,20 +455,33 @@ func (output *cgiOutput) releaseLocked(size int64, file bool) {
 	}
 }
 
-// startWaitingLocked counts the response among those whose CGI waits for their client, unless its client already has a
-// quarter of the CGI slots like that (its network, half). Callers hold output.mutex.
-func (output *cgiOutput) startWaitingLocked() bool {
-	cgiOutputSharesMutex.Lock()
-	defer cgiOutputSharesMutex.Unlock()
+// beyondWaitingShareLocked reports whether the CGIs that wait for the client of the response, and more of them, are
+// beyond its share: a quarter of the CGI slots (for its network, half). Callers hold cgiOutputSharesMutex.
+func (output *cgiOutput) beyondWaitingShareLocked(more int64) bool {
 	slots := cgiProcessLimit()
 	for _, key := range output.cgiOutputKeys() {
 		limit := max(1, slots/4)
 		if key == output.network {
 			limit = max(1, slots/2)
 		}
-		if share := cgiOutputShares[key]; share != nil && share.waiting >= limit {
-			return false
+		if share := cgiOutputShares[key]; share != nil && share.waiting+more > limit {
+			return true
 		}
+	}
+	return false
+}
+
+// startWaitingLocked counts the response among those whose CGI waits for their client, unless its client already has its
+// share of the CGI slots like that. One that waits because Turbo has no temporary file for it is counted all the same,
+// and goes on: its client does nothing to make it wait, nor is it over any limit, and only a request that needs its slot
+// cuts it (cutOutputForSlot). Callers hold output.mutex.
+func (output *cgiOutput) startWaitingLocked() bool {
+	cgiOutputSharesMutex.Lock()
+	defer cgiOutputSharesMutex.Unlock()
+	if output.noFile {
+		cgiOutputsWithoutFile[output] = true
+	} else if output.beyondWaitingShareLocked(1) {
+		return false
 	}
 	for _, key := range output.cgiOutputKeys() {
 		if share := cgiOutputShares[key]; share != nil {
@@ -475,11 +494,77 @@ func (output *cgiOutput) startWaitingLocked() bool {
 func (output *cgiOutput) stopWaitingLocked() {
 	cgiOutputSharesMutex.Lock()
 	defer cgiOutputSharesMutex.Unlock()
+	delete(cgiOutputsWithoutFile, output)
 	for _, key := range output.cgiOutputKeys() {
 		if share := cgiOutputShares[key]; share != nil {
 			share.waiting--
 		}
 	}
+}
+
+// cgiOutputCutMutex lets one request at a time look for a response in cutOutputForSlot: each finds another one.
+var cgiOutputCutMutex sync.Mutex
+
+// cutOutputForSlot cuts, for a request that waits for a CGI slot, one of the responses that keep theirs because Turbo has
+// no temporary file for them: of those whose client has more CGIs waiting for it than its share, the one whose client has
+// taken nothing for the longest. It returns the response, whose slot comes free when its CGI has ended (slotFreed), or
+// nil. So a client that doesn't read can't keep every slot, and one that does isn't cut while there are slots for all.
+// They were cut as soon as they were beyond that share, as those that are over their limits: with the temporary folder
+// full, a client that downloaded several files at once lost some of them, however fast it read, with most of the slots
+// free; and behind a proxy, every visitor is that client.
+func cutOutputForSlot() *cgiOutput {
+	cgiOutputCutMutex.Lock()
+	defer cgiOutputCutMutex.Unlock()
+	for range 3 { // The client of the one chosen may take something right then: another one, if there is
+		var chosen *cgiOutput
+		var since int64
+		cgiOutputSharesMutex.Lock()
+		for output := range cgiOutputsWithoutFile {
+			waits := output.waitsSince.Load()
+			if waits != 0 && (chosen == nil || waits < since) && output.beyondWaitingShareLocked(0) {
+				chosen, since = output, waits
+			}
+		}
+		cgiOutputSharesMutex.Unlock()
+		if chosen == nil || chosen.cutForSlot() {
+			return chosen
+		}
+	}
+	return nil
+}
+
+// cutForSlot cuts the response if its CGI waits for its client, and reports whether its slot comes free: also that of
+// one whose CGI is being ended already.
+func (output *cgiOutput) cutForSlot() bool {
+	output.mutex.Lock()
+	defer output.mutex.Unlock()
+	ending := output.err != nil || output.contextEnded
+	if !ending && output.waitsSince.Load() == 0 {
+		return false
+	}
+	output.notWaitingLocked() // Not when it ends: the next request finds the share of its client as this one leaves it
+	if !ending {
+		output.cutLocked(errCGIOutputSlotNeeded)
+	}
+	return true
+}
+
+// slotFreed reports whether the CGI of the response has ended, and given its slot back.
+func (output *cgiOutput) slotFreed() bool {
+	output.mutex.Lock()
+	defer output.mutex.Unlock()
+	return output.closed
+}
+
+// cutLocked cuts the response because of err, which its CGI's write gives, and ends that CGI and what it started (P12).
+// Callers hold output.mutex.
+func (output *cgiOutput) cutLocked(err error) {
+	output.err = err
+	output.dropLocked()
+	if output.cancel != nil {
+		output.cancel() // Before the write sees err: nothing takes the answer for one that ended
+	}
+	output.more.Broadcast()
 }
 
 // cgiOutput is the ResponseWriter a CGI writes to: the headers go to the client's writer at once, and the body is
@@ -508,6 +593,7 @@ type cgiOutput struct {
 	buffer       []byte              // For reading the files, allocated the first time one is read
 	noFile       bool                // No temporary file could be used: beyond the memory, the CGI waits
 	waiting      bool                // Its CGI has had to wait for the client: counted in startWaitingLocked until the end
+	waitsSince   atomic.Int64        // Since when its CGI waits in Write and its client takes nothing (monotonicNow), or 0
 	flushing     bool                // A Flush was asked: done after what was written before it
 	ahead        bool                // Its headers may go ahead of its body, if its client waits for one (bodyAwaited)
 	unflushed    bool                // Something was written to the client since the last flush, its headers included
@@ -527,6 +613,10 @@ var errCGIOutputCut = errors.New("the response was cut")
 // errCGIOutputWaitLimit is the error of a CGI's write when its response is cut because the responses of its client
 // (or of its /48) already hold their share of the CGI slots waiting for their clients.
 var errCGIOutputWaitLimit = errors.New("the response was cut: its client already has its share of CGIs waiting for it")
+
+// errCGIOutputSlotNeeded is the error of a CGI's write when its response is cut for another request (cutOutputForSlot).
+// Its first words aren't those of the others: the log groups the errors by them.
+var errCGIOutputSlotNeeded = errors.New("cut for a request that needed its slot (CGP): Turbo had no temporary file to keep the response in, and its CGI waited for its client")
 
 // newCGIOutput is the output of a CGI for the client at ip (an address, as ipAddr gives it); cancel ends the CGI.
 func newCGIOutput(w customNetHttp.ResponseWriter, ip string, cancel context.CancelFunc) *cgiOutput {
@@ -671,7 +761,7 @@ func (output *cgiOutput) lengthReached(method string, script string) bool {
 // Write keeps a copy of what goes out of p (outgoingLocked), to be sent: in memory while this response, its client and
 // all of them are within their limits (a response with nothing waiting always gets a chunk in), else at the end of its
 // temporary files, while within its limits; else it waits until the client takes some. A response that would wait while
-// its client already has its share of CGIs waiting is cut, and its CGI ended.
+// its client already has its share of CGIs waiting is cut, and its CGI ended (startWaitingLocked).
 func (output *cgiOutput) Write(p []byte) (int, error) {
 	taken := len(p) // Also what doesn't go out
 	output.mutex.Lock()
@@ -724,29 +814,25 @@ admit:
 				ownWait = false
 			}
 		}
+		if output.contextEnded { // Its CGI is being ended (its time ran out, or its client went away): no more waiting
+			output.cutLocked(errCGIOutputCut)
+			output.mutex.Unlock()
+			return 0, errCGIOutputCut
+		}
 		if ownWait && !output.waiting {
 			if !output.startWaitingLocked() {
-				output.err = errCGIOutputWaitLimit
-				output.dropLocked()
-				output.more.Broadcast()
-				cancel := output.cancel
+				output.cutLocked(errCGIOutputWaitLimit)
 				output.mutex.Unlock()
-				if cancel != nil {
-					cancel() // The CGI and what it started end (P12)
-				}
 				return 0, errCGIOutputWaitLimit
 			}
 			output.waiting = true
 		}
-		if output.contextEnded { // Its CGI is being ended (its time ran out, or its client went away): no more waiting
-			output.err = errCGIOutputCut
-			output.dropLocked()
-			output.more.Broadcast()
-			output.mutex.Unlock()
-			return 0, errCGIOutputCut
+		if output.waitsSince.Load() == 0 {
+			output.waitsSince.Store(monotonicNow())
 		}
 		output.more.Wait()
 	}
+	output.waitsSince.Store(0)
 	output.startLocked()
 	output.more.Broadcast()
 	output.mutex.Unlock()
@@ -768,27 +854,34 @@ func (output *cgiOutput) spill(p []byte) bool {
 	}
 	if last == nil || (!output.oneFile && last.written > 0 && last.written+size > output.limits.segmentMax()) {
 		file, err := cgiTempFile("turbo-cgi-output-*") // 0600, in Turbo's temporary folder, gone when closed
-		if err != nil {
-			cgiErrorLog.Printf("Can't create a temporary file for the output of a CGI: %v", err)
-		}
 		switch {
 		case err == nil:
 			last = &cgiOutputSegment{file: file}
 			output.segments = append(output.segments, last)
 		case last == nil:
+			cgiErrorLog.Printf("Can't create a temporary file for the output of a CGI, which waits for its client without one: %v", err)
 			output.noFile = true
 			return false
 		default:
+			cgiErrorLog.Printf("Can't create a temporary file for the output of a CGI, which goes on in the one it has: %v", err)
 			output.oneFile = true
 		}
 	}
 	if _, err := last.file.WriteAt(p, last.written); err != nil {
-		cgiErrorLog.Printf("Can't write the temporary file of the output of a CGI: %v", err)
+		cgiErrorLog.Printf("Can't write the temporary file of the output of a CGI, which waits for its client without it: %v", err)
 		output.noFile = true
 		return false
 	}
 	last.written += size
 	return true
+}
+
+// clientTookLocked notes that the client has taken a part of the response: if its CGI waits for more, it does since now.
+// Callers hold output.mutex.
+func (output *cgiOutput) clientTookLocked() {
+	if output.waitsSince.Load() != 0 {
+		output.waitsSince.Store(monotonicNow())
+	}
 }
 
 // Flush asks for what was written so far to be flushed to the client once it is sent.
@@ -883,6 +976,7 @@ func (output *cgiOutput) send() {
 			output.inFlight -= len(chunk)
 			output.unflushed = true
 			output.releaseLocked(int64(len(chunk)), false)
+			output.clientTookLocked()
 			output.more.Broadcast()
 			output.mutex.Unlock()
 		}
@@ -903,6 +997,7 @@ func (output *cgiOutput) send() {
 				if segment.read += int64(read); segment.read == segment.written {
 					output.segmentSentLocked()
 				}
+				output.clientTookLocked()
 			}
 			output.mutex.Unlock()
 		}
@@ -1379,8 +1474,12 @@ func (w *cgiBodyWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// cgiSlotWait is how long a CGI request waits for a free slot before getting 503.
-const cgiSlotWait = 2 * time.Second
+// cgiSlotWait is how long a CGI request waits for a free slot before getting 503, and cgiSlotPatience how long it waits
+// for one to come free by itself before a response that has no temporary file is cut for it (cutOutputForSlot).
+const (
+	cgiSlotWait     = 2 * time.Second
+	cgiSlotPatience = 250 * time.Millisecond
+)
 
 // cgiSlots counts the CGI processes running, by client too, and the outputs of CGIs not delivered yet; waiting are the
 // requests that wait for a slot, in their order of arrival, each handed one as another ends (dispatchCGISlotsLocked);
@@ -1398,6 +1497,16 @@ var cgiSlots struct {
 type cgiSlotWaiter struct {
 	keys    []string      // Its client and, in IPv6, its /48 (cgiSlotKeys)
 	granted chan struct{} // Closed once a slot is handed to it
+}
+
+// hasSlot reports whether the request has been handed a slot.
+func (waiter *cgiSlotWaiter) hasSlot() bool {
+	select {
+	case <-waiter.granted:
+		return true
+	default:
+		return false
+	}
 }
 
 // cgiSlotKeys are what the slots of a request count in: its client (limiterKey of ip) and, in IPv6, its /48, whose
@@ -1504,13 +1613,23 @@ func acquireCGISlot(ctx context.Context, ip string, wait time.Duration) ([]strin
 	cgiSlots.waiting = append(cgiSlots.waiting, waiter)
 	dispatchCGISlotsLocked() // A slot that a lower limit kept, free again
 	cgiSlots.mutex.Unlock()
-	timer := time.NewTimer(wait)
+	timer, patience := time.NewTimer(wait), time.NewTicker(cgiSlotPatience)
 	defer timer.Stop()
-	select {
-	case <-waiter.granted:
-		return keys, true
-	case <-timer.C:
-	case <-ctx.Done():
+	defer patience.Stop()
+	var cut *cgiOutput // The one cut for this request: another, only if its slot came free and went to someone else
+	for waiting := true; waiting; {
+		select {
+		case <-waiter.granted:
+			return keys, true
+		case <-patience.C:
+			if !waiter.hasSlot() && (cut == nil || cut.slotFreed()) {
+				cut = cutOutputForSlot()
+			}
+		case <-timer.C:
+			waiting = false
+		case <-ctx.Done():
+			waiting = false
+		}
 	}
 	cgiSlots.mutex.Lock()
 	defer cgiSlots.mutex.Unlock()

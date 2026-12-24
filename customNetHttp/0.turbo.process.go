@@ -45,10 +45,9 @@ type TurboProcess struct {
 func TurboStartProcess(cmd *exec.Cmd) (*TurboProcess, error) {
 	group := turboCGIPrepare(cmd)
 	cmd.Cancel = nil // For a command of CommandContext, which this one isn't
-	if err := cmd.Start(); err != nil {
+	if err := group.start(cmd); err != nil {
 		return nil, err
 	}
-	group.started(cmd)
 	process := &TurboProcess{cmd: cmd, group: group, exited: make(chan struct{})}
 	go func() {
 		group.wait(cmd) // On Linux without reaping the leader, which keeps the group's ID until Release
@@ -91,10 +90,9 @@ func TurboCombinedOutput(cmd *exec.Cmd) ([]byte, error) {
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	group := turboCGIPrepare(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := group.start(cmd); err != nil {
 		return nil, err
 	}
-	group.started(cmd)
 	err := cmd.Wait()  // exec calls cmd.Cancel, which kills the group, only until it has seen cmd end
 	group.release(cmd) // Closes its Job Object without ending what cmd left; there is none to close outside Windows
 	return output.Bytes(), err

@@ -58,11 +58,10 @@ func TestN81_GroupKilledWhenClientLeavesAfterCGIEnds(t *testing.T) {
 		}
 		cmd.Stdout = writeEnd
 		group := turboCGIPrepare(cmd)
-		if err := cmd.Start(); err != nil {
+		if err := group.start(cmd); err != nil {
 			t.Fatal(err)
 		}
 		writeEnd.Close()
-		group.started(cmd)
 		cgis = append(cgis, cgi{cmd, output, group})
 	}
 	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) { // Every CGI left its child

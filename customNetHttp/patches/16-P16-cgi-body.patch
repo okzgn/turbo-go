@@ -1,5 +1,5 @@
 diff --git a/a.server.cgi.host.go b/a.server.cgi.host.go
-index 41ac2f5..e2deae2 100644
+index 955d23d..65ef020 100644
 --- a/a.server.cgi.host.go
 +++ b/a.server.cgi.host.go
 @@ -241,8 +241,11 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
@@ -15,10 +15,10 @@ index 41ac2f5..e2deae2 100644
  	}
  	// turbo:P12: the output is read separately and the process goes in a group of its own (a Job Object on
  	// Windows): when the context expires the whole group is killed, and if the CGI ends, the processes it left
-@@ -265,6 +268,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -264,6 +267,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+ 		internalError(err)
  		return
  	}
- 	group.started(cmd)
 +	input.started(func() { // turbo:P16
 +		group.kill()
 +		cmd.Process.Kill() // Also where it has no group to kill (Windows, without its Job Object)
@@ -26,7 +26,7 @@ index 41ac2f5..e2deae2 100644
  	if hook := testHookStartProcess; hook != nil {
  		hook(cmd.Process)
  	}
-@@ -344,6 +351,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -343,6 +350,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  	if ctx.Err() != nil { // turbo:P14: the client went away before the headers of the CGI, which was ended: no one to answer, and no error of the CGI
  		panic(ErrAbortHandler)
  	}
@@ -37,7 +37,7 @@ index 41ac2f5..e2deae2 100644
  	if headerLines == 0 || !sawBlankLine {
  		internalError(fmt.Errorf("cgi: no headers"))
  		return
-@@ -398,6 +409,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -397,6 +408,10 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  	if ctx.Err() != nil { // turbo:P12: cut off when the time ran out or because the client went away: it mustn't look complete
  		panic(ErrAbortHandler)
  	}

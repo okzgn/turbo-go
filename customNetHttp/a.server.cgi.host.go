@@ -257,7 +257,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
 	}
 	cmd.Stdout = stdoutWrite
 	group := turboCGIPrepare(cmd)
-	err = cmd.Start()
+	err = group.start(cmd)
 	stdoutWrite.Close()
 	if err != nil {
 		stdoutRead.stop()
@@ -267,7 +267,6 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
 		internalError(err)
 		return
 	}
-	group.started(cmd)
 	input.started(func() { // turbo:P16
 		group.kill()
 		cmd.Process.Kill() // Also where it has no group to kill (Windows, without its Job Object)

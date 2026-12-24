@@ -56,9 +56,14 @@ func turboCGIPrepare(cmd *exec.Cmd) *turboCGIGroup {
 	return group
 }
 
-// started records the process, already started, which is the one that names the group.
-func (g *turboCGIGroup) started(cmd *exec.Cmd) {
+// start starts cmd in its group: its process makes it before it runs the
+// program, and names it.
+func (g *turboCGIGroup) start(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
 	g.pid.Store(int64(cmd.Process.Pid))
+	return nil
 }
 
 // signal kills the group led by pid, unless its leader was reaped already:

@@ -43,11 +43,10 @@ func TestS14_LeaderKeptUntilGroupCannotBeKilled(t *testing.T) {
 	}
 	cmd.Stdout = writeEnd
 	group := turboCGIPrepare(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := group.start(cmd); err != nil {
 		t.Fatal(err)
 	}
 	writeEnd.Close()
-	group.started(cmd)
 	pid := cmd.Process.Pid
 	done := output.watch(context.Background(), cmd, group)
 	deadline := time.Now().Add(5 * time.Second)

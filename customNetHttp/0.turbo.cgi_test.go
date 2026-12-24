@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,11 +46,10 @@ func TestN106_GroupKilledAfterOutputEnds(t *testing.T) {
 	}
 	cmd.Stdout = writeEnd
 	group := turboCGIPrepare(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := group.start(cmd); err != nil {
 		t.Fatal(err)
 	}
 	writeEnd.Close()
-	group.started(cmd)
 	finished := output.watch(context.Background(), cmd, group)
 	io.Copy(io.Discard, output) // Until the output closes: the CGI has ended
 	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
@@ -91,9 +89,6 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 	switch os.Getenv("TURBO_P16_HELPER") {
 	case "cgi":
 		if os.Getenv("TURBO_P16_CHILD") != "" {
-			// Once it is in its group: on Windows a CGI goes in its Job Object when it has already started, and what it
-			// started before isn't ended with it
-			fileComes(filepath.Join(filepath.Dir(mark), strconv.Itoa(os.Getpid())))
 			child := exec.Command(os.Args[0], "-test.run=^TestP16_ABodyThatCantBeReadWhole$")
 			child.Env = append(os.Environ(), "TURBO_P16_HELPER=child")
 			if child.Start() != nil {
@@ -119,10 +114,6 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 	const some = "0123456789"
 	fails := func() io.Reader { return iotest.ErrReader(errors.New("the disk fails")) }
 	dir := t.TempDir()
-	testHookStartProcess = func(cgi *os.Process) { // It is in its group
-		os.WriteFile(filepath.Join(dir, strconv.Itoa(cgi.Pid)), nil, 0o644)
-	}
-	defer func() { testHookStartProcess = nil }()
 	var group sync.WaitGroup
 	for i, test := range []struct {
 		what   string

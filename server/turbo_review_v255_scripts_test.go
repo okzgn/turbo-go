@@ -1,10 +1,11 @@
 package server
 
 // Review of v2.5.5: the answer of a script and what it says of itself. Its Content-Length (M4), the body of a status
-// that has none (B26), an answer, or the body of a request, that can't be read back from its temporary file (B25), and
-// when its headers reach its client (B27).
+// that has none (B26), an answer, or the body of a request, that can't be read back from its temporary file (B25), when
+// its headers reach its client (B27), and what is cut of the answers when Turbo has no temporary files (B28).
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -18,9 +19,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -809,4 +812,489 @@ func TestR255_B27_OnlyAScriptThatGoesOnIsFlushed(t *testing.T) {
 	}
 	output.finish()
 	checkCGIOutputsEnded(t)
+}
+
+// r255NoFiles are the ways in which Turbo has no temporary files: none can be made (its temporary folder isn't there), or
+// none can be written (it is full).
+func r255NoFiles(t *testing.T) map[string]func(string) (*os.File, error) {
+	t.Helper()
+	full := filepath.Join(t.TempDir(), "full")
+	if err := os.WriteFile(full, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]func(string) (*os.File, error){
+		"none can be made":    func(string) (*os.File, error) { return nil, errors.New("no temporary folder") },
+		"none can be written": func(string) (*os.File, error) { return os.Open(full) }, // To read it
+	}
+}
+
+// r255Slots lets n scripts run at the same time, until the test ends. After r255ScriptsSite, which sets every setting to
+// its default.
+func r255Slots(t *testing.T, n int64) {
+	t.Helper()
+	previous := cgiProcesses.Load()
+	cgiProcesses.Store(n)
+	t.Cleanup(func() { cgiProcesses.Store(previous) })
+}
+
+// r255Large is what to ask a script of a mode for an answer of 16 MiB: more than what goes out to a client that doesn't
+// read it.
+func r255Large(mode string) string {
+	if mode == "dx" {
+		return "/x.dx?chunks=16&size=1048576"
+	}
+	return "/x.cgi?big=16777216"
+}
+
+// B28: without temporary files (the temporary folder is full, or isn't there), a script waits for its client from the
+// first megabyte on, whatever that client does: its answers go on while there are slots for all. Those beyond a quarter of
+// the slots were cut, however fast their client read and though the other slots were free.
+func TestR255_B28_WithoutTemporaryFilesNoAnswerIsCut(t *testing.T) {
+	_, servers := r255ScriptsSite(t)
+	r255Slots(t, 16) // Four CGIs of a client may wait for it when it is over its limits
+	withWT(t, time.Minute)
+	for what, open := range r255NoFiles(t) {
+		lines := r255ErrorLines(t)
+		r255TempFiles(t, open)
+		answers := map[string]*http.Response{}
+		for protocol, server := range servers {
+			for _, mode := range []string{"cgi", "dx"} {
+				for i := range 2 {
+					request, _ := http.NewRequest("GET", server.base+r255Large(mode), nil)
+					request.Host = "localhost"
+					response, err := server.client.Do(request)
+					if err != nil {
+						t.Fatalf("%s, %s, %s: %v", what, protocol, mode, err)
+					}
+					defer response.Body.Close()
+					answers[fmt.Sprintf("%s, %s, %d", protocol, mode, i+1)] = response
+				}
+			}
+		}
+		if !eventually(10*time.Second, func() bool { return shareOf("127.0.0.1").waiting == 8 }) { // It has read nothing of them
+			t.Errorf("%s: %d scripts wait for their client; expected the 8 of its answers", what, shareOf("127.0.0.1").waiting)
+		}
+		var group sync.WaitGroup
+		for which, response := range answers {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				if got, err := io.Copy(io.Discard, response.Body); got != 16<<20 || err != nil {
+					t.Errorf("%s, %s: %d bytes, and %v; expected its 16 MiB", what, which, got, err)
+				}
+			}()
+		}
+		group.Wait()
+		if text := lines.String(); strings.Count(text, "\n") != 8 || strings.Count(text, ", which waits for its client without") != 8 {
+			t.Errorf("%s: the errors of the CGIs: %q; expected that of the temporary file of each answer, and nothing else", what, text)
+		}
+		checkCGIOutputsEnded(t)
+	}
+}
+
+// r255Unread is a request whose client reads nothing of its answer until rest.
+type r255Unread struct {
+	net.Conn
+}
+
+// r255AskUnread asks the server at base for path of localhost, and reads nothing.
+func r255AskUnread(t *testing.T, base string, path string) r255Unread {
+	t.Helper()
+	connection, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { connection.Close() })
+	fmt.Fprintf(connection, "GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n", path)
+	return r255Unread{connection}
+}
+
+// rest reads the answer to its end, and returns how many bytes of body it had.
+func (unread r255Unread) rest() (int64, error) {
+	_ = unread.SetDeadline(time.Now().Add(30 * time.Second))
+	response, err := http.ReadResponse(bufio.NewReader(unread), nil)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	return io.Copy(io.Discard, response.Body)
+}
+
+// B28: without temporary files, a client that doesn't read can't keep every slot: a request that waits for one gets that
+// of the answer that has waited the longest, of a client with more of them than its share, which is cut. The log says why
+// in both modes: it blamed the client, and said nothing of a worker's answer.
+func TestR255_B28_ARequestGetsItsSlot(t *testing.T) {
+	_, servers := r255ScriptsSite(t)
+	r255Slots(t, 4) // One CGI of each client may wait for it, whoever needs its slot
+	withWT(t, time.Minute)
+	other, _ := startServerAs(t, func() net.IP { return net.ParseIP("127.0.0.2") })
+	base := servers["HTTP/1"].base
+	r255TempFiles(t, r255NoFiles(t)["none can be made"])
+	for _, mode := range []string{"cgi", "dx"} {
+		lines := r255ErrorLines(t)
+		const reason = "cut for a request that needed its slot"
+		expect := func(when string, waiting int64, cut int) {
+			t.Helper()
+			if !eventually(5*time.Second, func() bool {
+				return shareOf("127.0.0.1").waiting == waiting && strings.Count(lines.String(), reason) == cut
+			}) {
+				t.Errorf("%s, %s: %d answers wait for their client, and %q; expected %d, and %d cut", mode, when, shareOf("127.0.0.1").waiting, lines.String(), waiting, cut)
+			}
+		}
+		page := func(when string, base string) {
+			t.Helper()
+			if response, _, err := rawGet(base, "localhost", "/x."+mode); err != nil || response.StatusCode != 200 {
+				t.Errorf("%s, %s: %v, %v; expected a 200", mode, when, response, err)
+			}
+		}
+		var answers []r255Unread
+		large := func() { // One after the other: each has waited longer than the next ones
+			t.Helper()
+			before := shareOf("127.0.0.1").waiting
+			answers = append(answers, r255AskUnread(t, base, r255Large(mode)))
+			if !r255Stalled(int(before) + 1) {
+				t.Fatalf("%s: a large answer that its client doesn't read doesn't wait for it", mode)
+			}
+		}
+		for range 4 {
+			large()
+		}
+		time.Sleep(2 * cgiSlotPatience)
+		expect("every slot taken, and no one needs one", 4, 0)
+		page("another client", other)
+		expect("after its request", 3, 1)
+		page("another client, with a slot free", other)
+		expect("after its second request", 3, 1)
+		large()
+		page("the same client, as those behind a proxy", base)
+		expect("after its request", 3, 2)
+		for i, answer := range answers {
+			got, err := answer.rest()
+			if i < 2 && (err == nil || got >= 16<<20) {
+				t.Errorf("%s, the answer %d: %d bytes, %v; expected that it was seen cut", mode, i+1, got, err)
+			} else if i >= 2 && (err != nil || got != 16<<20) {
+				t.Errorf("%s, the answer %d: %d bytes, %v; expected its 16 MiB", mode, i+1, got, err)
+			}
+		}
+		if text := lines.String(); strings.Count(text, mode+": copy error: "+reason) != 2 || strings.Count(text, "copy error") != 2 {
+			t.Errorf("%s: the errors of the CGIs: %q; expected the reason of the 2 that were cut", mode, text)
+		}
+		checkCGIOutputsEnded(t)
+	}
+}
+
+// B28: a request that found nothing to cut gets a slot as soon as there is: the scripts that had them all start to wait for
+// their client while it waits.
+func TestR255_B28_ARequestGoesOnLooking(t *testing.T) {
+	_, servers := r255ScriptsSite(t)
+	r255Slots(t, 4)
+	withWT(t, time.Minute)
+	other, _ := startServerAs(t, func() net.IP { return net.ParseIP("127.0.0.2") })
+	r255ErrorLines(t)
+	r255TempFiles(t, r255NoFiles(t)["none can be made"])
+	for range 4 {
+		r255AskUnread(t, servers["HTTP/1"].base, r255Large("dx")+"&sleep=450")
+	}
+	if !eventually(5*time.Second, func() bool { return cgiSlotsRunning() == 4 }) {
+		t.Fatal("the scripts of the first client don't have every slot")
+	}
+	if response, _, err := rawGet(other, "localhost", "/x.dx"); err != nil || response.StatusCode != 200 {
+		t.Errorf("another client: %v, %v; expected a 200", response, err)
+	}
+}
+
+// B28: with temporary files, an answer that would wait beyond the share of its client is cut at once, as it was, and the
+// log says so of a worker's too.
+func TestR255_B28_TheLogOfAWorkersAnswerThatWasCut(t *testing.T) {
+	_, servers := r255ScriptsSite(t)
+	r255Slots(t, 4)
+	withWT(t, time.Minute)
+	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 64 << 10, budget: 64 << 20, fileMax: 256 << 10, fileBudget: 1 << 30})
+	lines := r255ErrorLines(t)
+	whole := r255AskUnread(t, servers["HTTP/1"].base, r255Large("dx"))
+	if !eventually(10*time.Second, func() bool { return shareOf("127.0.0.1").waiting == 1 }) {
+		t.Fatal("a large answer that its client doesn't read doesn't wait for it")
+	}
+	if got, err := r255AskUnread(t, servers["HTTP/1"].base, r255Large("dx")).rest(); err == nil {
+		t.Errorf("a second one: %d bytes, whole; expected it cut", got)
+	}
+	if got, err := whole.rest(); err != nil || got != 16<<20 {
+		t.Errorf("the first one: %d bytes, %v; expected its 16 MiB", got, err)
+	}
+	if text := lines.String(); strings.Count(text, "\n") != 1 || !strings.Contains(text, "dx: copy error: "+errCGIOutputWaitLimit.Error()) {
+		t.Errorf("the errors of the CGIs: %q; expected the reason of the one that was cut", text)
+	}
+	if kind := aggregatedLogKind("dx: copy error: " + errCGIOutputSlotNeeded.Error()); kind == aggregatedLogKind("dx: copy error: "+errCGIOutputWaitLimit.Error()) {
+		t.Errorf("the log groups both reasons as %q: it would write only one of them within a minute", kind)
+	}
+	checkCGIOutputsEnded(t)
+}
+
+// r255Stalled waits until n CGIs without a temporary file wait for their clients, which take nothing more: the buffers of
+// their connections, which take the first part of an answer that no one reads, are full.
+func r255Stalled(n int) bool {
+	since := func() (all []int64) {
+		cgiOutputSharesMutex.Lock()
+		defer cgiOutputSharesMutex.Unlock()
+		for output := range cgiOutputsWithoutFile {
+			all = append(all, output.waitsSince.Load())
+		}
+		slices.Sort(all)
+		return all
+	}
+	return eventually(10*time.Second, func() bool {
+		before := since()
+		time.Sleep(100 * time.Millisecond)
+		return len(before) == n && before[0] != 0 && slices.Equal(before, since())
+	})
+}
+
+// r255Blocked is an answer without a temporary file whose CGI writes until stop, and whose client takes a piece for each
+// token of takes.
+type r255Blocked struct {
+	output *cgiOutput
+	takes  chan struct{}
+	stop   atomic.Bool
+	ended  chan struct{} // Closed once its CGI writes no more, because of err
+	err    error
+	killed atomic.Bool // Its CGI was ended, with what it started
+}
+
+// r255BlockedAnswers returns how to start one of them for the client at ip, whose CGI writes pieces of those sizes first,
+// and of 16 KiB, which is all that waits in memory, then; how to wait until its CGI waits since later than since, and
+// how to check that the next answer cut for a request that needs a slot is the expected one, or none.
+func r255BlockedAnswers(t *testing.T) (start func(ip string, sizes ...int) *r255Blocked, waits func(answer *r255Blocked, since int64), cut func(when string, expected *r255Blocked)) {
+	t.Helper()
+	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 16 << 10, budget: 64 << 20, fileMax: 1 << 20, fileBudget: 1 << 30})
+	r255TempFiles(t, r255NoFiles(t)["none can be made"])
+	r255ErrorLines(t)
+	var all []*r255Blocked
+	t.Cleanup(func() {
+		for _, answer := range all { // Those left, whole
+			answer.stop.Store(true)
+			close(answer.takes)
+		}
+		for _, answer := range all {
+			<-answer.ended
+			answer.output.finish()
+		}
+		checkCGIOutputsEnded(t)
+		if left := len(cgiOutputsWithoutFile); left != 0 {
+			t.Errorf("%d answers kept among those that wait; expected none", left)
+		}
+	})
+	waits = func(answer *r255Blocked, since int64) {
+		t.Helper()
+		if !eventually(5*time.Second, func() bool { return answer.output.waitsSince.Load() > since }) {
+			t.Fatal("a CGI doesn't wait for its client")
+		}
+		time.Sleep(50 * time.Millisecond) // So that the next wait starts later, by any clock
+	}
+	start = func(ip string, sizes ...int) *r255Blocked {
+		t.Helper()
+		answer := &r255Blocked{takes: make(chan struct{}), ended: make(chan struct{})}
+		answer.output = newCGIOutput(&tokenClientWriter{header: customNetHttp.Header{}, gate: answer.takes}, ip, func() { answer.killed.Store(true) })
+		all = append(all, answer)
+		go func() {
+			defer close(answer.ended)
+			for i := 0; answer.err == nil && !answer.stop.Load(); i++ {
+				size := 16 << 10
+				if i < len(sizes) {
+					size = sizes[i]
+				}
+				_, answer.err = answer.output.Write(make([]byte, size))
+			}
+		}()
+		waits(answer, 0)
+		return answer
+	}
+	cut = func(when string, expected *r255Blocked) {
+		t.Helper()
+		got := cutOutputForSlot()
+		if expected == nil {
+			if got != nil {
+				t.Errorf("%s: an answer of %s is cut; expected none", when, got.client)
+			}
+			return
+		}
+		if got != expected.output {
+			t.Fatalf("%s: another answer is cut, or none", when)
+		}
+		select {
+		case <-expected.ended:
+			if !errors.Is(expected.err, errCGIOutputSlotNeeded) && !errors.Is(expected.err, errCGIOutputCut) || !expected.killed.Load() {
+				t.Errorf("%s: its CGI gets %v, and it is ended: %v", when, expected.err, expected.killed.Load())
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: its CGI goes on waiting", when)
+		}
+	}
+	return start, waits, cut
+}
+
+// B28: no answer of a client that has its share of the slots, or less, is cut for a request that needs one, however long
+// it has waited.
+func TestR255_B28_NoAnswerWithinItsShareIsCut(t *testing.T) {
+	r255Slots(t, 8) // Two CGIs may wait per client, and four per /48
+	start, _, cut := r255BlockedAnswers(t)
+	start("192.0.2.51")
+	start("192.0.2.51")
+	first := start("192.0.2.52")
+	start("192.0.2.52")
+	cut("two clients within their share", nil)
+	start("192.0.2.52")
+	cut("a client with one more", first)
+	cut("the same one, whose CGI has not ended yet", nil)
+	first = start("2001:db8:7:1::1")
+	for i := 2; i <= 4; i++ {
+		start(fmt.Sprintf("2001:db8:7:%d::1", i))
+	}
+	cut("a /48 within its share", nil)
+	start("2001:db8:7:5::1")
+	cut("a /48 with one more", first)
+}
+
+// B28: of the answers that may be cut for a request that needs a slot, it is the one whose client has taken nothing for
+// the longest, not the first that had to wait, nor one whose CGI doesn't wait at that moment.
+func TestR255_B28_TheAnswerCutIsTheOneThatNoOneReads(t *testing.T) {
+	r255Slots(t, 4) // One CGI may wait per client
+	start, waits, cut := r255BlockedAnswers(t)
+	const client = "192.0.2.53"
+	reads, piece, unread, runs := start(client), start(client, 4<<10, 4<<10, 4<<10, 4<<10), start(client), start(client)
+	since := reads.output.waitsSince.Load()
+	reads.takes <- struct{}{} // Its CGI writes another piece, and waits again
+	waits(reads, since)
+	since = piece.output.waitsSince.Load()
+	piece.takes <- struct{}{} // Its CGI waits in the same write: it has no room for its next piece yet
+	waits(piece, since)
+	cut("the client of the two first ones reads", unread)
+	runs.stop.Store(true) // Its CGI writes no more, and goes on
+	runs.takes <- struct{}{}
+	if <-runs.ended; runs.err != nil {
+		t.Fatal(runs.err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	last := start(client)
+	for _, answer := range []*r255Blocked{reads, piece} {
+		since = answer.output.waitsSince.Load()
+		answer.takes <- struct{}{}
+		waits(answer, since)
+	}
+	cut("the CGI of the first one doesn't wait any more", last)
+}
+
+// B28: a request counts on the slot of an answer whose CGI is being ended already (its client went away, or its time ran
+// out), and the next one on another.
+func TestR255_B28_AnAnswerThatIsEndingGivesItsSlot(t *testing.T) {
+	r255Slots(t, 4) // One CGI may wait per client
+	start, _, cut := r255BlockedAnswers(t)
+	ending, second := start("192.0.2.54"), start("192.0.2.54")
+	start("192.0.2.54")
+	ending.output.contextDone()
+	cut("one that is ending", ending)
+	cut("the next request", second)
+	cut("one more", nil)
+}
+
+// B28: requests that need a slot at the same time cut an answer each, and no more than those beyond the share.
+func TestR255_B28_RequestsAtTheSameTimeCutOneEach(t *testing.T) {
+	r255Slots(t, 4) // One CGI may wait per client
+	start, _, _ := r255BlockedAnswers(t)
+	for round := range 4 {
+		for range 6 {
+			start(fmt.Sprintf("192.0.2.%d", 60+round))
+		}
+		begin, taken := make(chan struct{}), make(chan *cgiOutput, 8)
+		for range cap(taken) {
+			go func() {
+				<-begin
+				taken <- cutOutputForSlot()
+			}()
+		}
+		close(begin)
+		different, none := map[*cgiOutput]bool{}, 0
+		for range cap(taken) {
+			if output := <-taken; output == nil {
+				none++
+			} else {
+				different[output] = true
+			}
+		}
+		if len(different) != 5 || none != 3 {
+			t.Errorf("round %d: %d answers cut, and nothing for %d requests; expected 5, all but the share of their client, and 3", round+1, len(different), none)
+		}
+	}
+}
+
+// B28: a request that waits for a slot cuts one answer, however long its CGI takes to end; and another if the slot that
+// it left went to someone else.
+func TestR255_B28_ARequestCutsNoMoreThanItNeeds(t *testing.T) {
+	r255Slots(t, 4) // One CGI may wait per client
+	start, _, _ := r255BlockedAnswers(t)
+	var slots [][]string
+	take := func(ip string) {
+		t.Helper()
+		slot, taken := acquireCGISlot(context.Background(), ip, 0)
+		if !taken {
+			t.Fatal("no slot is free")
+		}
+		slots = append(slots, slot)
+	}
+	give := func() {
+		releaseCGISlot(slots[0])
+		slots = slots[1:]
+	}
+	t.Cleanup(func() {
+		for len(slots) > 0 {
+			give()
+		}
+	})
+	var answers []*r255Blocked
+	for range 4 {
+		take("192.0.2.56")
+		answers = append(answers, start("192.0.2.56"))
+	}
+	cut := func() (count int) {
+		for _, answer := range answers {
+			select {
+			case <-answer.ended:
+				count++
+			default:
+			}
+		}
+		return count
+	}
+	type result struct {
+		slot  []string
+		taken bool
+	}
+	got := make(chan result, 1)
+	go func() {
+		slot, taken := acquireCGISlot(context.Background(), "192.0.2.57", time.Minute)
+		got <- result{slot, taken}
+	}()
+	if !eventually(5*time.Second, func() bool { return cut() == 1 }) {
+		t.Fatalf("%d answers cut for a request that waits for a slot; expected 1", cut())
+	}
+	time.Sleep(3 * cgiSlotPatience)
+	if count := cut(); count != 1 {
+		t.Errorf("%d answers cut while the CGI of the first one ends; expected 1", count)
+	}
+	cgiProcesses.Store(3) // Its slot goes to no one, as if someone else had got it
+	give()
+	go answers[0].output.finish() // It waits for its client, which reads nothing
+	if !eventually(5*time.Second, func() bool { return cut() == 2 }) {
+		t.Errorf("%d answers cut once the slot of the first one is gone; expected 2", cut())
+	}
+	give()
+	select {
+	case request := <-got:
+		if request.taken {
+			slots = append(slots, request.slot)
+		} else {
+			t.Error("the request got no slot")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the request goes on waiting for a slot that is free")
+	}
 }

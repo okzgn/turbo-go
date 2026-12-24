@@ -1,5 +1,5 @@
 diff --git a/a.server.cgi.host.go b/a.server.cgi.host.go
-index 2e88bec..a9b2ca6 100644
+index 2e88bec..cd2decb 100644
 --- a/a.server.cgi.host.go
 +++ b/a.server.cgi.host.go
 @@ -18,6 +18,7 @@ package customNetHttp
@@ -42,7 +42,7 @@ index 2e88bec..a9b2ca6 100644
  		return
  	}
  
-@@ -218,61 +223,90 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -218,61 +223,89 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  	}
  
  	internalError := func(err error) {
@@ -85,16 +85,16 @@ index 2e88bec..a9b2ca6 100644
  		return
  	}
 -
+-	err = cmd.Start()
 +	cmd.Stdout = stdoutWrite
 +	group := turboCGIPrepare(cmd)
- 	err = cmd.Start()
++	err = group.start(cmd)
 +	stdoutWrite.Close()
  	if err != nil {
 +		stdoutRead.stop()
  		internalError(err)
  		return
  	}
-+	group.started(cmd)
  	if hook := testHookStartProcess; hook != nil {
  		hook(cmd.Process)
  	}
@@ -150,7 +150,7 @@ index 2e88bec..a9b2ca6 100644
  		headerLines++
  		header, val, ok := strings.Cut(string(line), ":")
  		if !ok {
-@@ -286,14 +320,11 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -286,14 +319,11 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  		val = textproto.TrimString(val)
  		switch {
  		case header == "Status":
@@ -170,7 +170,7 @@ index 2e88bec..a9b2ca6 100644
  				return
  			}
  			statusCode = code
-@@ -301,14 +332,19 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -301,14 +331,19 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  			headers.Add(header, val)
  		}
  	}
@@ -192,7 +192,7 @@ index 2e88bec..a9b2ca6 100644
  			h.handleInternalRedirect(rw, req, loc)
  			return
  		}
-@@ -318,8 +354,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -318,8 +353,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  	}
  
  	if statusCode == 0 && headers.Get("Content-Type") == "" {
@@ -202,7 +202,7 @@ index 2e88bec..a9b2ca6 100644
  		return
  	}
  
-@@ -331,6 +366,9 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -331,6 +365,9 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  	// go into handleInternalRedirect, which won't want its rw
  	// headers to have been touched.
  	for k, vv := range headers {
@@ -212,7 +212,7 @@ index 2e88bec..a9b2ca6 100644
  		for _, v := range vv {
  			rw.Header().Add(k, v)
  		}
-@@ -339,6 +377,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -339,6 +376,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  	rw.WriteHeader(statusCode)
  
  	_, err = io.Copy(rw, linebody)
@@ -220,7 +220,7 @@ index 2e88bec..a9b2ca6 100644
  	if err != nil {
  		h.printf("cgi: copy error: %v", err)
  		// And kill the child CGI process so we don't hang on
-@@ -349,6 +388,9 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -349,6 +387,9 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  		// won't be reused until the Wait above).
  		cmd.Process.Kill()
  	}
@@ -230,7 +230,7 @@ index 2e88bec..a9b2ca6 100644
  }
  
  func (h *CgiHandler) printf(format string, v ...any) {
-@@ -362,7 +404,7 @@ func (h *CgiHandler) printf(format string, v ...any) {
+@@ -362,7 +403,7 @@ func (h *CgiHandler) printf(format string, v ...any) {
  func (h *CgiHandler) handleInternalRedirect(rw ResponseWriter, req *Request, path string) {
  	url, err := req.URL.Parse(path)
  	if err != nil {
