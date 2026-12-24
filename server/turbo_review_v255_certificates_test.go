@@ -5,9 +5,13 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1494,5 +1498,563 @@ func TestR255_B12_WithAnotherEmailARenewalThatWaitsIsDone(t *testing.T) {
 	theirTurn()
 	if asked := r255Asked(t, certbotLog); len(asked) != 2 || asked["localhost"] != "other@example.org" || asked["panel.test"] != "admin@example.org" {
 		t.Errorf("Certbot was asked for %q; expected both, each with its e-mail", asked)
+	}
+}
+
+// r255TimeLimit is the context of an attempt whose time runs out once over is closed, and not at an hour of the clock.
+type r255TimeLimit struct {
+	context.Context
+	over chan struct{}
+}
+
+func (limit r255TimeLimit) Done() <-chan struct{} { return limit.over }
+
+func (limit r255TimeLimit) Err() error {
+	select {
+	case <-limit.over:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// r255Runs reports whether the program that the simulated Certbot started, which adds to file every 50 ms, is running:
+// whether file grows within wait.
+func r255Runs(file string, wait time.Duration) bool {
+	size := func() int64 {
+		if info, err := os.Stat(file); err == nil {
+			return info.Size()
+		}
+		return 0
+	}
+	before := size()
+	for deadline := time.Now().Add(wait); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if size() > before {
+			return true
+		}
+	}
+	return false
+}
+
+// V2.5.5 review I14: when Turbo stops, or the time of an attempt runs out, whatever Certbot had started ends with it.
+// Only the process that Turbo starts was killed. A hook that hangs, which is why the time ran out, went on, with one more
+// at the next attempt; and where certbot is a script that starts Certbot, Certbot went on with the issuance, also after
+// Turbo, whose stop, like the attempt, waited 10 s for its output.
+func TestR255_I14_WhatCertbotStartedEndsWithIt(t *testing.T) {
+	for _, test := range []struct{ what, script, when string }{
+		{"a hook", "", ""},
+		{"a Certbot that a script starts", "1", ""},
+		{"a Certbot that a script asks for its version", "1", ",version"},
+	} {
+		for _, stopping := range []bool{true, false} {
+			t.Run(test.what+map[bool]string{true: ", when Turbo stops", false: ", when its time runs out"}[stopping], func(t *testing.T) {
+				useFakeCertbot(t, "ok")
+				started := filepath.ToSlash(filepath.Join(t.TempDir(), "started"))
+				t.Setenv("FAKE_CERTBOT_HOOK", started+test.when)
+				t.Setenv("FAKE_CERTBOT_SCRIPT", test.script)
+				dir := initForTest(t)
+				limit, ended := r255TimeLimit{context.Background(), make(chan struct{})}, make(chan interface{}, 1)
+				if stopping {
+					withGlobalLock(func() {
+						siteSSLSettingCheckers["C"](false, "1", "localhost", "", "admin@localhost.test", "")
+					})
+				} else {
+					job := certbotJob{names: []string{"localhost"}, email: "admin@localhost.test", webroot: dir + "localhost/@", certDir: dir + "turbo.certificates/localhost", destDir: dir + "localhost/"}
+					go func() { ended <- runCertbot(limit, job) }()
+				}
+				if !r255Runs(started, 30*time.Second) {
+					t.Fatal("Certbot started nothing: the test proves nothing")
+				}
+				began := time.Now()
+				if stopping {
+					stopCertbot()
+					waitCertbot(certbotStopWait())
+					if attempts := certbotAttempts.Load(); attempts != 0 {
+						t.Errorf("%d attempts in progress once Certbot was waited for", attempts)
+					}
+				} else {
+					close(limit.over)
+					if status := <-ended; !strings.Contains(fmt.Sprint(status), "Certbot didn't end within its time limit (3m0s) and was stopped") {
+						t.Errorf("the attempt: %v", status)
+					}
+				}
+				if took := time.Since(began); took > certbotWaitDelay/2 {
+					t.Errorf("the attempt took %v to end: it waited for the output of what Certbot had started", took)
+				}
+				time.Sleep(100 * time.Millisecond) // What was killed is gone
+				if r255Runs(started, 500*time.Millisecond) {
+					t.Error("what Certbot had started goes on")
+				}
+			})
+		}
+	}
+}
+
+// V2.5.5 review I14: what Certbot leaves running when it ends by itself goes on, also once Turbo stops: a hook that
+// starts a program, or that waits to do something, means it to.
+func TestR255_I14_WhatCertbotLeavesGoesOn(t *testing.T) {
+	useFakeCertbot(t, "ok")
+	left := filepath.ToSlash(filepath.Join(t.TempDir(), "left"))
+	t.Setenv("FAKE_CERTBOT_LEAVES", left)
+	dir := initForTest(t)
+	withGlobalLock(func() {
+		siteSSLSettingCheckers["C"](false, "1", "localhost", "", "admin@localhost.test", "")
+	})
+	waitIdle()
+	if _, err := tls.LoadX509KeyPair(dir+"localhost/"+certFileName, dir+"localhost/"+keyFileName); err != nil {
+		t.Fatalf("the certificate wasn't issued: %v", err)
+	}
+	if !r255Runs(left, 10*time.Second) {
+		t.Error("what Certbot left running ended with the attempt")
+	}
+	stopCertbot()
+	waitCertbot(certbotStopWait())
+	if !r255Runs(left, 10*time.Second) {
+		t.Error("what Certbot left running ended when Turbo stopped")
+	}
+}
+
+// r255CertificatesConfig is a turbo.config with HTTPS on in the site localhost and in its subdomain shop, and with the
+// panel on panel.test.
+const r255CertificatesConfig = `{"^":{"v":"2"},".":{"PA":"panel.test"},"localhost":{"":{"-":{"index.html":"1"},"!":{"S":"1"}},"shop":{"-":{"index.html":"1"},"!":{"S":"1"}}}}`
+
+// r255Cut installs in folder a certificate just issued for name until its rename number at (from 1), before which Turbo is
+// stopped, as by a power cut or a kill: nothing of the installation runs after it. It returns the certificate, and
+// whether it was cut: it may have ended before.
+func r255Cut(t *testing.T, folder string, name string, at int) (issued *tls.Certificate, cut bool) {
+	t.Helper()
+	archive := filepath.ToSlash(t.TempDir()) + "/"
+	issued = loadTestCertificate(t, archive, 89*24*time.Hour, name)
+	rename, renames, ended := renameFile, 0, make(chan interface{}, 1)
+	defer func() { renameFile = rename }()
+	renameFile = func(from, to string) error {
+		if renames++; renames == at {
+			ended <- nil
+			runtime.Goexit() // Deferred calls would run, and a cut runs none: installCertificate has none
+		}
+		return rename(from, to)
+	}
+	go func() { ended <- installCertificate(archive+certFileName, archive+keyFileName, folder) }()
+	status := <-ended
+	if status != nil && status != true {
+		t.Fatalf("the installation in %s: %v", folder, status)
+	}
+	return issued, status == nil
+}
+
+// r255CutHalfway leaves folder as the worst of the cuts does, with files that aren't a certificate and its key, and
+// returns the certificate that was being installed.
+func r255CutHalfway(t *testing.T, folder string, name string) *tls.Certificate {
+	t.Helper()
+	for at := 1; ; at++ {
+		issued, cut := r255Cut(t, folder, name, at)
+		if !cut {
+			t.Fatal("no cut leaves the files of two certificates: the test proves nothing")
+		}
+		if _, err := tls.LoadX509KeyPair(folder+certFileName, folder+keyFileName); err != nil && fileExists(folder+keyFileName) {
+			return issued
+		}
+	}
+}
+
+// r255QuickPasswords makes the hash of a password cheap until the test ends: each start hashes the default one, which was
+// most of the time of a test with many.
+func r255QuickPasswords(t *testing.T) {
+	t.Helper()
+	derive := derivePasswordKey
+	t.Cleanup(func() { derivePasswordKey = derive })
+	derivePasswordKey = func(password string, salt []byte, iterations int, keyLength int) ([]byte, error) {
+		return derive(password, salt, 1, keyLength)
+	}
+}
+
+// r255Start reads the configuration of dir, with nothing in memory, as a start of Turbo does (Main).
+func r255Start(t *testing.T, dir string) {
+	t.Helper()
+	resetTestState(dir)
+	if err := updateSettings(false); err != nil {
+		t.Fatal(err)
+	}
+	if cleanInterruptedWork(dir, dir) {
+		if err := updateSettings(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// r255CertificateFiles are the certificate files of folder, whatever they are called, with what they have (nothing, in a
+// folder that is called as one).
+func r255CertificateFiles(t *testing.T, folder string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := make(map[string]string)
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, certFileName) || strings.HasPrefix(name, keyFileName) {
+			data, _ := os.ReadFile(folder + name)
+			files[name] = string(data)
+		}
+	}
+	return files
+}
+
+// V2.5.5 review I15: wherever a stop of Turbo (a power cut, a kill) cuts the installation of a certificate, the next start
+// has a certificate in use, whose files match: the previous one, or the new one from the moment that its key took its
+// place. The files were then of two certificates, with the chain that was missing next to them, as fullchain.pem.new,
+// which nothing looked at: the site, or the panel, had no HTTPS until it was issued again.
+func TestR255_I15_WhereverItIsCut(t *testing.T) {
+	r255QuickPasswords(t)
+	for _, place := range []struct{ whose, folder, name string }{
+		{"a site", "localhost/", "localhost"},
+		{"a subdomain", "localhost/shop/", "shop.localhost"},
+		{"the panel", panelCertDirName + "/", "panel.test"},
+	} {
+		for _, attempt := range []string{"renewed", "issued for the first time"} {
+			halfway := 0
+			for at, cut := 1, true; cut; at++ {
+				t.Run(fmt.Sprintf("%s, %s, cut %d", place.whose, attempt, at), func(t *testing.T) {
+					cut = false // Else a failure here would go on for ever
+					dir := initForTest(t)
+					folder := dir + place.folder
+					for _, path := range []string{dir + "localhost/shop/@", folder} {
+						if err := os.MkdirAll(path, 0755); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.WriteFile(dir+configFileName, []byte(r255CertificatesConfig), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if attempt == "renewed" {
+						writeAgedTestCertificate(t, folder, 65*24*time.Hour, 25*24*time.Hour, place.name)
+					}
+					var issued, want *tls.Certificate
+					issued, cut = r255Cut(t, folder, place.name, at)
+					wasHalfway := false
+					switch now, err := tls.LoadX509KeyPair(folder+certFileName, folder+keyFileName); {
+					case err == nil:
+						want = &now
+					case fileExists(folder + keyFileName):
+						want, wasHalfway = issued, true
+						halfway++
+					case attempt == "renewed":
+						t.Fatalf("the cut left %s without a certificate", place.whose)
+					}
+					logs := captureLog(t)
+					r255Start(t, dir)
+					inPlace, err := tls.LoadX509KeyPair(folder+certFileName, folder+keyFileName)
+					inUse := certificateFor(place.name)
+					switch {
+					case want == nil && (fileExists(folder+certFileName) || fileExists(folder+keyFileName) || inUse != nil):
+						t.Errorf("there was no certificate: after the next start the folder has %q, and in use %v", sortedKeys(r255CertificateFiles(t, folder)), inUse != nil)
+					case want != nil && !sameCertificate(&inPlace, want):
+						t.Errorf("after the next start, the folder doesn't have the certificate expected (%v): %q", err, sortedKeys(r255CertificateFiles(t, folder)))
+					case want != nil && !sameCertificate(inUse, want):
+						t.Errorf("after the next start, the certificate expected isn't in use (another is: %v). Log:\n%s", inUse != nil, logs.String())
+					}
+					said := 0
+					if wasHalfway {
+						said = 1
+						if files := sortedKeys(r255CertificateFiles(t, folder)); len(files) != 2 {
+							t.Errorf("after the next start the folder has %q; expected the certificate and its key", files)
+						}
+					}
+					if lines := r255Lines(logs, "level=WARN", "while it installed a certificate", "folder="+folder); len(lines) != said {
+						t.Errorf("%d lines of the log say that an installation was finished; expected %d. Log:\n%s", len(lines), said, logs.String())
+					}
+				})
+			}
+			if halfway == 0 {
+				t.Errorf("%s, %s: no cut left the files of two certificates: the test proves nothing", place.whose, attempt)
+			}
+		}
+	}
+}
+
+// V2.5.5 review I15: the program finishes it as it starts, before it serves: the site and the panel answer by HTTPS with
+// the new certificate. Without any certificate that could be loaded, HTTPS wasn't even listening.
+func TestR255_I15_AtStart(t *testing.T) {
+	dir := filepath.ToSlash(t.TempDir()) + "/"
+	issued := make(map[string]*tls.Certificate)
+	for name, folder := range map[string]string{"localhost": dir + "localhost/", "shop.localhost": dir + "localhost/shop/", "panel.test": dir + panelCertDirName + "/"} {
+		if err := os.MkdirAll(folder+publicDirName, 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestCertificate(t, folder, 80*24*time.Hour, name) // Not due for its renewal
+		issued[name] = r255CutHalfway(t, folder, name)
+	}
+	if err := os.WriteFile(dir+configFileName, []byte(r255CertificatesConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	address := "127.0.0.1:" + freePort(t)
+	p := startTurbo(t, dir, "TURBO_HTTPS_ADDR="+address)
+	if err, ended := p.exited(); ended {
+		t.Fatalf("Turbo ended: %v\n%s", err, p.out.String())
+	}
+	for _, name := range sortedKeys(issued) {
+		conn, err := tls.Dial("tcp", address, &tls.Config{ServerName: name, InsecureSkipVerify: true}) // #nosec G402 -- self-signed test certificate
+		if err != nil {
+			t.Errorf("%s by HTTPS: %v\n%s", name, err, p.out.String())
+			continue
+		}
+		if served := conn.ConnectionState().PeerCertificates[0]; !bytes.Equal(served.Raw, issued[name].Certificate[0]) {
+			t.Errorf("%s is served with another certificate than the one that was being installed", name)
+		}
+		conn.Close()
+	}
+}
+
+// V2.5.5 review I15: if the new chain can't take its place, nor the previous key come back (on Windows, another program has
+// both open), the certificate in use stays, the new chain is kept next to its key, and the next start finishes. It was
+// deleted, and nothing was left in the folder that matched. The same if the previous key couldn't be read, to be put back,
+// and without a previous certificate, if the new key can't be deleted.
+func TestR255_I15_WhenTheKeyCantGoBack(t *testing.T) {
+	r255QuickPasswords(t)
+	const renewed, unreadable, first = "renewed", "renewed, with a key that can't be read", "issued for the first time"
+	for _, attempt := range []string{renewed, unreadable, first} {
+		t.Run(attempt, func(t *testing.T) {
+			dir := initForTest(t)
+			folder := dir + "localhost/"
+			if attempt != first {
+				writeAgedTestCertificate(t, folder, 65*24*time.Hour, 25*24*time.Hour, "localhost")
+			}
+			loadConfig(t, dir, r255CertificatesConfig)
+			inUse := certificateFor("localhost")
+			if inUse == nil && attempt != first {
+				t.Fatal("the certificate isn't in use: the test proves nothing")
+			}
+			if attempt == unreadable {
+				os.Chmod(folder+keyFileName, 0)
+				if _, err := os.ReadFile(folder + keyFileName); err == nil {
+					t.Skip("needs the permissions of Unix, and a user that isn't root")
+				}
+			}
+			archive := filepath.ToSlash(t.TempDir()) + "/"
+			issued := loadTestCertificate(t, archive, 89*24*time.Hour, "localhost")
+			rename, create, remove := renameFile, createTempFile, siteFileRemove
+			putBack := func() { renameFile, createTempFile, siteFileRemove = rename, create, remove }
+			t.Cleanup(putBack)
+			renameFile = func(from, to string) error {
+				if to == folder+certFileName {
+					return &fs.PathError{Op: "rename", Path: from, Err: fs.ErrPermission}
+				}
+				return rename(from, to)
+			}
+			createTempFile = func(dir string, pattern string) (*os.File, error) { return nil, fs.ErrPermission }
+			siteFileRemove = func(path string) error { return fs.ErrPermission }
+			logs := captureLog(t)
+			status := installCertificate(archive+certFileName, archive+keyFileName, folder)
+			putBack()
+			if reason, _ := status.(string); !strings.Contains(reason, "'Fullchain' can't be put in place") {
+				t.Fatalf("the installation: %v; expected that the chain can't be put in place", status)
+			}
+			if lines := r255Lines(logs, "level=ERROR", "folder="+folder, "until Turbo starts again"); len(lines) != 1 {
+				t.Errorf("%d lines of the log say how the folder was left; expected 1:\n%s", len(lines), logs.String())
+			}
+			if err := updateSettings(true); err != nil { // The look of every 30 s
+				t.Fatal(err)
+			}
+			if certificateFor("localhost") != inUse {
+				t.Error("the certificate in use changed with files that don't match")
+			}
+			r255Start(t, dir)
+			if inPlace, err := tls.LoadX509KeyPair(folder+certFileName, folder+keyFileName); err != nil || !sameCertificate(&inPlace, issued) || !sameCertificate(certificateFor("localhost"), issued) {
+				t.Errorf("after the next start, the new certificate isn't in place (%v), or isn't in use: %v; the folder has %q", err, certificateFor("localhost") != nil, sortedKeys(r255CertificateFiles(t, folder)))
+			}
+		})
+	}
+}
+
+// V2.5.5 review I15: an installation that the start can't finish either is an error of the log that says what to do, what
+// it needs isn't touched, and the next start tries again.
+func TestR255_I15_WhenItCantBeFinished(t *testing.T) {
+	r255QuickPasswords(t)
+	dir := initForTest(t)
+	folder := dir + "localhost/"
+	writeTestCertificate(t, folder, 80*24*time.Hour, "localhost")
+	if err := os.WriteFile(dir+configFileName, []byte(r255CertificatesConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	issued := r255CutHalfway(t, folder, "localhost")
+	before := r255CertificateFiles(t, folder)
+	rename := renameFile
+	t.Cleanup(func() { renameFile = rename })
+	renameFile = func(from, to string) error { return &fs.PathError{Op: "rename", Path: from, Err: fs.ErrPermission} }
+	logs := captureLog(t)
+	r255Start(t, dir)
+	renameFile = rename
+	if lines := r255Lines(logs, "level=ERROR", "while it installed a certificate", "rename fullchain.pem.new to fullchain.pem", "folder="+folder, fs.ErrPermission.Error()); len(lines) != 1 {
+		t.Errorf("%d lines of the log say so, and what to do; expected 1:\n%s", len(lines), logs.String())
+	}
+	if after := r255CertificateFiles(t, folder); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("the files changed: %q; they were %q", sortedKeys(after), sortedKeys(before))
+	}
+	r255Start(t, dir)
+	if !sameCertificate(certificateFor("localhost"), issued) {
+		t.Error("the start after that one didn't finish it")
+	}
+}
+
+// V2.5.5 review I15: the start only puts a chain in place where the one there isn't its key's and that one is. The rest is
+// left as it is, and nothing is deleted: what is called fullchain.pem.new or privkey.pem.new may be the administrator's.
+func TestR255_I15_WhatIsLeftAsItIs(t *testing.T) {
+	r255QuickPasswords(t)
+	const name, day = "localhost", 24 * time.Hour
+	aside := func(t *testing.T, folder string, names ...string) { // Files of another certificate, with .new
+		t.Helper()
+		other := filepath.ToSlash(t.TempDir()) + "/"
+		writeTestCertificate(t, other, 89*day, name)
+		for _, file := range names {
+			if err := os.Rename(other+file, folder+file+".new"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for what, prepare := range map[string]func(t *testing.T, folder string){
+		"a certificate that can be loaded, with another of the same key aside": func(t *testing.T, folder string) {
+			inPlace := loadTestCertificate(t, folder, 20*day, name)
+			leaf := certificateLeaf(inPlace)
+			longer := *leaf
+			longer.NotAfter = time.Now().Add(300 * day)
+			der, err := x509.CreateCertificate(rand.Reader, &longer, &longer, leaf.PublicKey, inPlace.PrivateKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.WriteFile(folder+certFileName+".new", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600)
+			if _, err := tls.LoadX509KeyPair(folder+certFileName+".new", folder+keyFileName); err != nil {
+				t.Fatalf("the certificate aside isn't of the same key: the test proves nothing: %v", err)
+			}
+		},
+		"a certificate that can be loaded, with a whole new one aside": func(t *testing.T, folder string) {
+			writeTestCertificate(t, folder, 20*day, name)
+			aside(t, folder, certFileName, keyFileName)
+		},
+		"no certificate, with a whole new one aside": func(t *testing.T, folder string) { // As after "Delete SSL"
+			aside(t, folder, certFileName, keyFileName)
+		},
+		"the files of two certificates, with the chain of a third aside": func(t *testing.T, folder string) {
+			r255Mixed(t, folder, name)
+			aside(t, folder, certFileName)
+		},
+		"a key, with a folder called as the chain aside": func(t *testing.T, folder string) {
+			writeTestCertificate(t, folder, 20*day, name)
+			os.Remove(folder + certFileName)
+			if err := os.MkdirAll(folder+certFileName+".new/mine", 0755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			dir := initForTest(t)
+			folder := dir + "localhost/"
+			prepare(t, folder)
+			if err := os.WriteFile(dir+configFileName, []byte(r255CertificatesConfig), 0600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-2 * interruptedWorkAge)
+			for file := range r255CertificateFiles(t, folder) {
+				if err := os.Chtimes(folder+file, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := r255CertificateFiles(t, folder)
+			logs := captureLog(t)
+			r255Start(t, dir)
+			if after := r255CertificateFiles(t, folder); fmt.Sprint(after) != fmt.Sprint(before) {
+				t.Errorf("the start changed the files: %q; they were %q", sortedKeys(after), sortedKeys(before))
+			}
+			if lines := r255Lines(logs, "while it installed a certificate"); len(lines) != 0 {
+				t.Errorf("the log says that an installation was cut:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// V2.5.5 review I15: the new files are written to the disk before the first of them takes the place of a previous one: what
+// Certbot has just written may be only in memory, and a power cut would leave it empty in its place. One that can't be
+// written there (a file system without it) is installed as before, and the log says so.
+func TestR255_I15_WrittenToTheDiskFirst(t *testing.T) {
+	folder, archive := filepath.ToSlash(t.TempDir())+"/", filepath.ToSlash(t.TempDir())+"/"
+	rename, sync := renameFile, syncFile
+	t.Cleanup(func() { renameFile, syncFile = rename, sync })
+	for _, fails := range []error{nil, fs.ErrInvalid} {
+		issued := loadTestCertificate(t, archive, 89*24*time.Hour, "localhost")
+		synced := make(map[string]bool)
+		var early []string
+		renameFile = func(from, to string) error {
+			if to == folder+certFileName || to == folder+keyFileName {
+				for _, name := range []string{certFileName, keyFileName} {
+					if !synced[name+".new"] {
+						early = append(early, filepath.Base(to)+" took its place before "+name+".new was on the disk")
+					}
+				}
+			}
+			return rename(from, to)
+		}
+		syncFile = func(path string) error {
+			synced[filepath.Base(path)] = true
+			if fails != nil {
+				return fails
+			}
+			return sync(path)
+		}
+		logs := captureLog(t)
+		if status := installCertificate(archive+certFileName, archive+keyFileName, folder); status != true {
+			t.Fatalf("the installation: %v", status)
+		}
+		if inPlace, err := tls.LoadX509KeyPair(folder+certFileName, folder+keyFileName); err != nil || !sameCertificate(&inPlace, issued) {
+			t.Errorf("the certificate isn't in place: %v", err)
+		}
+		if len(early) != 0 {
+			t.Errorf("%q", early)
+		}
+		if lines := r255Lines(logs, "level=WARN", "written to the disk", folder); fails == nil && len(lines) != 0 || fails != nil && len(lines) != 2 {
+			t.Errorf("writing them to the disk gives %v: %d lines of the log say so:\n%s", fails, len(lines), logs.String())
+		}
+	}
+}
+
+// V2.5.5 review I15: the folder of a site, or of a subdomain, may be a link to another disk, where what a stop cut is dealt
+// with too: the start passed over those folders, also for an upload that left the site without its @.
+func TestR255_I15_InALinkedFolder(t *testing.T) {
+	r255QuickPasswords(t)
+	outside := filepath.ToSlash(t.TempDir()) + "/"
+	dir := initForTest(t)
+	for name, link := range map[string]string{"linked.test": "linked.test", "shop.localhost": "localhost/shop", "uploading.test": "uploading.test"} {
+		if err := os.MkdirAll(outside+name+"/@", 0755); err != nil {
+			t.Fatal(err)
+		}
+		if os.Symlink(outside+name, dir+link) == nil {
+			continue
+		}
+		if runtime.GOOS != "windows" {
+			t.Skip("no links here")
+		}
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.FromSlash(dir+link), filepath.FromSlash(outside+name)).CombinedOutput(); err != nil {
+			t.Skipf("no junctions here: %v %s", err, out)
+		}
+	}
+	if err := os.WriteFile(dir+configFileName, []byte(strings.Replace(r255CertificatesConfig, `"localhost"`, `"linked.test":{"":{"!":{"S":"1"}}},"localhost"`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	issued := make(map[string]*tls.Certificate)
+	for _, name := range []string{"linked.test", "shop.localhost"} {
+		writeTestCertificate(t, outside+name+"/", 80*24*time.Hour, name)
+		issued[name] = r255CutHalfway(t, outside+name+"/", name)
+	}
+	if err := os.Rename(outside+"uploading.test/@", outside+"uploading.test/@.previous-abcd"); err != nil {
+		t.Fatal(err)
+	}
+	r255Start(t, dir)
+	for name, want := range issued {
+		if !sameCertificate(certificateFor(name), want) {
+			t.Errorf("%s, in a linked folder: the certificate that was being installed isn't in use; its folder has %q", name, sortedKeys(r255CertificateFiles(t, outside+name+"/")))
+		}
+	}
+	active := false
+	withReadLock(func() { active = siteExists("uploading.test", "") })
+	if !dirExists(outside+"uploading.test/@") || !active {
+		t.Error("a site in a linked folder didn't get back the @ that an upload had put aside")
 	}
 }

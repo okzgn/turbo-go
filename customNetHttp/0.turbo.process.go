@@ -24,9 +24,13 @@ package customNetHttp
 
 // A process that Turbo keeps running for its preprocessors (the worker of a mode), in a group of its own as a CGI is
 // (0.turbo.cgi_unix.go, 0.turbo.cgi_windows.go): killing it ends whatever it started too, and on Windows the end of
-// Turbo, however it ends, ends it (the Job Object closes with Turbo).
+// Turbo, however it ends, ends it (the Job Object closes with Turbo). And a program that Turbo runs to its end, Certbot,
+// in a group of its own too.
 
-import "os/exec"
+import (
+	"bytes"
+	"os/exec"
+)
 
 // TurboProcess is a process of a preprocessor that Turbo keeps running, in its own process group (a Job Object on
 // Windows).
@@ -77,4 +81,21 @@ func (p *TurboProcess) Release() {
 	<-p.exited
 	p.group.kill()
 	p.group.release(p.cmd)
+}
+
+// TurboCombinedOutput is cmd.CombinedOutput in a group of its own: when the context of cmd, one of
+// exec.CommandContext, ends before it, cmd is killed with whatever it started. exec alone kills only cmd: what it had
+// started went on, and could hold its output for all of cmd.WaitDelay. What cmd leaves running when it ends by itself
+// goes on, as what a CGI leaves.
+func TurboCombinedOutput(cmd *exec.Cmd) ([]byte, error) {
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	group := turboCGIPrepare(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	group.started(cmd)
+	err := cmd.Wait()  // exec calls cmd.Cancel, which kills the group, only until it has seen cmd end
+	group.release(cmd) // Closes its Job Object without ending what cmd left; there is none to close outside Windows
+	return output.Bytes(), err
 }

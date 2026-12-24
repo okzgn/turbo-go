@@ -640,7 +640,7 @@ func reqMsg(responseWriter customNetHttp.ResponseWriter, statusCode int) {
 }
 
 // siteErrorMsg is reqMsg for an error page of Turbo once the site's headers are set (for a script, which then doesn't
-// run or doesn't answer): without those of errorPageDroppedHeaders.
+// run or doesn't answer): without those that withoutBodyHeaders takes out.
 func siteErrorMsg(responseWriter customNetHttp.ResponseWriter, statusCode int) {
 	withoutBodyHeaders(responseWriter.Header())
 	customNetHttp.Error(responseWriter, "", statusCode)
@@ -650,14 +650,63 @@ func siteErrorMsg(responseWriter customNetHttp.ResponseWriter, statusCode int) {
 // Turbo: they describe how to keep or decode another body. A site's "Cache-Control: max-age=3600" made a 503 of Turbo
 // stay an hour in the caches in front of it, and a "Content-Encoding: gzip" made its text unreadable. The site's other
 // headers (its security headers among them) stay; the panel's, which Turbo sets for its own pages, aren't touched. So
-// go those that tell the cache of a CDN how long to keep it, which it reads before Cache-Control (RFC 9213, and the
-// headers that came before it).
-var errorPageDroppedHeaders = []string{"Cache-Control", "Expires", "Cdn-Cache-Control", "Surrogate-Control", "X-Accel-Expires", "Etag", "Last-Modified", "Content-Encoding", "Content-Disposition"}
+// go those that tell the cache of a CDN how long to keep it, which it reads before Cache-Control: here, the ones that
+// came before RFC 9213, and with them those of it (withoutBodyHeaders).
+var errorPageDroppedHeaders = []string{"Cache-Control", "Expires", "Surrogate-Control", "X-Accel-Expires", "Etag", "Last-Modified", "Content-Encoding", "Content-Disposition"}
 
-// withoutBodyHeaders takes errorPageDroppedHeaders out of header, before an error page of Turbo goes out.
+// withoutBodyHeaders takes errorPageDroppedHeaders out of header before an error of Turbo goes out: its page for a script,
+// or the 412 or the 416 of a file (fileResponse). And with them the headers for the caches of the CDNs, or of one of
+// them, whose names end so by convention (RFC 9213, 2.4): "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control".
 func withoutBodyHeaders(header customNetHttp.Header) {
 	for _, name := range errorPageDroppedHeaders {
 		header.Del(name)
+	}
+	for name := range header {
+		if strings.HasSuffix(name, "-Cache-Control") {
+			delete(header, name)
+		}
+	}
+}
+
+// noWriteLimit is the time of a response that nothing limits: one that doesn't come. With no deadline at all (the zero
+// time), HTTP/2 starts another timer for the next limit, which nothing stops if the client has reset its stream already.
+const noWriteLimit = 10 * 365 * 24 * time.Hour
+
+// writeWithin gives a response limit, from now, to be written (0: as long as it takes). The server gives it WT from when
+// the headers of its request came, whatever has to happen before it is written, and over HTTP/2 that time cuts the
+// request itself, also while its body is arriving, and can't be moved once it is over. What reads a body, or works for
+// long before it answers, moves it: a body has RT, and WT is for what is done with it, or for the answer.
+func writeWithin(responseWriter customNetHttp.ResponseWriter, limit time.Duration) {
+	if limit <= 0 {
+		if serverTimeLimits.Load().WT == 0 {
+			return // It has no limit to move, and no timer that ends with its stream (noWriteLimit)
+		}
+		limit = noWriteLimit
+	}
+	_ = customNetHttp.NewResponseController(responseWriter).SetWriteDeadline(time.Now().Add(limit)) // Not supported only by test writers
+}
+
+// writeAfterBody is writeWithin for a request whose body is about to be read: RT is what limits that (nothing, at 0),
+// and what is written once it is over still has WT.
+func writeAfterBody(responseWriter customNetHttp.ResponseWriter, limits *customNetHttp.Timeouts) {
+	if limits.RT == 0 || limits.WT == 0 {
+		writeWithin(responseWriter, 0)
+		return
+	}
+	writeWithin(responseWriter, limits.RT+limits.WT)
+}
+
+// unwrapped is the server's own response under what wraps it (panelAnswer), which MaxBytesReader has to be given: it
+// tells it of a body that is too large, and the connection is closed instead of waiting for the rest.
+func unwrapped(responseWriter customNetHttp.ResponseWriter) customNetHttp.ResponseWriter {
+	for {
+		wrapper, wraps := responseWriter.(interface {
+			Unwrap() customNetHttp.ResponseWriter
+		})
+		if !wraps {
+			return responseWriter
+		}
+		responseWriter = wrapper.Unwrap()
 	}
 }
 
@@ -2134,8 +2183,8 @@ func waitCertbot(wait time.Duration) {
 	slog.Warn("Certbot didn't end in time while Turbo stops: it isn't waited for any more")
 }
 
-// certbotStopWait is how long shutdown waits for the attempt of Certbot that stopCertbot cancelled: it is killed, and
-// its output is waited for certbotWaitDelay at most.
+// certbotStopWait is how long shutdown waits for the attempt of Certbot that stopCertbot cancelled: it is killed, with
+// whatever it started, and its output is waited for certbotWaitDelay at most.
 func certbotStopWait() time.Duration { return certbotWaitDelay + 5*time.Second }
 
 // certbotTimeLimit is how long a Certbot attempt may take, and certbotDNSTimeLimit how long with a DNS adapter,
@@ -2154,13 +2203,14 @@ func certbotTimeLimitFor(job certbotJob) time.Duration {
 	return certbotTimeLimit
 }
 
-// certbotWaitDelay is how long the output of Certbot is waited for once it has ended, or been killed when its time
-// ran out: a child that keeps it open (a hook of its configuration) held the attempt, and with it every later one,
-// until Turbo was restarted. A variable so that tests can shorten it.
+// certbotWaitDelay is how long the output of Certbot is waited for once it has ended, or been killed: something it
+// started that keeps it open (left running when Certbot ended by itself, or outside its process group) held the
+// attempt, and with it every later one, until Turbo was restarted. A variable so that tests can shorten it.
 var certbotWaitDelay = 10 * time.Second
 
 // certbotCommand is Certbot with args, ended with ctx and with certbotWaitDelay, and with Turbo's environment
-// without its own variables (certbotEnvironment).
+// without its own variables (certbotEnvironment). It is run by customNetHttp.TurboCombinedOutput, which ends whatever it
+// started with it: a hook, or Certbot itself where certbot is a script that starts it, went on when it was killed.
 func certbotCommand(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "certbot", args...) // #nosec G204 -- fixed program; arguments checked by runCertbot (hostOk, parsePanelAccess, certbotEmailProblem, validCertbotAdapter)
 	cmd.WaitDelay = certbotWaitDelay
@@ -2245,7 +2295,7 @@ func certificateFolderProblem(dir string) error {
 // failed (Certbot's output when Certbot fails), never an empty text.
 func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 	limit := certbotTimeLimitFor(job)
-	if output, err := certbotCommand(timeoutCtx, "--version").CombinedOutput(); err != nil {
+	if output, err := customNetHttp.TurboCombinedOutput(certbotCommand(timeoutCtx, "--version")); err != nil {
 		switch {
 		case errors.Is(err, exec.ErrNotFound):
 			return "Certbot is not installed"
@@ -2294,7 +2344,7 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 		"--work-dir", job.certDir+"/work",
 		"--logs-dir", job.certDir+"/logs")
 	cmd := certbotCommand(timeoutCtx, args...)
-	cmdOutput, err := cmd.CombinedOutput()
+	cmdOutput, err := customNetHttp.TurboCombinedOutput(cmd)
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		// Certbot ended well, and something it started (a hook) kept its output open: the certificate is there.
 		// Discarding it, an issuance retried every day ran into Let's Encrypt's limit of duplicate certificates.
@@ -2376,7 +2426,9 @@ func moveFile(from string, to string) error {
 // fullchain.pem and privkey.pem of dir: next to them first (".new"), loaded as a pair, and then over them, the key
 // first and the chain after it; if the chain can't follow, the previous key comes back. It was two renames, and when
 // the second failed (an antivirus holding privkey.pem, on Windows), the folder kept the new chain with the old key,
-// which no handshake can use. It returns true, or why it failed.
+// which no handshake can use. A stop of Turbo between those two (a power cut, a kill) leaves the new key with the old
+// chain: the next start puts the new one, which is still next to them, in its place (finishInstallation). It returns
+// true, or why it failed.
 func installCertificate(chainPath string, keyPath string, dir string) interface{} {
 	chain, key := dir+certFileName, dir+keyFileName
 	newChain, newKey := chain+".new", key+".new"
@@ -2395,24 +2447,53 @@ func installCertificate(chainPath string, keyPath string, dir string) interface{
 		discard()
 		return "The new certificate can't be loaded: " + err.Error()
 	}
+	// What Certbot has just written may be only in memory, and a power cut would leave it empty in the place of a good one
+	for _, path := range []string{newChain, newKey} {
+		if err := syncFile(path); err != nil {
+			slog.Warn("A new certificate is put in place without being sure that it was written to the disk: a power cut now could leave it empty", "file", path, "error", err)
+		}
+	}
 	previousKey, previousErr := os.ReadFile(key) // #nosec G304 -- the key of a site's or the panel's folder, to put back
 	if err := renameFile(newKey, key); err != nil {
 		discard()
 		return "'Privkey' can't be put in place when obtaining it: " + err.Error()
 	}
 	if err := renameFile(newChain, chain); err != nil {
+		backErr := previousErr
 		switch {
 		case previousErr == nil:
-			if err := writeFileAtomic(key, previousKey); err != nil {
-				slog.Error("Can't put the previous certificate key back: the certificate files of the folder don't match until it is issued again", "folder", dir, "error", err)
-			}
-		case errors.Is(previousErr, os.ErrNotExist):
-			os.Remove(key) // #nosec G104 -- there was no certificate: none, as before the attempt
+			backErr = writeFileAtomic(key, previousKey)
+		case errors.Is(previousErr, os.ErrNotExist): // There was no certificate: none, as before the attempt
+			backErr = siteFileRemove(key)
 		}
-		discard()
+		if backErr == nil {
+			discard()
+		} else { // The new key stays there, and so does its chain, next to it: it was deleted, and no other one matches
+			slog.Error("A new certificate can't be put in place, nor its key taken back: the certificate files of the folder don't match until Turbo starts again, which finishes it, or it is issued again", "folder", dir, "error", backErr)
+		}
 		return "'Fullchain' can't be put in place when obtaining it: " + err.Error()
 	}
 	return true
+}
+
+// finishInstallation puts in place the new chain of dir where a stop of Turbo cut installCertificate between its two
+// renames: the key there is already the new one, and its chain is still fullchain.pem.new. Nothing looked at it, and the
+// site, or the panel, had no HTTPS from the next start until the certificate was issued again: by hand, or once the old
+// chain was due, which may be months away. It reports whether it did, or why it couldn't. Anything else is left as it is:
+// a certificate that can be loaded, and a chain that isn't the one of the key there. It is only for the start, with no
+// installation in progress.
+func finishInstallation(dir string) (bool, error) {
+	chain, key := dir+certFileName, dir+keyFileName
+	if _, err := certificatePairLoad(chain+".new", key); err != nil {
+		return false, nil // Cut before its key took its place, or not of that key
+	}
+	if _, err := certificatePairLoad(chain, key); err == nil {
+		return false, nil // Another certificate of the same key, which can be used
+	}
+	if err := renameFile(chain+".new", chain); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // acmeAccountRefused reports whether Certbot's output says that the ACME server refused its account (deactivated, or

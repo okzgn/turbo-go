@@ -140,7 +140,8 @@ func percentUnescape(text string, plusIsSpace bool) string {
 // expressions of the site's headers read), added to its Vary. What every mode shares is done here (dynamicJob); the
 // mode only runs the script.
 func dynamic(mode preprocessorMode, basePath string, requestPath string, queryString string, executable string, vary []string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
-	timeout := serverTimeLimits.Load().WT // Zero (no write timeout) leaves the script without limit
+	limits := serverTimeLimits.Load()
+	timeout := limits.WT // Zero (no write timeout) leaves the script without limit
 	if request.ContentLength > maxBodySize.Load() {
 		siteErrorMsg(responseWriter, 413)
 		return
@@ -148,8 +149,14 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 	// The body is read whole, up to MBB, before the CGI takes a slot and starts: a client that sends it slowly, or
 	// not at all, holds no slot (with the network body, the CGI waited for it until RT), and a CGI always gets
 	// CONTENT_LENGTH (chunked, or HTTP/2 without Content-Length). It reaches the CGI through a pipe.
+	if request.ContentLength != 0 {
+		writeAfterBody(responseWriter, limits)
+	}
 	request.Body = customNetHttp.MaxBytesReader(responseWriter, request.Body, maxBodySize.Load())
 	body, size, cleanup, err := bufferedRequestBodyOf(cgiSlotKeys(ipAddr(request.RemoteAddr)), request.Body, request.ContentLength)
+	if timeout > 0 { // For the errors that come before the script runs, that of not having found a slot in time included
+		writeWithin(responseWriter, cgiSlotWait+timeout)
+	}
 	if err != nil {
 		var tooLarge *customNetHttp.MaxBytesError
 		switch {
@@ -247,10 +254,9 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 		}
 	}
 	if timeout > 0 {
-		// The connection's write deadline (WT from the end of the request) would pass right when the CGI is cut:
-		// moved 2 s after the CGI's own, which starts now (not before the body was read nor a slot was free), the 504
-		// of a CGI that runs out of time reaches the client.
-		_ = customNetHttp.NewResponseController(responseWriter).SetWriteDeadline(time.Now().Add(timeout + 2*time.Second)) // Not supported only by test writers
+		// 2 s after the CGI's own time, which starts now (not before the body was read nor a slot was free): the 504 of
+		// a CGI that runs out of time reaches the client.
+		writeWithin(responseWriter, timeout+2*time.Second)
 	}
 	mode.serve(&dynamicJob{request: request, output: output, executable: executable, basePath: basePath, requestPath: requestPath, queryString: queryString, requestURI: requestURI, timeout: timeout})
 	completed = true

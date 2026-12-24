@@ -217,6 +217,8 @@ func notedTestHooks() []testHook {
 		hookOf("derivePasswordKey", &derivePasswordKey), hookOf("keptViewCheck", &keptViewCheck),
 		hookOf("monotonicNow", &monotonicNow), hookOf("renameFile", &renameFile), hookOf("siteDirMake", &siteDirMake),
 		hookOf("siteDirRead", &siteDirRead), hookOf("siteDirStat", &siteDirStat), hookOf("siteFileRemove", &siteFileRemove),
+		hookOf("siteFolderRemove", &siteFolderRemove),
+		hookOf("syncFile", &syncFile),
 		hookOf("certRetryDelay", &certRetryDelay), hookOf("certbotDNSTimeLimit", &certbotDNSTimeLimit),
 		hookOf("certbotTimeLimit", &certbotTimeLimit), hookOf("certbotWaitDelay", &certbotWaitDelay),
 		hookOf("cgiBodyBudget", &cgiBodyBudget), hookOf("cgiBodyFileBudgetMin", &cgiBodyFileBudgetMin),

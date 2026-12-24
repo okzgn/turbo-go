@@ -281,7 +281,7 @@ func Main(version string) {
 		os.Exit(1)
 	}
 	if cleanInterruptedWork(sitesDir.Get(), startDir) { // What a stop cut halfway, before Turbo serves
-		logConfigError(updateSettings(true)) // A site whose @ was put back is activated now
+		logConfigError(updateSettings(true)) // A site whose @ was put back is activated now, and a certificate finished is loaded
 	}
 	warnDefaultCredentials()
 	warnUnlimitedTimeouts()
@@ -1899,11 +1899,12 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 	// With 0, WT applies as it always did. The server clears the deadline after each response (HTTP/1), and in HTTP/2
 	// it is the stream's.
 	if limit := fileWriteTimeout.Load(); limit > 0 {
-		_ = customNetHttp.NewResponseController(responseWriter).SetWriteDeadline(time.Now().Add(time.Duration(limit))) // Not supported only by test writers
+		writeWithin(responseWriter, time.Duration(limit))
 	}
 	if plan.precompressed && plan.servePrecompressed(responseWriter, request, opened, rewrittenPath) {
 		return
 	}
+	file := fileResponse{responseWriter}
 	// Go's file server redirects a URL that ends in "/index.html" to its folder ("./"), which serves the site's index.
 	// Where index.html isn't an index of the site, or another index of that folder goes before it, that led to another
 	// file or to 404, and it was never served; and a rewrite of that URL to another file was never applied. There the
@@ -1911,12 +1912,41 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 	if strings.HasSuffix(request.URL.Path, "/index.html") && (plan.rewritten || !plan.folderServesIndexHTML(opened.root, rewrittenPath)) {
 		if content, canSeek := opened.file.(io.ReadSeeker); canSeek {
 			if info, err := opened.file.Stat(); err == nil {
-				customNetHttp.ServeContent(responseWriter, request, info.Name(), info.ModTime(), content)
+				customNetHttp.ServeContent(file, request, info.Name(), info.ModTime(), content)
 				return
 			}
 		}
 	}
-	customNetHttp.ServeFileFS(responseWriter, request, opened, rootName(rewrittenPath))
+	customNetHttp.ServeFileFS(file, request, opened, rootName(rewrittenPath))
+}
+
+// fileResponse is the response of a file. The headers of its site are set before what the request asks of the file is
+// looked at, which Go's code does: a condition that it doesn't meet (412) or a range that it doesn't have (416) is an
+// error of Turbo, and goes out without the headers about keeping and decoding a body, as its error pages do
+// (withoutBodyHeaders). With them, a request with "If-Match: "x"", from anyone, was answered with an empty 412 that a
+// cache in front of Turbo could keep in the place of the file, for as long as the site said.
+type fileResponse struct {
+	customNetHttp.ResponseWriter
+}
+
+func (response fileResponse) WriteHeader(status int) {
+	if status >= 400 {
+		withoutBodyHeaders(response.Header())
+	}
+	response.ResponseWriter.WriteHeader(status)
+}
+
+// ReadFrom lets the server copy the file by itself (sendfile, where there is).
+func (response fileResponse) ReadFrom(source io.Reader) (int64, error) {
+	if readerFrom, can := response.ResponseWriter.(io.ReaderFrom); can {
+		return readerFrom.ReadFrom(source)
+	}
+	return io.Copy(struct{ io.Writer }{response.ResponseWriter}, source)
+}
+
+// Unwrap gives the response itself to what looks for it (ResponseController).
+func (response fileResponse) Unwrap() customNetHttp.ResponseWriter {
+	return response.ResponseWriter
 }
 
 // folderServesIndexHTML reports whether the folder of filePath ("/a/index.html") serves its index.html: it is an index

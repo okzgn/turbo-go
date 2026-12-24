@@ -112,15 +112,15 @@ var turboJobWarned atomic.Int64
 
 const turboJobWarningInterval = 600
 
-// turboJobFailed logs, at most every turboJobWarningInterval seconds, that a
-// CGI couldn't go in a Job Object: ended, only the CGI itself is killed, not
-// the processes it started.
-func turboJobFailed(step string, err error) {
+// turboJobFailed logs, at most every turboJobWarningInterval seconds, that
+// cmd (a CGI, a worker, Certbot) couldn't go in a Job Object: ended, only it
+// is killed, not the processes it started.
+func turboJobFailed(cmd *exec.Cmd, step string, err error) {
 	now := time.Now().Unix()
 	if last := turboJobWarned.Load(); now-last < turboJobWarningInterval || !turboJobWarned.CompareAndSwap(last, now) {
 		return
 	}
-	slog.Warn("A CGI couldn't go in a Job Object (or had already ended): when it is ended, the processes it started go on (logged every 10 minutes at most)", "step", step, "error", err)
+	slog.Warn("A program couldn't go in a Job Object (or had already ended): when it is ended, the processes it started go on (logged every 10 minutes at most)", "program", cmd.Path, "step", step, "error", err)
 }
 
 // started creates the Job Object and puts the process, already started, in it.
@@ -129,25 +129,25 @@ func turboJobFailed(step string, err error) {
 func (g *turboCGIGroup) started(cmd *exec.Cmd) {
 	job, _, callErr := turboCreateJobObject.Call(0, 0)
 	if job == 0 {
-		turboJobFailed("CreateJobObject", callErr)
+		turboJobFailed(cmd, "CreateJobObject", callErr)
 		return
 	}
 	limits := turboJobLimits{LimitFlags: turboJobObjectLimitKillOnJobClose}
 	if ok, _, callErr := turboSetInformationJobObject.Call(job, turboJobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
 		syscall.CloseHandle(syscall.Handle(job))
-		turboJobFailed("SetInformationJobObject", callErr)
+		turboJobFailed(cmd, "SetInformationJobObject", callErr)
 		return
 	}
 	process, err := syscall.OpenProcess(turboProcessSetQuotaAndTerminate, false, uint32(cmd.Process.Pid))
 	if err != nil {
 		syscall.CloseHandle(syscall.Handle(job))
-		turboJobFailed("OpenProcess", err)
+		turboJobFailed(cmd, "OpenProcess", err)
 		return
 	}
 	defer syscall.CloseHandle(process)
 	if ok, _, callErr := turboAssignProcessToJobObject.Call(job, uintptr(process)); ok == 0 {
 		syscall.CloseHandle(syscall.Handle(job))
-		turboJobFailed("AssignProcessToJobObject", callErr)
+		turboJobFailed(cmd, "AssignProcessToJobObject", callErr)
 		return
 	}
 	g.mutex.Lock()
@@ -176,7 +176,7 @@ func (g *turboCGIGroup) exited() {}
 
 // release closes the Job Object without killing anyone: the processes left by
 // a CGI that ended normally go on.
-func (g *turboCGIGroup) release(*exec.Cmd) {
+func (g *turboCGIGroup) release(cmd *exec.Cmd) {
 	g.mutex.Lock()
 	defer g.mutex.Unlock()
 	if g.job == 0 {
@@ -185,7 +185,7 @@ func (g *turboCGIGroup) release(*exec.Cmd) {
 	limits := turboJobLimits{}
 	if ok, _, callErr := turboSetInformationJobObject.Call(uintptr(g.job), turboJobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
 		// The limit stays: closing the Job Object ends the processes that the CGI left, which were to go on
-		turboJobFailed("SetInformationJobObject (release)", callErr)
+		turboJobFailed(cmd, "SetInformationJobObject (release)", callErr)
 	}
 	syscall.CloseHandle(g.job)
 	g.job = 0

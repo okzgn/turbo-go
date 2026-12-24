@@ -86,6 +86,10 @@ func console(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 	if len(request.RequestURI) < prefixLen || request.RequestURI[:prefixLen] != "/"+adminPathPrefix+":" {
 		return false
 	}
+	if request.Method == customNetHttp.MethodPost { // An action, or a login
+		writeAfterBody(responseWriter, serverTimeLimits.Load())
+		responseWriter = &panelAnswer{ResponseWriter: responseWriter}
+	}
 
 	// The panel can't be framed by another site and isn't cached (also its 404 outside PA), no browser guesses
 	// another type for its answers than the one they say, and only its own pages run scripts (panelCSP).
@@ -116,6 +120,37 @@ func console(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 	consoleFiles(adminPathPrefix, request.RequestURI, responseWriter, request)
 	return true
 }
+
+// panelAnswer is the answer to an action of the panel, which has WT from when it starts. Counted from when its request
+// came, an action that took longer than WT (a large site deleted, an upload written to a slow disk) was done, and its
+// answer never arrived: the page said "Network error", and asked again it was an error. What limits an action until its
+// answer starts is RT, while its body arrives; and nothing, once it has (writeWithin), as from then on it only waits for
+// what Turbo itself does.
+type panelAnswer struct {
+	customNetHttp.ResponseWriter
+	started bool
+}
+
+// start gives the answer its time, once.
+func (answer *panelAnswer) start() {
+	if !answer.started {
+		answer.started = true
+		writeWithin(answer.ResponseWriter, serverTimeLimits.Load().WT)
+	}
+}
+
+func (answer *panelAnswer) WriteHeader(status int) {
+	answer.start()
+	answer.ResponseWriter.WriteHeader(status)
+}
+
+func (answer *panelAnswer) Write(data []byte) (int, error) {
+	answer.start()
+	return answer.ResponseWriter.Write(data)
+}
+
+// Unwrap lets ResponseController reach the connection's writer.
+func (answer *panelAnswer) Unwrap() customNetHttp.ResponseWriter { return answer.ResponseWriter }
 
 // panelHSTS sets Strict-Transport-Security in an answer of the panel over TLS: a year on a host of PA while a
 // certificate covers it; max-age=0 on any host that none covers, so that the browser can come back by HTTP (a request
@@ -536,13 +571,14 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 			reqMsg(responseWriter, 403)
 			return true
 		}
-		request.Body = customNetHttp.MaxBytesReader(responseWriter, request.Body, loginMaxBodyBytes)
+		request.Body = customNetHttp.MaxBytesReader(unwrapped(responseWriter), request.Body, loginMaxBodyBytes)
 		err := request.ParseForm() // ParseMultipartForm drops its error for a urlencoded body
 		if err == nil {
 			if err = request.ParseMultipartForm(loginMaxBodyBytes); err == customNetHttp.ErrNotMultipart {
 				err = nil
 			}
 		}
+		writeWithin(responseWriter, 0) // The check of the password is Turbo's (panelAnswer)
 		if err != nil {
 			var tooLarge *customNetHttp.MaxBytesError
 			if errors.As(err, &tooLarge) || errors.Is(err, customNetHttp.ErrMessageTooLarge) {
@@ -1409,11 +1445,17 @@ func undoCharReplacements(request *customNetHttp.Request, apiPath string) {
 }
 
 // formRejected answers a request whose parameters couldn't be read: 413 if they are larger than allowed (MBB,
-// and at most 10 MiB in a urlencoded body), 400 otherwise.
+// and at most 10 MiB in a urlencoded body), 400 otherwise. One that didn't arrive whole within RT is told which limit
+// it was, by its name in the panel: with the text of a malformed body, an upload that took longer than the 5 s that RT is
+// by default said nothing of what to change.
 func formRejected(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, err error) {
 	var tooLarge *customNetHttp.MaxBytesError
 	if errors.As(err, &tooLarge) || errors.Is(err, customNetHttp.ErrMessageTooLarge) || strings.Contains(err.Error(), "too large") {
 		respondStatus(responseWriter, 413, "Maximum body size exceeded")
+		return
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		badReq(responseWriter, request, "The request took longer to arrive than \"Total request read\" (RT, "+serverTimeLimits.Load().RT.String()+") allows: raise it for a larger upload, or a slower connection. Nothing was changed")
 		return
 	}
 	badReq(responseWriter, request, "Invalid parameters")
@@ -1512,6 +1554,9 @@ func addSite(domain string, folderMade bool) (bool, string) {
 	}
 	return true, "Site added"
 }
+
+// siteFolderRemove removes the folder of a deleted site, already put aside (a variable for tests).
+var siteFolderRemove = os.RemoveAll
 
 // deleteSiteFromPanel deletes, for delSite, the site (or subdomain) domain: an active one with its folder, which it
 // moves aside, to a name no look at the disk takes for a site, for the caller to remove once settingsUpdateMutex is
@@ -1680,13 +1725,28 @@ type replayedBody struct {
 	io.Closer
 }
 
+// arrivingBody is the body of an upload, which notes whether RT was over before it had arrived whole (late). The error of
+// what reads the form doesn't always tell: a line that RT cut is taken for a whole one, and the header of a field or of a
+// file, cut in the middle, for a malformed one.
+type arrivingBody struct {
+	io.ReadCloser
+	late bool
+}
+
+func (body *arrivingBody) Read(p []byte) (int, error) {
+	read, err := body.ReadCloser.Read(p)
+	body.late = body.late || errors.Is(err, os.ErrDeadlineExceeded)
+	return read, err
+}
+
 // uploadPasswordFirst checks the current password (b) of a hardUpload whose body is multipart before its files are
 // read: it reads the fields that come before the first file, and puts back what it read, so that the body is read
 // whole afterwards. The whole body, up to MBB, was read into memory before the password was looked at, so with a
 // wrong one a client still made Turbo read up to 100 MB. answered: the answer was given (the password is wrong, or
-// comes after the files, or the fields before them are too long or malformed); checked: the password matched. A body
-// that isn't multipart, or that ends without files, is left to the rest of hardUpload.
-func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, session string) (checked bool, answered bool) {
+// comes after the files, or the fields before them are too long, malformed or didn't arrive within RT: arriving, the body
+// of request under its limit); checked: the password matched. A body that isn't multipart, or that ends without files, is
+// left to the rest of hardUpload.
+func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, arriving *arrivingBody, session string) (checked bool, answered bool) {
 	mediaType, params, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
 		return false, false
@@ -1701,6 +1761,13 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 	if err != nil {
 		return false, false
 	}
+	fieldsRejected := func() {
+		if arriving.late {
+			formRejected(responseWriter, request, os.ErrDeadlineExceeded)
+			return
+		}
+		badReq(responseWriter, request, msgMissingData+": the current password (b), before the files")
+	}
 	var password []string
 	for password == nil {
 		part, err := reader.NextPart()
@@ -1708,7 +1775,7 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 			break
 		}
 		if err != nil {
-			badReq(responseWriter, request, msgMissingData+": the current password (b), before the files")
+			fieldsRejected()
 			return false, true
 		}
 		if part.FileName() != "" {
@@ -1717,7 +1784,7 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 		}
 		value, err := io.ReadAll(part)
 		if err != nil {
-			badReq(responseWriter, request, msgMissingData+": the current password (b), before the files")
+			fieldsRejected()
 			return false, true
 		}
 		if part.FormName() == "b" {
@@ -1728,6 +1795,7 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 	if password == nil {
 		return false, false
 	}
+	writeWithin(responseWriter, 0) // Its check is Turbo's (panelAnswer), and the rest of the body has RT
 	if !dangerousActionPasswordOK(responseWriter, request, session, map[string][]string{"b": password}, "b") {
 		return false, true
 	}
@@ -1750,10 +1818,11 @@ const interruptedWorkAge = time.Hour
 // cleanInterruptedWork deals, at start, with what an upload, a deletion of a site, a save or a change of a
 // certificate cut by a stop of Turbo left in the sites directory baseDir (and in the start directory, for
 // turbo.config). A site cut between the two renames of an upload had no @, so it wasn't a site, until it was put
-// back by hand: its @, left aside, is put back if it is the only one there. The folders of an upload or of a
-// deleted site, and the temporary files of a save or of a certificate (one that was being copied, or deleted),
+// back by hand: its @, left aside, is put back if it is the only one there. A certificate cut between its key and its
+// chain, which the site or the panel couldn't use, is put in place whole (finishInstallation). The folders of an upload
+// or of a deleted site, and the temporary files of a save or of a certificate (one that was being copied, or deleted),
 // older than an hour, are deleted. An @ left aside next to one in place is only warned about: it may be the only
-// copy of something. It reports whether an @ was put back.
+// copy of something. It reports whether it put something back, which is to be read now.
 func cleanInterruptedWork(baseDir string, startDir string) bool {
 	remove := func(path string, what string) {
 		if info, err := os.Lstat(path); err != nil || time.Since(info.ModTime()) < interruptedWorkAge {
@@ -1783,13 +1852,16 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 	if err != nil {
 		return false
 	}
+	isFolder := func(path string, entry os.DirEntry) bool { // Or leads to one: the folder of a site may be in another disk
+		return entry.IsDir() || !entry.Type().IsRegular() && dirExists(path)
+	}
 	var folders []string // Those of the sites and of their subdomains
 	for _, site := range entries {
 		name := site.Name()
 		switch {
 		case strings.HasPrefix(name, deletedFolderMark):
 			remove(baseDir+name, "deletion of a site")
-		case site.IsDir() && name != certificatesDirName && name != devGUIDirName:
+		case name != certificatesDirName && name != devGUIDirName && isFolder(baseDir+name, site):
 			folders = append(folders, baseDir+name+"/")
 			subdomains, _ := os.ReadDir(baseDir + name)
 			for _, subdomain := range subdomains {
@@ -1797,7 +1869,7 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 				switch {
 				case strings.HasPrefix(subName, deletedFolderMark):
 					remove(baseDir+name+"/"+subName, "deletion of a subdomain")
-				case subdomain.IsDir() && subName != publicDirName && !strings.HasPrefix(subName, publicDirName+"."):
+				case subName != publicDirName && !strings.HasPrefix(subName, publicDirName+".") && isFolder(baseDir+name+"/"+subName, subdomain):
 					folders = append(folders, baseDir+name+"/"+subName+"/")
 				}
 			}
@@ -1814,6 +1886,13 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 				remove(folder+name, "upload")
 			case strings.HasPrefix(name, publicDirName+previousFolderMark):
 				previous = append(previous, name)
+			case name == certFileName+".new":
+				if finished, err := finishInstallation(folder); err != nil {
+					slog.Error("Turbo was stopped while it installed a certificate, between its key and its chain, and can't finish it: rename "+name+" to "+certFileName, "folder", folder, "error", err)
+				} else if finished {
+					slog.Warn("Turbo was stopped while it installed a certificate, between its key and its chain: it is finished now", "folder", folder)
+					restored = true
+				}
 			}
 		}
 		if len(previous) == 0 {
@@ -2210,7 +2289,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 	// No saved value may have control characters; a response template may span lines, and so may the expression of a
 	// header or a rewrite. hardUpload reads its multipart body itself.
 	if apiPath != "hardUpload" {
-		if err := request.ParseForm(); err != nil { // Every action reads its parameters from here on
+		err := request.ParseForm()     // Every action reads its parameters from here on
+		writeWithin(responseWriter, 0) // What it does is Turbo's (panelAnswer)
+		if err != nil {
 			formRejected(responseWriter, request, err)
 			return true
 		}
@@ -2530,8 +2611,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				}
 				deleted, message, moved := deleteSiteFromPanel(request.Form["s"][0], request.Form["d"][0])
 				if moved != "" { // Its folder, put aside: deleted without holding the reloads
-					if err := os.RemoveAll(moved); err != nil {
+					if err := siteFolderRemove(moved); err != nil {
 						slog.Warn("The folder of a deleted site couldn't be removed: delete it by hand", "folder", moved, "error", err)
+						message += ", but some of its files couldn't be. They aren't served: delete their folder by hand (" + moved + ")"
 					}
 				}
 				if !deleted {
@@ -2702,9 +2784,10 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			// The whole body is bounded, as a CGI's is (dynamic): a part without a name, or one that isn't form-data,
 			// counts for no limit of the form, and was read to its end. MBB bounds what the form keeps; the multipart
 			// framing around it fits in the fields before the files and uploadFramingAllowance.
-			request.Body = customNetHttp.MaxBytesReader(responseWriter, request.Body, maxBodySize.Load()+uploadFieldsBeforeFiles+uploadFramingAllowance)
+			arriving := &arrivingBody{ReadCloser: request.Body}
+			request.Body = customNetHttp.MaxBytesReader(unwrapped(responseWriter), arriving, maxBodySize.Load()+uploadFieldsBeforeFiles+uploadFramingAllowance)
 			// The current password goes in the body, before the files, and is checked before they are read.
-			passwordChecked, answered := uploadPasswordFirst(responseWriter, request, currentSession)
+			passwordChecked, answered := uploadPasswordFirst(responseWriter, request, arriving, currentSession)
 			if answered {
 				return true
 			}
@@ -2714,8 +2797,13 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			// s and d may come in the URL or in the multipart body, which is read only into memory and up to MBB.
 			// A whole site is uploaded at once: up to 10 000 files, each with two headers.
 			request = customNetHttp.TurboWithFormLimits(request, 10000, 20000)
-			if readErr := request.ParseMultipartForm(maxBodySize.Load()); readErr != nil && readErr != customNetHttp.ErrNotMultipart {
-				formRejected(responseWriter, request, readErr) // 413 if too large, 400 if malformed
+			readErr := request.ParseMultipartForm(maxBodySize.Load())
+			writeWithin(responseWriter, 0) // Writing the files is Turbo's (panelAnswer)
+			if readErr != nil && arriving.late {
+				readErr = os.ErrDeadlineExceeded
+			}
+			if readErr != nil && readErr != customNetHttp.ErrNotMultipart {
+				formRejected(responseWriter, request, readErr) // 413 if too large, 400 if malformed or not whole
 				return true
 			}
 			if request.MultipartForm != nil {

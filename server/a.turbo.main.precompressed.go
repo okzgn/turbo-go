@@ -161,7 +161,7 @@ func (plan *servePlan) servePrecompressed(responseWriter customNetHttp.ResponseW
 		}
 		header.Set("Content-Encoding", encoding)
 		header.Set("Etag", `"`+strconv.FormatInt(info.ModTime().UnixNano(), 36)+"-"+strconv.FormatInt(info.Size(), 36)+"-"+encoding+`"`)
-		customNetHttp.ServeContent(&variantResponse{ResponseWriter: responseWriter, length: info.Size()}, request, name, info.ModTime(), variant)
+		customNetHttp.ServeContent(&variantResponse{fileResponse: fileResponse{responseWriter}, length: info.Size()}, request, name, info.ModTime(), variant)
 		variant.Close() // #nosec G104 -- read-only file
 		return true
 	}
@@ -184,28 +184,15 @@ func headerListHas(lines []string, element string) bool {
 // with a Content-Encoding, in case something compresses it on its way, and this one is already compressed, so its
 // length is set when the status is 200. It also doesn't offer ranges, which Turbo serves from the file as it is.
 type variantResponse struct {
-	customNetHttp.ResponseWriter
+	fileResponse
 	length int64
 }
 
 func (response *variantResponse) WriteHeader(status int) {
-	header := response.ResponseWriter.Header()
+	header := response.Header()
 	header.Del("Accept-Ranges")
 	if status == customNetHttp.StatusOK {
 		header.Set("Content-Length", strconv.FormatInt(response.length, 10))
 	}
-	response.ResponseWriter.WriteHeader(status)
-}
-
-// ReadFrom lets the server copy the file as it does for any other (sendfile, where there is).
-func (response *variantResponse) ReadFrom(source io.Reader) (int64, error) {
-	if readerFrom, can := response.ResponseWriter.(io.ReaderFrom); can {
-		return readerFrom.ReadFrom(source)
-	}
-	return io.Copy(struct{ io.Writer }{response.ResponseWriter}, source)
-}
-
-// Unwrap gives the response itself to what looks for it (ResponseController).
-func (response *variantResponse) Unwrap() customNetHttp.ResponseWriter {
-	return response.ResponseWriter
+	response.fileResponse.WriteHeader(status)
 }

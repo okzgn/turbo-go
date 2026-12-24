@@ -1335,9 +1335,14 @@ document.addEventListener('DOMContentLoaded', function(){
 			okFn: function(z, password, data){
 				// The password in the body (never in the URL), before the files: the server checks it before it reads
 				// them. Each file keeps the path of its folders.
+				var bytes = 0;
 				data = new FormData(), data.append('b', password);
-				Array.prototype.forEach.call(b.files, function(file){ data.append('f', file, file.webkitRelativePath || file.name); });
+				Array.prototype.forEach.call(b.files, function(file){ data.append('f', file, file.webkitRelativePath || file.name), bytes += file.size + 600; });
 				apiRequest((uploadFilesLink.href + a.request), data, function(r){ statusMessageEl.dataset.ok = r, uploadFileInput.parentNode.reset(); }, function(e, s){
+					// Over HTTP/1, a browser that is still sending the files when the server answers that they are too large, or
+					// that they took too long, finds the connection cut and not the answer: which limit it may be is said here
+					if(s === 0 && bytes > generalSettingsDefs['MBB'].value){ s = 413; }
+					if(s === 0 && parseFloat(generalSettingsDefs['RT'].value)){ e += '. An upload that takes longer than "Total request read" (' + generalSettingsDefs['RT'].value + ') is cut: raise it for a larger one, or a slower connection'; }
 					// Each upload replaces the whole folder: the way out is a larger limit, not fewer files
 					statusMessageEl.dataset.error = (s == 413 ? 'The files exceed the "Max. body size", which also counts about 600 bytes per file: raise it to upload them. Nothing was changed' : e), uploadFileInput.parentNode.reset();
 				});

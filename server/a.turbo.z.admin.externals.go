@@ -618,6 +618,20 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
+// syncFile writes to the disk what a file has, which may be only in memory: a file just written by another program, put in
+// the place of a good one, could be left empty by a power cut. A variable so that tests can make it fail.
+var syncFile = func(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- a certificate file that Turbo puts in place; Windows only syncs one that is open to write
+	if err != nil {
+		return err
+	}
+	err = file.Sync()
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
 // syncDir syncs a directory, so that a file just created or renamed in it survives a power cut too (Windows can't
 // sync a directory). The file is already there: what fails is logged, as only its durability is in doubt.
 func syncDir(dir string) {

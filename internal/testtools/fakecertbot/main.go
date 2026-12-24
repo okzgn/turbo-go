@@ -7,6 +7,10 @@
 // refused, as a deactivated one. With FAKE_CERTBOT_HOLD=<ms>, it leaves a child that keeps its
 // output open that long after it ends well, as a hook may. With FAKE_CERTBOT_DATES=<age>,<left>,
 // the certificate has been valid for age and expires within left ("1h,144h"), and not 1h and 90 days.
+// With FAKE_CERTBOT_HOOK=<file>, it runs a hook that doesn't end (beat) and waits for it, as Certbot
+// does, before it issues the certificate, or before it says its version if it is <file>,version; with
+// FAKE_CERTBOT_LEAVES=<file>, it leaves one running when it ends well. With FAKE_CERTBOT_SCRIPT set,
+// it is a script that starts Certbot, which has its output, and waits for it.
 package main
 
 import (
@@ -32,6 +36,20 @@ func main() {
 		time.Sleep(ms)
 		return
 	}
+	if file := os.Getenv("FAKE_CERTBOT_BEAT"); file != "" { // The one of FAKE_CERTBOT_HOOK or FAKE_CERTBOT_LEAVES
+		beat(file)
+		return
+	}
+	if os.Getenv("FAKE_CERTBOT_SCRIPT") != "" {
+		certbot := exec.Command(os.Args[0], os.Args[1:]...)
+		certbot.Env = append(os.Environ(), "FAKE_CERTBOT_SCRIPT=")
+		certbot.Stdout, certbot.Stderr = os.Stdout, os.Stderr
+		if certbot.Run() != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	hook, atVersion := strings.CutSuffix(os.Getenv("FAKE_CERTBOT_HOOK"), ",version")
 	if lp := os.Getenv("FAKE_CERTBOT_LOG"); lp != "" {
 		f, _ := os.OpenFile(lp, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 		fmt.Fprintf(f, "%q\n", os.Args[1:])
@@ -49,6 +67,9 @@ func main() {
 			fmt.Println("Simulated failure: snap-confine has elevated permissions and is not confined but should be.")
 			os.Exit(46)
 		}
+		if atVersion {
+			beating(hook).Wait()
+		}
 		fmt.Println("certbot 9.9.9 (simulated)")
 		return
 	}
@@ -64,6 +85,9 @@ func main() {
 	}
 	if delay, err := time.ParseDuration(os.Getenv("FAKE_CERTBOT_DELAY") + "ms"); err == nil {
 		time.Sleep(delay)
+	}
+	if hook != "" && !atVersion {
+		beating(hook).Wait()
 	}
 	switch mode {
 	case "ok":
@@ -130,5 +154,31 @@ func main() {
 		child.Env = append(os.Environ(), "FAKE_CERTBOT_CHILD="+hold)
 		child.Stdout = os.Stdout // Its output stays open while the child lives
 		child.Start()
+	}
+	if file := os.Getenv("FAKE_CERTBOT_LEAVES"); file != "" {
+		beating(file)
+	}
+}
+
+// beating starts a program that Certbot runs (beat), without Certbot's output, as the hooks of Certbot.
+func beating(file string) *exec.Cmd {
+	child := exec.Command(os.Args[0])
+	child.Env = append(os.Environ(), "FAKE_CERTBOT_BEAT="+file)
+	child.Start()
+	return child
+}
+
+// beat adds a byte to file every 50 ms, so that a test sees whether whoever does it is still running, until the test
+// removes it, or for 30 s.
+func beat(file string) {
+	os.WriteFile(file, []byte("."), 0600)
+	for range 600 {
+		time.Sleep(50 * time.Millisecond)
+		f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		f.WriteString(".")
+		f.Close()
 	}
 }
