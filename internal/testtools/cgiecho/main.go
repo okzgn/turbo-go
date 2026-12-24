@@ -6,10 +6,10 @@
 // running that long after writing, with its output open. With raw=1 it
 // only writes, as is, the content of the requested script (SCRIPT_FILENAME):
 // any CGI response, headers included; and with again=<n>, n lines more after
-// it, 20 ms apart. With done=<path> it creates that file once it has written
-// all of it. With big=<bytes> it responds with
-// that many bytes, in chunks (a large streaming output, for the tests of the
-// CGIs' output and the manual stability test). With child=<ms> it leaves a child
+// it, 20 ms apart, or every=<ms>. With done=<path> it creates that file when it
+// gets to its end, after= included. With big=<bytes> it responds with that many
+// bytes, in chunks (a large streaming output, for the tests of the CGIs' output
+// and the manual stability test). With child=<ms> it leaves a child
 // that inherits its output, waits that long and creates the file childmark=<path>;
 // with childstdin=<ms>, one that inherits its input (not its output); with
 // childstderr=<ms>, one that inherits its standard error alone, and writes a line
@@ -51,11 +51,18 @@ func main() {
 			script.Close()
 		}
 		again, _ := strconv.Atoi(q.Get("again"))
+		every, err := strconv.Atoi(q.Get("every"))
+		if err != nil {
+			every = 20
+		}
 		for ; again > 0; again-- {
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(time.Duration(every) * time.Millisecond)
 			if _, err := io.WriteString(os.Stdout, "again\n"); err != nil {
 				return // No one takes it
 			}
+		}
+		if ms, err := strconv.Atoi(q.Get("after")); err == nil {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
 		if done := q.Get("done"); done != "" {
 			os.WriteFile(done, nil, 0644)

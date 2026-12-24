@@ -2,7 +2,8 @@
 // with the pairs it got, one "NAME=value" line each, and BODY_LENGTH, after the id of the request. Its behavior for a
 // request comes from the query (the pair QUERY_STRING): pid=1 adds PID=<its process ID>; sleep=<ms> waits before
 // answering; status=<code> answers with that status; empty=1 without a body; header=<Name: value> (repeatable) adds
-// that header; chunks=<n>&size=<bytes> answers n chunks of that many bytes, pause=<ms> apart; echo=body answers the body itself;
+// that header; chunks=<n>&size=<bytes> answers n chunks of that many bytes, pause=<ms> apart, and with hold=<ms> the
+// length of the first one goes that long before its bytes; echo=body answers the body itself;
 // die=before ends before the answer, die=after in the middle of it; exit=after ends after a whole answer, and closein=1
 // closes its input after one; garbage=1 answers what isn't the protocol; extra=1 writes bytes after the end of its
 // answer; late=1 writes, 50 ms after its answer, a whole second answer with the same id and the body LATE; badid=1
@@ -182,11 +183,19 @@ func answer(out *bufio.Writer, id []byte, pairs [][2]string, body []byte) {
 		n, _ := strconv.Atoi(query.Get("chunks"))
 		size, _ := strconv.Atoi(query.Get("size"))
 		pause, _ := strconv.Atoi(query.Get("pause"))
+		hold, _ := strconv.Atoi(query.Get("hold"))
 		for i := 0; i < n; i++ {
 			if i > 0 && pause > 0 { // An answer that stops after it started
 				time.Sleep(time.Duration(pause) * time.Millisecond)
 			}
-			chunk([]byte(strings.Repeat("x", size)))
+			if i == 0 && hold > 0 { // And one that starts before it has its first bytes
+				out.Write(u32(size))
+				out.Flush()
+				time.Sleep(time.Duration(hold) * time.Millisecond)
+				out.WriteString(strings.Repeat("x", size))
+			} else {
+				chunk([]byte(strings.Repeat("x", size)))
+			}
 			out.Flush()
 		}
 	default:

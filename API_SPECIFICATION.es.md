@@ -383,6 +383,8 @@ Un preprocesador ejecuta sus scripts en uno de dos **modos**, el prefijo de su v
 
 **La longitud de una respuesta,** en los dos modos: no salen más bytes de los que declara su `Content-Length`, y ninguno con un 204 o un 304, que van sin esa cabecera. Lo que el script escribe de más se lee y se descarta, y el script sigue hasta su final (un worker vuelve a usarse). Una respuesta más corta que su `Content-Length` se corta, para que nunca parezca completa. El log dice qué script escribió una longitud distinta de la que declaró, como mucho una vez por minuto (no con un `HEAD`, cuya respuesta declara la longitud de la de `GET`).
 
+**Cuándo sale una respuesta,** en los dos modos: entera, cuando termina su script, si termina pronto. Cuando un script que sigue lleva 100 ms callado, sale lo que escribió, también sus cabeceras solas, y desde entonces lo que escribe sale al momento. Las cabeceras no salen solas donde el cliente se iría con ellas, porque un script termina cuando su cliente se va: con un 204, un 304 o un `Content-Length` de 0, a un `HEAD`, y con una redirección. Tampoco sin un `Content-Type`, que Turbo toma entonces de los primeros bytes del cuerpo, ni por HTTP/1.0. Las de un worker salen cuando está la longitud de su primer trozo: hasta entonces su respuesta aún puede ser un 500, o la plantilla del sitio.
+
 | Qué pasa | Respuesta | El worker |
 |---|---|---|
 | No arranca, no saluda, termina o rompe el protocolo antes de que empiece su respuesta (su cabecera y la longitud de su primer trozo) | 500; el log dice por qué, como mucho una vez por minuto | Muerto |

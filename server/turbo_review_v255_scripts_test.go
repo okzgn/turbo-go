@@ -1,7 +1,8 @@
 package server
 
 // Review of v2.5.5: the answer of a script and what it says of itself. Its Content-Length (M4), the body of a status
-// that has none (B26), and an answer, or the body of a request, that can't be read back from its temporary file (B25).
+// that has none (B26), an answer, or the body of a request, that can't be read back from its temporary file (B25), and
+// when its headers reach its client (B27).
 
 import (
 	"bytes"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -620,4 +622,191 @@ func TestR255_B25_ABodyThatIsNotRead(t *testing.T) {
 	if text := lines.String(); text != "" {
 		t.Errorf("errors of the CGIs: %q; expected none", text)
 	}
+}
+
+// r255ManyScripts lets the scripts of a test run at the same time, however few processors there are.
+func r255ManyScripts(t *testing.T) {
+	t.Helper()
+	previous := cgiProcesses.Load()
+	cgiProcesses.Store(100)
+	t.Cleanup(func() { cgiProcesses.Store(previous) })
+}
+
+// B27: the headers of a script that goes on, and has nothing of its body yet, reach its client, which waits for it. They
+// went out with the first byte of the body: the open event of an EventSource, or the answer of a fetch(), waited for the
+// first data, and a client that gives an answer some time to start could give up.
+func TestR255_B27_TheHeadersGoAheadOfTheBody(t *testing.T) {
+	const silence = 1500 * time.Millisecond // Of the script, between its headers and its body
+	r255ManyScripts(t)
+	dir, servers := r255ScriptsSite(t)
+	then := fmt.Sprintf("&again=1&every=%d", silence.Milliseconds())
+	var group sync.WaitGroup
+	for protocol, server := range servers {
+		for _, test := range []struct {
+			what, path string
+			status     int
+			length     int64
+			body       string
+		}{
+			{"a CGI", r255Script(t, dir, "cgi", "silent", r255Written{}) + then, 200, -1, "again\n"},
+			{"a CGI that declares a length", r255Script(t, dir, "cgi", "silent-length", r255Written{length: "6"}) + then, 200, 6, "again\n"},
+			{"a CGI that answers an error", r255Script(t, dir, "cgi", "silent-error", r255Written{status: 500}) + then, 500, -1, "again\n"},
+			{"a worker", fmt.Sprintf("/x.dx?chunks=1&size=6&hold=%d", silence.Milliseconds()), 200, -1, "xxxxxx"},
+		} {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				what := protocol + ", " + test.what
+				request, _ := http.NewRequest("GET", server.base+test.path, nil)
+				request.Host = "localhost"
+				response, err := server.client.Do(request)
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
+				}
+				defer response.Body.Close()
+				headers := time.Now()
+				body, err := io.ReadAll(response.Body)
+				if ahead := time.Since(headers); ahead < silence/2 {
+					t.Errorf("%s: its headers came %v before the end of its body, and its script wrote them %v before", what, ahead, silence)
+				}
+				if err != nil || response.StatusCode != test.status || response.ContentLength != test.length || string(body) != test.body {
+					t.Errorf("%s: %d, length %d, %q, %v; expected %d, %d, %q", what, response.StatusCode, response.ContentLength, body, err, test.status, test.length, test.body)
+				}
+			}()
+		}
+	}
+	group.Wait()
+}
+
+// B27: an answer that is its headers alone, or that sends its client elsewhere, goes out when its script ends, as it did.
+// Its client leaves with them, and a script ends when its client goes away: one that answers at once and goes on with its
+// work would be ended halfway.
+func TestR255_B27_AnAnswerWithoutABodyWaitsForItsScript(t *testing.T) {
+	r255ManyScripts(t)
+	dir, servers := r255ScriptsSite(t)
+	lines := r255ErrorLines(t)
+	marks := t.TempDir()
+	var group sync.WaitGroup
+	for protocol, server := range servers {
+		for i, test := range []struct {
+			what, method, headers string
+			status                int
+		}{
+			{"204", "POST", "Status: 204\r\nContent-Type: text/plain\r\n", 204},
+			{"304", "GET", "Status: 304\r\nContent-Type: text/plain\r\n", 304},
+			{"a length of 0", "POST", "Status: 202\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n", 202},
+			{"a redirect", "POST", "Status: 303\r\nContent-Type: text/html\r\nLocation: /elsewhere\r\n", 303},
+			{"HEAD", "HEAD", "Content-Type: text/plain\r\n", 200},
+		} {
+			script := "headers" + strconv.Itoa(i) + ".cgi"
+			if err := os.WriteFile(dir+"localhost/@/"+script, []byte(test.headers+"\r\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				what := protocol + ", " + test.what
+				done := filepath.Join(marks, strings.ReplaceAll(protocol, "/", "")+"-"+strconv.Itoa(i))
+				request, _ := http.NewRequest(test.method, server.base+"/"+script+"?raw=1&after=1000&done="+url.QueryEscape(done), nil)
+				request.Host = "localhost"
+				transport, ok := server.client.Transport.(*http.Transport) // One of its own: its connection closes with it
+				if !ok {
+					transport = http.DefaultTransport.(*http.Transport)
+				}
+				transport = transport.Clone()
+				response, err := transport.RoundTrip(request)
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
+				}
+				response.Body.Close() // It has what it asked for, and leaves
+				transport.CloseIdleConnections()
+				if response.StatusCode != test.status {
+					t.Errorf("%s: %d; expected %d", what, response.StatusCode, test.status)
+				}
+				if !eventually(4*time.Second, func() bool { _, err := os.Stat(done); return err == nil }) {
+					t.Errorf("%s: its script didn't get to its end", what)
+				}
+			}()
+		}
+	}
+	group.Wait()
+	if text := lines.String(); text != "" {
+		t.Errorf("errors of the CGIs: %q; expected none", text)
+	}
+}
+
+// B27: when a script doesn't say the type of its answer, the server does, by the first bytes of its body: the headers wait
+// for them, as they did.
+func TestR255_B27_TheTypeThatTheBodyTells(t *testing.T) {
+	dir, servers := r255ScriptsSite(t)
+	if err := os.WriteFile(dir+"localhost/@/untyped.cgi", []byte("Status: 200\r\n\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for protocol, server := range servers {
+		response, body, _, err := r255Get(server, "GET", "/untyped.cgi?raw=1&again=1&every=600")
+		if err != nil || body != "again\n" || response.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Errorf("%s: %v, %q, %v; expected the type of its body", protocol, response, body, err)
+		}
+	}
+}
+
+// B27: an answer cut before its body (its script ran out of time) doesn't look whole to its client. Over HTTP/1.0 nothing
+// would tell it, with the headers there: none of it goes out, as before.
+func TestR255_B27_CutBeforeItsBody(t *testing.T) {
+	dir, servers := r255ScriptsSite(t)
+	r255ErrorLines(t)
+	setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.WT = time.Second })
+	path := r255Script(t, dir, "cgi", "cut", r255Written{}) + "&after=8000"
+	for protocol, server := range servers {
+		if response, body, _, err := r255Get(server, "GET", path); err == nil {
+			t.Errorf("%s: %v, %q; expected an error", protocol, response, body)
+		}
+	}
+	connection, err := net.Dial("tcp", strings.TrimPrefix(servers["HTTP/1"].base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(connection, "GET %s HTTP/1.0\r\nHost: localhost\r\n\r\n", path)
+	if answer, err := io.ReadAll(connection); len(answer) > 0 || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("HTTP/1.0: %q, %v; expected the connection closed, and nothing of the answer", answer, err)
+	}
+}
+
+// B27: only what a script that goes on has written is flushed. One that ends soon after its headers goes out whole, with
+// its length; one that is silent after them has them flushed once, and then all that it writes at once.
+func TestR255_B27_OnlyAScriptThatGoesOnIsFlushed(t *testing.T) {
+	answer := func() (*flushRecorder, *cgiOutput) {
+		client := &flushRecorder{header: customNetHttp.Header{"Content-Type": {"text/event-stream"}}}
+		output := newCGIOutput(client, "192.0.2.49", nil)
+		output.ahead = true
+		output.WriteHeader(200)
+		return client, output
+	}
+	client, output := answer()
+	if err := output.finish(); err != nil { // It ends at once
+		t.Error(err)
+	}
+	time.Sleep(3 * cgiQuietFlushDelay)
+	if flushed := client.flushes(); len(flushed) != 0 {
+		t.Errorf("a script that ended at once: flushes %q; expected none", flushed)
+	}
+	client, output = answer()
+	t.Cleanup(func() { output.finish() })
+	eventually(3*time.Second, func() bool { return len(client.flushes()) > 0 })
+	time.Sleep(3 * cgiQuietFlushDelay)
+	if flushed := client.flushes(); len(flushed) != 1 || flushed[0] != "" {
+		t.Fatalf("a script that is silent after its headers: flushes %q; expected one, of them alone", flushed)
+	}
+	if _, err := output.Write([]byte("data: 1\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !eventually(3*time.Second, func() bool { flushed := client.flushes(); return len(flushed) == 2 && flushed[1] == "data: 1\n\n" }) {
+		t.Errorf("what it writes then: flushes %q; expected it flushed at once", client.flushes())
+	}
+	output.finish()
+	checkCGIOutputsEnded(t)
 }

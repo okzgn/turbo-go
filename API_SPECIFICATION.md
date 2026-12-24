@@ -383,6 +383,8 @@ A preprocessor runs its scripts in one of two **modes**, the prefix of its value
 
 **The length of an answer,** in both modes: no more bytes go out than its `Content-Length` declares, and none with a 204 or a 304, which go without that header. What the script writes beyond is read and dropped, and the script goes on to its end (a worker is used again). An answer shorter than its `Content-Length` is cut, so that it never looks complete. The log says which script wrote another length than it declared, at most once a minute (not for a `HEAD`, whose answer declares the length of the one to `GET`).
 
+**When an answer goes out,** in both modes: whole, once its script ends, if it ends soon. When a script that goes on has been quiet for 100 ms, what it wrote goes out, also its headers alone, and from then on what it writes goes out at once. The headers don't go alone where the client would leave with them, since a script ends when its client goes away: with a 204, a 304 or a `Content-Length` of 0, to a `HEAD`, and with a redirect. Nor without a `Content-Type`, which Turbo then takes from the first bytes of the body, nor over HTTP/1.0. Those of a worker go once the length of its first chunk is there: until then its answer may still be a 500, or the site's template.
+
 | What happens | Answer | The worker |
 |---|---|---|
 | It doesn't start, doesn't greet, ends or breaks the protocol before its answer starts (its head and the length of its first chunk) | 500; the log says why, at most once a minute | Killed |

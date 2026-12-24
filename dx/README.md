@@ -102,6 +102,9 @@ pairs:                          u32 count, then for each: u32 length, name, u32 
 - An answer needs no `Content-Length`. With one, no more bytes than it declares go out: the rest is read and dropped,
   as is the body of a status that has none (204, 304). With fewer bytes than it declares, the answer is cut. The log
   says which script it was, at most once a minute, and the worker is used again in every case.
+- An answer that is written at once goes out whole. When the worker is quiet for 100 ms in the middle of one, what it
+  wrote of it goes out, and the rest as it is written: its headers too, once the length of its first chunk is there
+  (until then it may still be answered with a 500, or with the site's template).
 - A worker reads a whole request before it answers, writes only the protocol to its standard output (its messages go
   to its standard error, which Turbo's log takes, grouped), and ends when its input closes.
 

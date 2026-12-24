@@ -207,6 +207,9 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 	request = request.WithContext(cgiContext)
 	_, throughHost := mode.(cgiMode)
 	output := newCGIOutput(cgiResponseWriter{ResponseWriter: responseWriter, vary: vary, hostPages: throughHost}, ipAddr(request.RemoteAddr), cancelCGI)
+	// The answer to a HEAD is its headers alone (bodyAwaited); and over HTTP/1.0 nothing says that an answer was cut: with
+	// its headers there, one whose script is ended before its body would look whole.
+	output.ahead = request.Method != "HEAD" && request.ProtoAtLeast(1, 1)
 	output.watch(cgiContext)
 	slotHeld, completed := true, false
 	defer func() {
@@ -506,7 +509,8 @@ type cgiOutput struct {
 	noFile       bool                // No temporary file could be used: beyond the memory, the CGI waits
 	waiting      bool                // Its CGI has had to wait for the client: counted in startWaitingLocked until the end
 	flushing     bool                // A Flush was asked: done after what was written before it
-	unflushed    bool                // Something was written to the client since the last flush
+	ahead        bool                // Its headers may go ahead of its body, if its client waits for one (bodyAwaited)
+	unflushed    bool                // Something was written to the client since the last flush, its headers included
 	streaming    bool                // Its CGI went quiet while it went on (quiet): what is sent is flushed at once
 	quietTimer   *time.Timer         // The flush that waits for the CGI to stay quiet (cgiQuietFlushDelay)
 	closed       bool                // The CGI is done (or cut): nothing more comes
@@ -610,9 +614,24 @@ func declaredLength(header customNetHttp.Header) int64 {
 // its next write: one that answered 204 at once, and went on, halfway through its work.
 func (output *cgiOutput) WriteHeader(code int) {
 	output.ResponseWriter.WriteHeader(code) // cgiResponseWriter, which drops what isn't a length
+	header := output.Header()
 	output.mutex.Lock()
 	defer output.mutex.Unlock()
-	output.declared, output.bodyless = declaredLength(output.Header()), bodylessStatus(code)
+	output.declared, output.bodyless = declaredLength(header), bodylessStatus(code)
+	if output.ahead && bodyAwaited(code, header) { // Flushed once the script is quiet, as what it writes of its body (send)
+		output.unflushed = true
+		output.startLocked()
+	}
+}
+
+// bodyAwaited reports whether the client of an answer, once it has its headers, waits for its body: they may go ahead of
+// it. The headers of a script that went on waited for the first byte of its body, and with them the open event of an
+// EventSource, or the answer of a fetch(). Not those of a status without a body, of a length of 0 or of a redirect: the
+// client would leave with them, and a script ends when its client goes away, so that one that answers at once and goes on
+// with its work would be ended halfway. Nor those that don't say the type of the body: the server does, by its first bytes.
+func bodyAwaited(code int, header customNetHttp.Header) bool {
+	_, typed := header["Content-Type"]
+	return typed && !bodylessStatus(code) && code/100 != 3 && declaredLength(header) != 0
 }
 
 // outgoingLocked counts p among what the script has written, and returns the part of it that goes out. Callers hold
@@ -728,10 +747,7 @@ admit:
 		}
 		output.more.Wait()
 	}
-	if !output.sending {
-		output.sending = true
-		go output.send()
-	}
+	output.startLocked()
 	output.more.Broadcast()
 	output.mutex.Unlock()
 	return taken, nil
@@ -780,10 +796,7 @@ func (output *cgiOutput) Flush() {
 	output.mutex.Lock()
 	defer output.mutex.Unlock()
 	output.flushing = true
-	if !output.sending {
-		output.sending = true
-		go output.send()
-	}
+	output.startLocked()
 	output.more.Broadcast()
 }
 
@@ -792,13 +805,22 @@ func (output *cgiOutput) Unwrap() customNetHttp.ResponseWriter {
 	return output.ResponseWriter
 }
 
+// startLocked starts the sender, if it isn't running. Callers hold output.mutex.
+func (output *cgiOutput) startLocked() {
+	if !output.sending {
+		output.sending = true
+		go output.send()
+	}
+}
+
 // cgiQuietFlushDelay is how long a CGI that goes on may be quiet before what it wrote is flushed to its client.
 const cgiQuietFlushDelay = 100 * time.Millisecond
 
-// quiet flushes what was sent once its CGI has been quiet for cgiQuietFlushDelay while it went on, and from then on
-// what is sent is flushed at once: an output that streams (server-sent events, progress, the heartbeats of long
-// polling) reaches its client as it is written. Before, nothing was flushed until the CGI ended or the server's
-// buffers filled. A CGI that ends within that time is sent whole, with its length.
+// quiet flushes what was sent (the headers alone, if there is nothing else: bodyAwaited) once its CGI has been quiet for
+// cgiQuietFlushDelay while it went on, and from then on what is sent is flushed at once: an output that streams
+// (server-sent events, progress, the heartbeats of long polling) reaches its client as it is written. Before, nothing was
+// flushed until the CGI ended or the server's buffers filled. A CGI that ends within that time is sent whole, with its
+// length.
 func (output *cgiOutput) quiet() {
 	output.mutex.Lock()
 	defer output.mutex.Unlock()

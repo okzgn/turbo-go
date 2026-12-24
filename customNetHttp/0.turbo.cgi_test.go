@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -73,10 +74,14 @@ type answerNoted struct {
 	header Header
 	status int
 	body   bytes.Buffer
+	began  chan struct{} // Closed with its headers
 }
 
-func (answer *answerNoted) Header() Header              { return answer.header }
-func (answer *answerNoted) WriteHeader(status int)      { answer.status = status }
+func (answer *answerNoted) Header() Header { return answer.header }
+func (answer *answerNoted) WriteHeader(status int) {
+	answer.status = status
+	close(answer.began)
+}
 func (answer *answerNoted) Write(p []byte) (int, error) { return answer.body.Write(p) }
 
 // P16: a CGI whose body can't be read whole ends, with what it started, before its input does: it never takes what it got
@@ -86,9 +91,14 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 	switch os.Getenv("TURBO_P16_HELPER") {
 	case "cgi":
 		if os.Getenv("TURBO_P16_CHILD") != "" {
+			// Once it is in its group: on Windows a CGI goes in its Job Object when it has already started, and what it
+			// started before isn't ended with it
+			fileComes(filepath.Join(filepath.Dir(mark), strconv.Itoa(os.Getpid())))
 			child := exec.Command(os.Args[0], "-test.run=^TestP16_ABodyThatCantBeReadWhole$")
 			child.Env = append(os.Environ(), "TURBO_P16_HELPER=child")
-			child.Start()
+			if child.Start() != nil {
+				os.Exit(1)
+			}
 		}
 		answer := "Content-Type: text/plain\r\n\r\nan answer"
 		if os.Getenv("TURBO_P16_EARLY") != "" {
@@ -101,13 +111,18 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 		}
 		os.Exit(0)
 	case "child":
-		time.Sleep(1500 * time.Millisecond)
-		os.WriteFile(mark+".child", nil, 0o644)
+		if fileComes(mark + ".over") {
+			os.WriteFile(mark+".child", nil, 0o644)
+		}
 		os.Exit(0)
 	}
 	const some = "0123456789"
 	fails := func() io.Reader { return iotest.ErrReader(errors.New("the disk fails")) }
 	dir := t.TempDir()
+	testHookStartProcess = func(cgi *os.Process) { // It is in its group
+		os.WriteFile(filepath.Join(dir, strconv.Itoa(cgi.Pid)), nil, 0o644)
+	}
+	defer func() { testHookStartProcess = nil }()
 	var group sync.WaitGroup
 	for i, test := range []struct {
 		what   string
@@ -137,12 +152,14 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 				var logged bytes.Buffer
 				handler := &CgiHandler{Path: os.Args[0], Args: []string{"-test.run=^TestP16_ABodyThatCantBeReadWhole$"}, Logger: log.New(&logged, "", 0)}
 				handler.Env = append(os.Environ(), "TURBO_P16_HELPER=cgi", "TURBO_P16_MARK="+mark, "TURBO_P16_EARLY="+early)
-				if test.reason != "" {
+				child := early != "" && test.reason != "" // It starts another process before it writes its headers
+				if child {
 					handler.Env = append(handler.Env, "TURBO_P16_CHILD=1")
 				}
+				answer := &answerNoted{header: Header{}, began: make(chan struct{})}
 				body := test.body()
-				if early != "" { // Once it has written its headers
-					body = io.MultiReader(waits(300*time.Millisecond), body)
+				if early != "" { // Once the server has the headers of the CGI
+					body = io.MultiReader(until(answer.began), body)
 				}
 				request, err := NewRequest("POST", "http://localhost/x.cgi", io.NopCloser(body))
 				if err != nil {
@@ -150,13 +167,15 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 					return
 				}
 				request.ContentLength = test.length
-				answer := &answerNoted{header: Header{}}
 				var cut any
 				func() {
 					defer func() { cut = recover() }()
 					handler.ServeHTTP(answer, request)
 				}()
-				time.Sleep(2 * time.Second) // Longer than the process that it started waits
+				if child {
+					os.WriteFile(mark+".over", nil, 0o644) // Nothing of the CGI goes on by now: what does, says so
+					time.Sleep(time.Second)
+				}
 				_, notWhole := os.Stat(mark + ".whole")
 				_, noChild := os.Stat(mark + ".child")
 				if test.reason == "" {
@@ -183,10 +202,20 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 	group.Wait()
 }
 
-// waits is a reader that ends after a time, without a byte.
-type waits time.Duration
+// until is a reader that ends when a channel is closed, without a byte.
+type until <-chan struct{}
 
-func (wait waits) Read([]byte) (int, error) {
-	time.Sleep(time.Duration(wait))
+func (closed until) Read([]byte) (int, error) {
+	<-closed
 	return 0, io.EOF
+}
+
+// fileComes waits for a file that another process creates, up to 10 s, and says whether it came.
+func fileComes(path string) bool {
+	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
