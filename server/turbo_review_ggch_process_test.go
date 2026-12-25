@@ -157,7 +157,10 @@ func TestGGCH_H10_StoppingCancelsAndWaitsForCertbot(t *testing.T) {
 	globalMutex.Lock()
 	siteSSLSettingCheckers["C"](false, "1", "localhost", "", "admin@localhost.test", "")
 	globalMutex.Unlock()
-	time.Sleep(300 * time.Millisecond) // Certbot works
+	eventually(10*time.Second, func() bool { // Certbot works: a program just built can take a while to start
+		data, _ := os.ReadFile(logf)
+		return strings.Contains(string(data), `"certonly"`)
+	})
 	began := time.Now()
 	stopCertbot()
 	waitCertbot(15 * time.Second)

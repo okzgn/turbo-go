@@ -124,10 +124,21 @@ func globalRateExceededAt(now int64) bool {
 	}
 }
 
-// requestLimits are the per-IP limits of the panel: CIL (how long an IP's count lasts) and CIS (the window of
-// CII requests) in nanoseconds, and CII in requests. The panel changes them while requests read them, so they are
-// atomic; they start with the defaults of turbo.config.
+// requestLimits are the per-IP limits of the panel: CIL (how long an IP's count lasts, in whole windows: countLasts)
+// and CIS (the window of CII requests) in nanoseconds, and CII in requests. The panel changes them while requests read
+// them, so they are atomic; they start with the defaults of turbo.config.
 type requestLimits struct{ CIL, CIS, CII atomic.Int64 }
+
+// countLasts is how long an IP's count lasts, in nanoseconds: CIL, up to the end of the window of CIS under way. One
+// that ended halfway through a window gave its CII requests again before their time: up to 50 times CII per CIS got
+// through with a CIL less than CIS, and up to twice with a longer one that wasn't a multiple of it (review of v2.5.5, B2).
+func (limits *requestLimits) countLasts() int64 {
+	lasts, window := limits.CIL.Load(), limits.CIS.Load()
+	if window > 0 {
+		lasts = (lasts + window - 1) / window * window
+	}
+	return lasts
+}
 
 func init() {
 	serverRequestLimits.CIL.Store(10 * int64(time.Second))
@@ -135,7 +146,7 @@ func init() {
 	serverRequestLimits.CII.Store(100)
 }
 
-// The limiter keeps an entry per client (limiterKey) for about CIL after its last window, some 200 bytes each.
+// The limiter keeps an entry per client (limiterKey) until its count ends (cleanIPReferences), some 200 bytes each.
 // ipReferenceLimit bounds them: beyond it, a new client shares the entry of its network, an IPv4 /24 or an IPv6 /48,
 // while there are fewer than an eighth of ipReferenceLimit of those; then that of a wider one, a /16 or a /32, up to
 // a sixty-fourth; and only then the one entry of every other client (overflowIPKey). Every new client went to that
@@ -219,16 +230,16 @@ func limiterReference(key string) *IPReference {
 	return ipRef.(*IPReference)
 }
 
-// cleanIPReferences forgets the IPs whose counting window ended more than CIL ago and that aren't blocked:
-// their next request would start from zero anyway. Each is decided and deleted holding its mutex, and marked gone:
-// a request that had taken it in between counted in an entry no longer in the map, and a block it set was lost.
+// cleanIPReferences forgets the IPs whose count has ended (countLasts) and that aren't blocked: their next request
+// would start from zero anyway. Each is decided and deleted holding its mutex, and marked gone: a request that had
+// taken it in between counted in an entry no longer in the map, and a block it set was lost.
 func cleanIPReferences() {
 	now := monotonicNow()
-	intervalLimit := serverRequestLimits.CIL.Load()
+	countLasts := serverRequestLimits.countLasts()
 	ipReferences.Range(func(ip, ipRef any) bool {
 		ipData := ipRef.(*IPReference)
 		ipData.mutex.Lock()
-		if now-ipData.windowStart > intervalLimit && ipData.blockedUntil <= now && ipReferences.CompareAndDelete(ip, ipRef) {
+		if now-ipData.windowStart >= countLasts && ipData.blockedUntil <= now && ipReferences.CompareAndDelete(ip, ipRef) {
 			ipData.gone = true
 			ipReferenceCounts[ipData.level].Add(-1)
 		}
@@ -239,8 +250,8 @@ func cleanIPReferences() {
 
 // perIPNotAvailable counts a request of the client (if incrementCounter) and reports whether it must be rejected:
 // its IP is denied, it is blocked, or it goes over CII requests per CIS window, counted from the start of its
-// count (which restarts after CIL): with t elapsed, CII × (⌊t/CIS⌋ + 1) requests are allowed, the current one
-// included. Going over blocks the client for 5 seconds.
+// count (a new one starts after CIL, in whole windows: countLasts): with t elapsed, CII × (⌊t/CIS⌋ + 1) requests are
+// allowed, the current one included. Going over blocks the client for 5 seconds.
 func perIPNotAvailable(client clientAddress, incrementCounter bool) bool {
 	rejected, _ := perIPRejected(client, incrementCounter)
 	return rejected
@@ -289,12 +300,11 @@ func (ipData *IPReference) countLocked(incrementCounter bool) (rejected bool, le
 		ipData.requestCount++
 	}
 
-	intervalLimit := serverRequestLimits.CIL.Load()
 	windowLimit := serverRequestLimits.CIS.Load()
 	maxRequests := serverRequestLimits.CII.Load()
 
 	timeDiff := now - ipData.windowStart
-	if timeDiff > intervalLimit || timeDiff < 0 { // A new count (a test clock may go back)
+	if timeDiff >= serverRequestLimits.countLasts() || timeDiff < 0 { // A new count (a test clock may go back)
 		ipData.windowStart, timeDiff = now, 0
 		ipData.requestCount = 0
 		if incrementCounter {
