@@ -17,7 +17,7 @@ A binary built from the source says `version=development`, and `commit=unknown` 
 The releases don't include the workers of the mode dx that are in `dx/` (`dx-lua`): whoever uses one builds it from the source (see [dx/README.md](dx/README.md)), so a fix to `dx/` reaches a server only when its worker is built and installed again (Turbo starts the new program once the workers of the old one end, or when it restarts). `dx-lua --version` gives its version and the commit it was built from, to compare with an advisory (`<hash>+modified` if the source in `dx/` wasn't as that commit has it, and `commit unknown` if it was built outside a checkout of Turbo, or where git couldn't tell):
 
 ```
-dx-lua 0.3.3 (commit <hash>, protocol DX 3, LuaJIT 2.1.1794386141)
+dx-lua 0.3.4 (commit <hash>, protocol DX 3, LuaJIT 2.1.1794386141)
 ```
 
 A script that gets out of the sandbox of `dx-lua` (that reads a file, the network, the system or another request, or goes beyond its limits of memory or time) is a vulnerability of Turbo: report it as below.

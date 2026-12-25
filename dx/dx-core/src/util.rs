@@ -1,6 +1,8 @@
 //! Pure helpers that any engine gives its scripts: the query, the cookies, the forms (`multipart` too, in memory) and
 //! the escapes. Nothing here reads a file or the network.
 
+use std::borrow::Cow;
+
 /// Names and values, in order.
 pub type Pairs = Vec<(Vec<u8>, Vec<u8>)>;
 
@@ -132,11 +134,11 @@ pub const MAX_PARTS: usize = 1000;
 /// The parts of a form `multipart/form-data`, given its `Content-Type` and its body. `None` when it isn't such a form,
 /// or it is broken: a script then sees no form, as with any other body.
 pub fn parse_multipart<'a>(content_type: &[u8], body: &'a [u8]) -> Option<Vec<Part<'a>>> {
-    let (kind, params) = split_header_value(content_type, true);
+    let (kind, mut params) = split_header_value(content_type, true);
     if !kind.eq_ignore_ascii_case(b"multipart/form-data") {
         return None;
     }
-    let boundary = params.into_iter().find(|(name, _)| name.eq_ignore_ascii_case(b"boundary"))?.1;
+    let boundary = params.find(|(name, _)| name.eq_ignore_ascii_case(b"boundary"))?.1;
     if boundary.is_empty() || boundary.len() > 70 || boundary.iter().any(|&c| c == b'\r' || c == b'\n') {
         return None;
     }
@@ -247,45 +249,70 @@ fn form_name_decode(name: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A header value with parameters (`kind; a=1; b="x"`): the first part, and the parameters with their quotes taken out.
+/// A header value with parameters (`kind; a=1; b="x"`): the first part, and the parameters, to read one by one.
 /// With `escapes`, a `\` between quotes escapes the next byte, as in the quoted strings of HTTP (the `Content-Type` of
 /// the request); without, a value between quotes is what is up to the next quote, as browsers write the names of a form.
-fn split_header_value(value: &[u8], escapes: bool) -> (&[u8], Pairs) {
+fn split_header_value(value: &[u8], escapes: bool) -> (&[u8], Params<'_>) {
     let kind_end = value.iter().position(|&c| c == b';').unwrap_or(value.len());
-    let kind = value[..kind_end].trim_ascii();
-    let mut params = Vec::new();
-    let mut rest = &value[kind_end..];
-    while let Some(after) = rest.strip_prefix(b";") {
-        let after = after.trim_ascii_start();
-        let name_end = after.iter().position(|&c| c == b'=' || c == b';').unwrap_or(after.len());
-        let name = after[..name_end].trim_ascii().to_vec();
-        rest = &after[name_end..];
-        let mut param = Vec::new();
-        if let Some(after) = rest.strip_prefix(b"=") {
+    (value[..kind_end].trim_ascii(), Params { rest: &value[kind_end..], escapes })
+}
+
+/// The parameters of a header value, with their quotes taken out: each one is read when it is asked for, and is a piece
+/// of the header. In a list, which had no limit, a header of `;a;a;a…` took a worker some 40 times its size in memory,
+/// before any script ran.
+struct Params<'a> {
+    rest: &'a [u8],
+    escapes: bool,
+}
+
+impl<'a> Iterator for Params<'a> {
+    type Item = (&'a [u8], Cow<'a, [u8]>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(after) = self.rest.strip_prefix(b";") {
             let after = after.trim_ascii_start();
-            if let Some(quoted) = after.strip_prefix(b"\"") {
-                let mut i = 0;
-                while i < quoted.len() && quoted[i] != b'"' {
-                    if escapes && quoted[i] == b'\\' && i + 1 < quoted.len() {
-                        i += 1;
+            let name_end = after.iter().position(|&c| c == b'=' || c == b';').unwrap_or(after.len());
+            let name = after[..name_end].trim_ascii();
+            self.rest = &after[name_end..];
+            let mut value = Cow::Borrowed(&b""[..]);
+            if let Some(after) = self.rest.strip_prefix(b"=") {
+                let after = after.trim_ascii_start();
+                if let Some(quoted) = after.strip_prefix(b"\"") {
+                    let (mut end, mut escaped) = (0, false);
+                    while end < quoted.len() && quoted[end] != b'"' {
+                        if self.escapes && quoted[end] == b'\\' && end + 1 < quoted.len() {
+                            escaped = true;
+                            end += 1;
+                        }
+                        end += 1;
                     }
-                    param.push(quoted[i]);
-                    i += 1;
+                    let text = &quoted[..end];
+                    value = if escaped { Cow::Owned(unescape(text)) } else { Cow::Borrowed(text) };
+                    let after = &quoted[(end + 1).min(quoted.len())..];
+                    let next = after.iter().position(|&c| c == b';').unwrap_or(after.len());
+                    self.rest = &after[next..];
+                } else {
+                    let end = after.iter().position(|&c| c == b';').unwrap_or(after.len());
+                    value = Cow::Borrowed(after[..end].trim_ascii());
+                    self.rest = &after[end..];
                 }
-                rest = &quoted[(i + 1).min(quoted.len())..];
-                let next = rest.iter().position(|&c| c == b';').unwrap_or(rest.len());
-                rest = &rest[next..];
-            } else {
-                let end = after.iter().position(|&c| c == b';').unwrap_or(after.len());
-                param = after[..end].trim_ascii().to_vec();
-                rest = &after[end..];
+            }
+            if !name.is_empty() {
+                return Some((name, value));
             }
         }
-        if !name.is_empty() {
-            params.push((name, param));
-        }
+        None
     }
-    (kind, params)
+}
+
+/// The text of a quoted string of HTTP: a `\` gives the byte that follows it, or itself at the end.
+fn unescape(quoted: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(quoted.len());
+    let mut bytes = quoted.iter().copied();
+    while let Some(c) = bytes.next() {
+        out.push(if c == b'\\' { bytes.next().unwrap_or(c) } else { c });
+    }
+    out
 }
 
 /// Writes a line to the standard error, the log of a worker. A standard error that fails (closed, or full) loses the line
@@ -556,6 +583,8 @@ Content-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.bin\"\r\nCon
         assert_eq!((parts[2].name.as_slice(), parts[2].data), (&b"empty"[..], &b""[..]));
         let starts = b"--b\r\nContent-Disposition: form-data; name=x\r\n\r\n1\r\n--b--";
         assert_eq!(parse_multipart(b"multipart/form-data; boundary=b", starts).unwrap()[0].data, b"1");
+        let twice = parse_multipart(b"multipart/form-data; boundary=b; boundary=c", starts);
+        assert_eq!(twice.unwrap()[0].data, b"1", "the first boundary of two");
     }
 
     /// The names of a form as browsers write them: a `\` is part of the name, not an escape (`a\b.txt` was `ab.txt`,
@@ -571,6 +600,33 @@ Content-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.bin\"\r\nCon
         assert_eq!(parts[2].name, b"x\r\ny\"");
         // The boundary of the Content-Type is a quoted string of HTTP: a \ escapes there
         assert_eq!(parse_multipart(b"multipart/form-data; boundary=\"\\b\"", form).unwrap().len(), 3);
+    }
+
+    /// The parameters of a header, as the forms are read with them.
+    #[test]
+    fn header_parameters() {
+        type Case<'a> = (&'a str, bool, &'a [(&'a str, &'a str)]);
+        let cases: &[Case] = &[
+            ("x", false, &[]),
+            (r#"x; name="a"; filename="b;c.txt""#, false, &[("name", "a"), ("filename", "b;c.txt")]),
+            ("x;;; ;name=a;", false, &[("name", "a")]),
+            ("x;flag; name = a b ; =v; y=", false, &[("flag", ""), ("name", "a b"), ("y", "")]),
+            (r#"x; name= "a" dropped; y=1"2""#, false, &[("name", "a"), ("y", "1\"2\"")]),
+            (r#"x; name=a; name="b=c""#, false, &[("name", "a"), ("name", "b=c")]),
+            (r#"x; name="a; y=1"#, false, &[("name", "a; y=1")]),
+            (r#"x; name=""#, false, &[("name", "")]),
+            // A \ is a character of a name of a form, and an escape in a quoted string of HTTP
+            (r#"x; a="1\"; b="\\""#, false, &[("a", r"1\"), ("b", r"\\")]),
+            (r#"x; a="1\"; b="\\""#, true, &[("a", "1\"; b=")]),
+            (r#"x; a="\\"; b="\1\"2"; c=\3"#, true, &[("a", r"\"), ("b", "1\"2"), ("c", r"\3")]),
+            (r#"x; a="1\"#, true, &[("a", r"1\")]),
+            (r#"x; a="\1\"#, true, &[("a", r"1\")]),
+        ];
+        for &(header, escapes, params) in cases {
+            let (kind, got) = split_header_value(header.as_bytes(), escapes);
+            let got: Pairs = got.map(|(name, value)| (name.to_vec(), value.to_vec())).collect();
+            assert_eq!((kind, got), (&b"x"[..], pairs(params)), "{header:?} {escapes}");
+        }
     }
 
     #[test]
@@ -629,7 +685,7 @@ Content-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.bin\"\r\nCon
             let _ = parse_multipart(b"multipart/form-data; boundary=XyZ", &data);
             let _ = parse_multipart(&data, FORM);
             data.reverse();
-            let _ = split_header_value(&data, round % 3 == 0);
+            let _ = split_header_value(&data, round % 3 == 0).1.count();
         }
     }
 

@@ -105,12 +105,13 @@ capabilities of the tests of both crates.
 
 ## The helpers
 
-`dx_core::util`: `url_decode`, `path_decode`, `parse_query` and `parse_cookies` (1000 pairs at most),
-`parse_multipart` (1000 parts at most; each `Part` borrows its data from the body, which isn't copied), `html_escape`
-and `json_escape` (also `<`, `>` and `&`), with `html_escaped_len` and `json_escaped_len`, the length of what they give,
-to check before building it, and `escape_line`, `log_text` and `log_start` (a text as one line of a log; `log_text` with
-a limit, and `log_start` with the beginning of a text and its whole length). Pure functions: nothing reads a file or
-the network. `log_line` writes a line to the standard error, the log of a worker, and loses it if that fails, where
+`dx_core::util`: `url_decode`, `path_decode`, `parse_query` and `parse_cookies` (1000 pairs at most), `parse_multipart`
+(1000 parts at most; each `Part` borrows its data from the body, which isn't copied, and has of its headers only its
+name, the name of its file and its type: reading a form takes no more memory than its body), `html_escape` and
+`json_escape` (also `<`, `>` and `&`), with `html_escaped_len` and `json_escaped_len`, the length of what they give, to
+check before building it, and `escape_line`, `log_text` and `log_start` (a text as one line of a log; `log_text` with a
+limit, and `log_start` with the beginning of a text and its whole length). Pure functions: nothing reads a file or the
+network. `log_line` writes a line to the standard error, the log of a worker, and loses it if that fails, where
 `eprintln!` would panic in the middle of an answer.
 
 The loop logs the text of an engine's error on one line, 4 KiB of it at most (`MAX_LOGGED_ERROR`).
