@@ -985,6 +985,58 @@ func panelAccessProblem(list *panelAccessList, request *customNetHttp.Request) s
 	return "the IP " + ipAddr(request.RemoteAddr) + " is not in any network of the list"
 }
 
+// panelRequestRoom is what MBB and MHB leave, at the least, to the panel's own requests when the panel lowers them. For
+// the parameters it is all they have: those that put a limit right, a value and a password, take a fifth of it. For the
+// headers it comes on top of those of the request that sets the limit: opening the page takes a longer Accept than its
+// scripts do, and over HTTPS a browser adds fields that it doesn't send over HTTP.
+const panelRequestRoom = 1024
+
+// panelLimitProblem says why the panel can't lower a limit (MBB or MHB) to value, or "": its own requests wouldn't fit
+// in it, and it could be neither put right nor saved. 10 for MBB, meant as megabytes, was enough: every action with
+// parameters got 413 from then on. And with an MHB of 600 browsers got 431 over HTTPS, on the panel and on every site.
+// Only the panel refuses it: a turbo.config may have less, as it is put right by editing it.
+func panelLimitProblem(key string, value string, request *customNetHttp.Request) string {
+	limit, err := strconv.ParseInt(value, 10, 64)
+	if err != nil { // Its validator says so
+		return ""
+	}
+	switch key {
+	case "MBB":
+		if limit < maxBodySize.Load() && limit < panelRequestRoom {
+			return "Less than " + strconv.Itoa(panelRequestRoom) + " bytes: the panel's own requests wouldn't fit, and it couldn't be undone from here. The value is in bytes: 1 MB is 1048576"
+		}
+	case "MHB":
+		headers := headerListSize(request)
+		if least := headers + panelRequestRoom; limit < maxHeaderBytes.Load() && limit < least {
+			return "Less than " + strconv.FormatInt(least, 10) + " bytes: the headers of this very request take " + strconv.FormatInt(headers, 10) + ", those of others of the panel take more, and it would stop answering this client"
+		}
+	}
+	return ""
+}
+
+// headerListSize is what the headers of request take for MHB over HTTP/2: the name and the value of each field and 32
+// bytes more, those of the method, the scheme, the host and the address included. The same ones take less over HTTP/1.1,
+// but a browser uses HTTP/2 as soon as the panel has HTTPS.
+func headerListSize(request *customNetHttp.Request) (size int64) {
+	count := func(name string, value string) { size += int64(len(name) + len(value) + 32) }
+	count(":method", request.Method)
+	count(":scheme", "https")
+	count(":authority", request.Host)
+	count(":path", request.URL.RequestURI()) // Not RequestURI, of which only the action is left (consoleActions)
+	for name, values := range request.Header {
+		for _, value := range values {
+			if name != "Cookie" {
+				count(name, value)
+				continue
+			}
+			for _, cookie := range strings.Split(value, "; ") { // A browser sends each one in a field of its own
+				count(name, cookie)
+			}
+		}
+	}
+	return size
+}
+
 // panelHostConflict says which host of the list serves a site, which would put the panel in the same origin as
 // that site's pages, or "" if none does. Callers hold the global lock.
 func panelHostConflict(list *panelAccessList) string {
@@ -2380,6 +2432,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					return true
 				}
 				applied, message := lockedCheck(func() (bool, string) {
+					if problem := panelLimitProblem(apiPath, argumentList[0], request); problem != "" {
+						return false, problem
+					}
 					if apiPath == "PA" { // the panel's host can't be a site's
 						if list, _ := parsePanelAccess(argumentList[0]); list != nil {
 							if conflict := panelHostConflict(list); conflict != "" {

@@ -578,6 +578,10 @@ func TestR255_I10_ASiteWhoseFilesStay(t *testing.T) {
 		t.Errorf("a site whose files couldn't be deleted: %d %q; expected 200, and the folder where they are (%s)", code, answer, asked)
 	}
 	siteFolderRemove = previous
+	// The folder put aside is named after the time, and the first one is still there: on Windows, whose clock moves in
+	// steps, a deletion in the same step couldn't put its own aside
+	for first := time.Now().UnixNano(); time.Now().UnixNano() == first; {
+	}
 	if code, answer = remove("http2.test"); code != 200 || answer != "Site deleted" {
 		t.Errorf("a site deleted with its files: %d %q", code, answer)
 	}
