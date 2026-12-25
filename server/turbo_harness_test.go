@@ -208,6 +208,7 @@ var testHooks []testHook
 
 func notedTestHooks() []testHook {
 	return []testHook{
+		hookOf("beforeConfigRead", &beforeConfigRead),
 		hookOf("beforeFollowing", &beforeFollowing), hookOf("beforeMissingSitesDeleted", &beforeMissingSitesDeleted),
 		hookOf("beforeSessionRenewal", &beforeSessionRenewal), hookOf("beforeSitesScan", &beforeSitesScan),
 		hookOf("beforeUploadSwap", &beforeUploadSwap), hookOf("certificateFileRead", &certificateFileRead),

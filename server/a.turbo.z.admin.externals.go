@@ -910,6 +910,15 @@ func (e *configFileError) Error() string {
 // Unwrap gives the error of the file, so that configErrorMessage can tell what kind it is.
 func (e *configFileError) Unwrap() error { return e.err }
 
+// configUnread reports whether err is that of a turbo.config that couldn't be read, and not of what it says.
+func configUnread(err error) bool {
+	var fileErr *configFileError
+	return errors.As(err, &fileErr) && fileErr.data == nil
+}
+
+// errConfigGone is a turbo.config that was there when a reload looked at it and wasn't when it was read.
+var errConfigGone = errors.New("it was there a moment ago, and it isn't now: another program may be replacing it")
+
 // configErrorMessage is the message for an error of updateSettings, with a first line that says what Turbo
 // does about it: not start (starting), or keep the configuration in use.
 func configErrorMessage(err error, starting bool) string {
@@ -945,37 +954,40 @@ func configErrorMessage(err error, starting bool) string {
 	}
 	if starting {
 		headline += " and Turbo does not start, so as not to lose the configuration."
+	} else if fileErr.data == nil {
+		headline += ": the configuration in use is kept until it can be read."
 	} else {
 		headline += ": the configuration in use is kept until it is fixed."
 	}
 	return headline + "\n" + err.Error() + reason
 }
 
-// logConfigError logs an error of a periodic updateSettings, if any. That of an "M" that can't be followed, which
-// every reload meets again until its directory is there, is logged when it changes, not every 30 s.
+// logConfigError logs an error of a periodic updateSettings, if any. That of an "M" that can't be followed, or of a
+// turbo.config that can't be read, which every reload meets again until it is put right, is logged when it changes, not
+// every 30 s.
 func logConfigError(err error) {
-	pendingChainMutex.Lock()
-	defer pendingChainMutex.Unlock()
+	repeatedConfigErrorMutex.Lock()
+	defer repeatedConfigErrorMutex.Unlock()
 	if err == nil {
-		pendingChainLogged = ""
+		repeatedConfigError = ""
 		return
 	}
 	message := configErrorMessage(err, false)
-	if errors.As(err, &configPointerError{}) {
-		if message == pendingChainLogged {
+	if errors.As(err, &configPointerError{}) || configUnread(err) {
+		if message == repeatedConfigError {
 			return
 		}
-		pendingChainLogged = message
+		repeatedConfigError = message
 	} else {
-		pendingChainLogged = ""
+		repeatedConfigError = ""
 	}
 	slog.Error(message)
 }
 
-// pendingChainLogged is the last error of an "M" that can't be followed that logConfigError wrote.
+// repeatedConfigError is the last error that logConfigError wrote, if it is one that every reload meets again.
 var (
-	pendingChainMutex  sync.Mutex
-	pendingChainLogged string
+	repeatedConfigErrorMutex sync.Mutex
+	repeatedConfigError      string
 )
 
 // parseConfig decodes turbo.config into raw. Anything but an object of objects at the top level is an error, as
@@ -1268,7 +1280,10 @@ func describeConfigError(path string, data []byte, err error) string {
 	var message strings.Builder
 	message.WriteString("  File: " + path + "\n")
 	if data == nil {
-		message.WriteString("  Error: " + err.Error() + "\n  Check that Turbo has permission to read the file.\n")
+		message.WriteString("  Error: " + err.Error() + "\n")
+		if !errors.Is(err, errConfigGone) {
+			message.WriteString("  Check that Turbo has permission to read the file.\n")
+		}
 		return message.String()
 	}
 	offset, cause := int64(len(data)), "Invalid JSON ("+err.Error()+")"

@@ -89,9 +89,9 @@ func resetSitesLocked() {
 // defaults. Guarded by globalMutex.
 var configFileLoaded bool
 
-// configFileSeen is set once a turbo.config has been read, or saved, in the sites directory in use. Without it there
-// later, that directory may be the empty one where a disk is mounted, which says nothing about the sites
-// (deleteSiteFromPanel). Guarded by globalMutex.
+// configFileSeen is set once there has been a turbo.config, also one that couldn't be read, in the sites directory in
+// use. Without it there later, that directory may be the empty one where a disk is mounted, which says nothing about the
+// sites (deleteSiteFromPanel). Guarded by globalMutex.
 var configFileSeen bool
 
 // sitesDirError is a sites directory that can't be read. Turbo doesn't start with it (its sites and their settings
@@ -111,7 +111,8 @@ func (e *sitesDirError) Error() string {
 
 // updateSettings reads turbo.config if it changed and activates the site folders found on disk. If turbo.config
 // can't be read or isn't valid JSON, the configuration in use is kept and the error (a *configFileError) is
-// returned; it isn't read again until the file changes.
+// returned. One that isn't valid isn't read again until the file changes; one that can't be read, or whose "M" can't be
+// followed, is read again by every reload, as it may be put right without changing it.
 func updateSettings(checkSitesFlag bool) error {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
@@ -121,6 +122,9 @@ func updateSettings(checkSitesFlag bool) error {
 // settingsUpdateMutex keeps reloads of the configuration from overlapping: the periodic one and setM's, which
 // changes the sites directory in between. It is taken before globalMutex.
 var settingsUpdateMutex sync.Mutex
+
+// beforeConfigRead runs when a reload has looked at the turbo.config at path and is about to read it (a hook for tests).
+var beforeConfigRead = func(path string) {}
 
 // beforeSitesScan runs when a reload has read turbo.config and is about to activate the sites it finds on disk
 // (a hook for tests).
@@ -246,8 +250,16 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	carried := keptInUse && options.carried != nil
 	readConfig := changed && !keptInUse
 	var config parsedConfig
+	// What keeps this turbo.config from being used may go without it changing: the next reload reads it again
+	tryAgain := false
 	if readConfig { // Read and checked before taking the lock
+		beforeConfigRead(baseDir + configFileName)
 		config, configErr = parseSiteConfig(baseDir + configFileName)
+		if configErr == nil && config.raw == nil && (following || stamp.kind != stampMissing) {
+			// It was there when it was looked at: this is no new installation, and the defaults would open the panel
+			configErr = &configFileError{path: baseDir + configFileName, err: errConfigGone}
+		}
+		tryAgain = configUnread(configErr)
 	}
 	// Every sites directory that this turbo.config leads to, through a pointer or the "M" of a whole one, must be
 	// usable before anything is applied (sitesDirChainProblem). Outside setM, a pointer must lead to a configuration:
@@ -267,12 +279,11 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			}
 		}
 	}
-	chainPending := false // The chain of "M" can't be followed now: tried again, as what it waits for (a disk) may come
 	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer && !ownDirMeant {
 		if problem := sitesDirChainProblem(config.raw, baseDir, redirects, options.keepWithoutConfig); problem != nil {
 			data, _ := os.ReadFile(baseDir + configFileName) // #nosec G304 -- turbo.config of the sites directory in use, for the message
 			configErr = &configFileError{path: baseDir + configFileName, data: data, err: problem}
-			chainPending = true
+			tryAgain = true // What it waits for (a disk) may come
 		}
 	}
 	// A turbo.config whose "M" names another sites directory is followed without applying it here. A pointer has no
@@ -280,30 +291,35 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	// that one applies, after the credentials of this one (inherited), as when this one was applied first.
 	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer && !ownDirMeant {
 		if value, _ := configSitesDir(config.raw); value != "" {
-			if resolved, err := resolveSitesDir(value); err == nil && dirExists(resolved) && !sameDir(resolved, baseDir) {
+			resolved, err := resolveSitesDir(value)
+			if err == nil && !sameDir(resolved, baseDir) {
+				beforeFollowing(resolved)
 				_, statErr := os.Lstat(resolved + configFileName)
+				pointer, without := isSitesDirPointerMap(config.raw), os.IsNotExist(statErr)
 				next := reloadOptions{
 					target: resolved, targetValue: value, keepSession: options.keepSession, inherited: options.inherited,
 					// Without a turbo.config there, the settings just read stay, as setM keeps them, to be written there
-					// with the next save; the defaults would open the panel.
-					keepWithoutConfig: options.keepWithoutConfig || os.IsNotExist(statErr),
+					// with the next save; the defaults would open the panel. A pointer has none: the turbo.config that
+					// its chain was checked with has gone since (errConfigGone).
+					keepWithoutConfig: options.keepWithoutConfig || without && !pointer,
 				}
-				if !isSitesDirPointerMap(config.raw) {
-					if os.IsNotExist(statErr) {
+				if !pointer {
+					if without {
 						next.carried = &config
 					} else {
 						next.inherited = append(append([]inheritedSettings(nil), options.inherited...), inheritedSettings{config.raw["."], preparePlainPassword(config.raw["."])})
 					}
 				}
-				beforeFollowing(resolved)
-				err := updateSettingsFollowing(checkSitesFlag, redirects+1, next)
-				if err == nil || following {
+				if err = updateSettingsFollowing(checkSitesFlag, redirects+1, next); err == nil || following {
 					return err
 				}
-				// It changed since it was checked: the configuration in use stays, as with a chain that can't be
-				// followed, and this turbo.config is read again in the next reload
+			}
+			if err != nil {
+				// It changed since it was checked (that directory may be gone: applied here, a pointer left the defaults):
+				// the configuration in use stays, as with a chain that can't be followed, and this turbo.config is read
+				// again in the next reload
 				configErr = err
-				chainPending = true
+				tryAgain = true
 			}
 		}
 	}
@@ -378,10 +394,12 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			}
 		}
 		switch {
-		case readConfig && chainPending:
+		case readConfig && tryAgain:
 			// Not noted as read: the directory that its "M" waits for may appear without this file changing (a disk
-			// mounted later), and it was followed only at the next start. The error is logged when it changes
-			// (logConfigError).
+			// mounted later), and it was followed only at the next start; and so may what keeps it from being read go (its
+			// permissions, another program that has it open), and what was written in it never applied. The error is
+			// logged when it changes (logConfigError).
+			configFileSeen = true
 		case readConfig:
 			configFileStamp = stamp // Not read again until it changes, also if it is invalid
 			configFileSeen = stamp.kind != stampMissing

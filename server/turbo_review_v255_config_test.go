@@ -4,6 +4,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,5 +217,214 @@ func TestR255_M7_TheOtherDirectories(t *testing.T) {
 	}
 	if kept, _ := os.ReadFile(copies[0]); string(kept) != edited {
 		t.Errorf("the copy isn't the file that was edited:\n%s", kept)
+	}
+}
+
+// M8: a turbo.config that can't be read, for its permissions or because another program has it open, is read again by every
+// reload until it can be: what keeps it from being read goes without changing its date nor its size. It was noted as read,
+// and what was written in it (a PA that closes the panel) never applied, though the log asked for just that. The log says it
+// once, and not at every reload. One that isn't valid still waits for a change.
+func TestR255_M8_AFileThatCantBeReadIsReadAgain(t *testing.T) {
+	dir := initForTest(t)
+	path := dir + configFileName
+	loadConfig(t, dir, `{"^":{"v":"2"},".":{"PA":"first.test"},"_":{}}`)
+	logs := captureLog(t)
+	t.Cleanup(func() { logConfigError(nil) })
+	reload := func() error { // As the periodic one
+		err := updateSettings(true)
+		logConfigError(err)
+		return err
+	}
+	inUse := "first.test"
+	for round, access := range []string{"second.test", "third.test"} {
+		if err := os.WriteFile(path, []byte(`{"^":{"v":"2"},".":{"PA":"`+access+`"},"_":{}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		written := configStampOf(path)
+		release := r255HoldConfig(t, path)
+		for n := 1; n <= 3; n++ {
+			if err := reload(); !configUnread(err) {
+				t.Errorf("%s, reload %d: %v; expected the error of a file that can't be read", access, n, err)
+			}
+		}
+		if now := panelAccess.Load().setting; now != inUse {
+			t.Errorf("%s: PA is %q while turbo.config can't be read; expected %q, the one in use", access, now, inUse)
+		}
+		release()
+		if now := configStampOf(path); now != written {
+			t.Fatalf("%s: turbo.config was %+v and is %+v: the test proves nothing", access, written, now)
+		}
+		if err := reload(); err != nil || panelAccess.Load().setting != access {
+			t.Errorf("%s: once turbo.config can be read, the reload gives %v and PA is %q", access, err, panelAccess.Load().setting)
+		}
+		inUse = access
+		unread := strings.Count(logs.String(), "Can't read turbo.config: the configuration in use is kept until it can be read.")
+		if applied := strings.Count(logs.String(), "turbo.config read and applied"); unread != round+1 || applied != round+1 {
+			t.Errorf("%s: the log says %d times that turbo.config can't be read, and %d that it is applied; expected %d of each:\n%s", access, unread, applied, round+1, logs.String())
+		}
+	}
+
+	if err := os.WriteFile(path, []byte(`{"^":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reload(); err == nil || configUnread(err) {
+		t.Errorf("a turbo.config that isn't valid gives %v", err)
+	}
+	if err := reload(); err != nil {
+		t.Errorf("a turbo.config that isn't valid is read again without having changed: %v", err)
+	}
+}
+
+// M8: a turbo.config that could never be read was there all the same: once it is gone, with the folder of a site, their
+// disk may be away, and the site isn't deleted (M6).
+func TestR255_M8_AFileThatCantBeReadWasThere(t *testing.T) {
+	dir, base, token := r255ScriptSites(t) // Without a turbo.config
+	if err := os.WriteFile(dir+configFileName, []byte(`{"^":{"v":"2"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	release := r255HoldConfig(t, dir+configFileName)
+	if err := updateSettings(true); !configUnread(err) {
+		t.Fatalf("the reload gives %v; expected the error of a file that can't be read", err)
+	}
+	release()
+	for _, gone := range []string{configFileName, "localhost"} {
+		if err := os.RemoveAll(dir + gone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r255DeleteSite(t, base, token, "without its folder nor turbo.config", "localhost", "", 400, "neither the folder of localhost nor its own turbo.config")
+}
+
+// I12: a turbo.config that goes between the look at it and its reading, as while another program replaces it, isn't taken
+// for a new installation, whose defaults open the panel to any host and, at the start, to the default user and password.
+// Neither is that of the directory that "M" leads to, nor that directory, if it goes once it has been checked. Nothing
+// changes until it is back, and Turbo doesn't start.
+func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
+	r255QuickPasswords(t)
+	dir := initForTest(t)
+	path, target := dir+configFileName, chainDir(t, "b.test", "")
+	away := strings.TrimSuffix(target, "/") + "-away"
+	reading, following := beforeConfigRead, beforeFollowing
+	restore := func() { beforeConfigRead, beforeFollowing = reading, following }
+	t.Cleanup(restore)
+	remove := func(file string) {
+		if err := os.Remove(file); err != nil {
+			t.Error(err)
+		}
+	}
+	write := func(file, settings string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(`{"^":{"v":"2"},".":{`+settings+`},"_":{}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// edited has a configuration in use, and turbo.config changed since: read by the reload or, starting, by the start.
+	edited := func(settings string, starting bool) {
+		t.Helper()
+		resetTestState(dir)
+		write(path, `"PA":"in-use.test"`)
+		if err := updateSettings(false); err != nil {
+			t.Fatal(err)
+		}
+		write(path, settings)
+		withGlobalLock(func() { configFileStamp = configStamp{kind: stampFile, modTime: 3} }) // Whatever its date and its size
+		if starting {
+			resetTestState(dir)
+		}
+	}
+	unchanged := func(what string, err error, starting bool, says string) {
+		t.Helper()
+		message := ""
+		if err != nil {
+			message = configErrorMessage(err, starting)
+		}
+		if !strings.Contains(message, says) || strings.Contains(message, "permission to read the file") || starting && !strings.Contains(message, "does not start") {
+			t.Errorf("%s: the error is %q; expected it to say %q", what, message, says)
+		}
+		if access := panelAccess.Load().setting; !starting && (access != "in-use.test" || sitesDir.Get() != dir) {
+			t.Errorf("%s: PA is %q, and the sites directory %s; expected what was in use", what, access, sitesDir.Get())
+		}
+	}
+	const gone = "it was there a moment ago, and it isn't now"
+
+	for _, starting := range []bool{false, true} {
+		what := fmt.Sprintf("its own turbo.config, starting %v", starting)
+		edited(`"PA":"edited.test"`, starting)
+		beforeConfigRead = remove
+		err := updateSettings(!starting)
+		restore()
+		unchanged(what, err, starting, gone)
+		if starting {
+			continue
+		}
+		if err := updateSettings(true); err != nil || panelAccess.Load().setting != "in-use.test" {
+			t.Errorf("%s: without the file, the reload gives %v and PA is %q", what, err, panelAccess.Load().setting)
+		}
+		write(path, `"PA":"edited.test"`)
+		if err := updateSettings(true); err != nil || panelAccess.Load().setting != "edited.test" {
+			t.Errorf("%s: with the file back, the reload gives %v and PA is %q", what, err, panelAccess.Load().setting)
+		}
+	}
+
+	for _, moment := range []struct {
+		what, says string
+		set        func()
+		whole      string // The PA in use then if what leads there is a whole turbo.config; "" if nothing changes
+	}{
+		{"its turbo.config goes as it is read", gone, func() {
+			beforeConfigRead = func(file string) {
+				if file != path {
+					remove(file)
+				}
+			}
+		}, ""},
+		{"its turbo.config goes once checked", gone, func() { beforeFollowing = func(string) { remove(target + configFileName) } }, "whole.test"},
+		{"it goes once checked", "Can't read the sites directory " + target, func() {
+			beforeFollowing = func(string) { r255Move(t, strings.TrimSuffix(target, "/"), away) }
+		}, ""},
+	} {
+		for _, settings := range []string{``, `"PA":"whole.test",`} { // Only the way there, and a whole one
+			for _, starting := range []bool{false, true} {
+				what := fmt.Sprintf(`"M" with %q leads to a directory, starting %v: %s`, settings, starting, moment.what)
+				write(target+configFileName, `"PA":"there.test"`)
+				if settings == "" { // Without "_": nothing but "M"
+					edited("", starting)
+					if err := os.WriteFile(path, []byte(`{"^":{"v":"2"},".":{"M":`+jsonString(target)+`}}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					edited(settings+`"M":`+jsonString(target), starting)
+				}
+				moment.set()
+				err := updateSettings(!starting)
+				restore()
+				if settings != "" && moment.whole != "" { // It applies there, as where there is no turbo.config
+					if access := panelAccess.Load().setting; err != nil || access != moment.whole || sitesDir.Get() != target {
+						t.Errorf("%s: %v, PA %q and the sites directory %s; expected the whole one to apply there", what, err, access, sitesDir.Get())
+					}
+					continue
+				}
+				unchanged(what, err, starting, moment.says)
+				if dirExists(away) {
+					r255Move(t, away, strings.TrimSuffix(target, "/"))
+				}
+				if starting {
+					continue
+				}
+				write(target+configFileName, `"PA":"there.test"`)
+				if err := updateSettings(true); err != nil || panelAccess.Load().setting != "there.test" || sitesDir.Get() != target {
+					t.Errorf("%s: with it back, the reload gives %v, PA is %q and the sites directory %s; expected it followed", what, err, panelAccess.Load().setting, sitesDir.Get())
+				}
+			}
+		}
+	}
+
+	edited(`"PA":"in-use.test"`, false)
+	write(target+configFileName, `"PA":"there.test"`)
+	beforeConfigRead = remove
+	ok, message := setSitesDir(target, "")
+	restore()
+	if ok || !strings.Contains(message, gone) || panelAccess.Load().setting != "in-use.test" || sitesDir.Get() != dir {
+		t.Errorf("setM to a directory whose turbo.config goes as it is read: %v %q, PA %q and the sites directory %s", ok, message, panelAccess.Load().setting, sitesDir.Get())
 	}
 }
