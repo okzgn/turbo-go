@@ -27,6 +27,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -35,6 +36,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -172,13 +174,10 @@ func configSchemaOf(configBytes []byte) int {
 }
 
 // isSitesDirPointer reports whether a turbo.config only points to another sites directory (just "^" and "M"),
-// as saveDefaultConfig leaves it in startDir.
+// as saveDefaultConfig leaves it in startDir. One with a repeated key isn't: decoded, it doesn't show what the first has.
 func isSitesDirPointer(configBytes []byte) bool {
 	var raw map[string]map[string]interface{}
-	if json.Unmarshal(configBytes, &raw) != nil {
-		return false
-	}
-	return isSitesDirPointerMap(raw)
+	return parseConfig(configBytes, &raw) == nil && isSitesDirPointerMap(raw)
 }
 
 // isSitesDirPointerMap is isSitesDirPointer for a turbo.config already decoded.
@@ -244,6 +243,7 @@ func (configSelfPointerError) Error() string {
 type configPointerError struct {
 	target, reason string
 	whole          bool
+	because        error // Why the turbo.config there can't be used, if that is the reason (a *configFileError)
 }
 
 func (e configPointerError) Error() string {
@@ -292,7 +292,7 @@ func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string,
 	current, currentDir, value, via := raw, baseDir, first, ""
 	visited := []string{baseDir}
 	for ; value != ""; redirects++ { // Without "M" (a pointer without it is an empty configuration), nothing to follow
-		reason := func(what string) error {
+		reason := func(what string) configPointerError {
 			if via != "" {
 				what = "and from there it leads to " + via + ", " + what
 			}
@@ -322,7 +322,9 @@ func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string,
 		target, err := parseSiteConfig(resolved + configFileName)
 		switch {
 		case err != nil:
-			return reason("whose turbo.config can't be used")
+			problem := reason("whose turbo.config can't be used")
+			problem.because = err
+			return problem
 		case target.raw == nil && isSitesDirPointerMap(current) && !withoutConfigKept:
 			return reason("which has no turbo.config")
 		case target.raw == nil:
@@ -918,15 +920,20 @@ func configErrorMessage(err error, starting bool) string {
 		}
 		return err.Error() + " The configuration in use is kept."
 	}
-	headline := "turbo.config is not valid JSON"
+	headline, reason := "turbo.config is not valid JSON", ""
 	if errors.As(err, &configSchemaError{}) {
 		headline = "turbo.config does not give a valid schema"
+	} else if errors.As(err, &configRepeatedKeyError{}) {
+		headline = "turbo.config has a repeated key"
 	} else if errors.As(err, &configSelfPointerError{}) {
 		headline = "turbo.config only points to its own directory (the configuration is missing)"
 	} else if pointerErr := (configPointerError{}); errors.As(err, &pointerErr) {
 		headline = "turbo.config only points to another sites directory that can't be used"
 		if pointerErr.whole {
 			headline = `The "M" of turbo.config names a sites directory whose turbo.config can't be used`
+		}
+		if pointerErr.because != nil {
+			reason = "Why the turbo.config there can't be used:\n" + pointerErr.because.Error()
 		}
 	} else if errors.As(err, &configSettingError{}) {
 		headline = "turbo.config has a panel setting that can't be used"
@@ -941,7 +948,7 @@ func configErrorMessage(err error, starting bool) string {
 	} else {
 		headline += ": the configuration in use is kept until it is fixed."
 	}
-	return headline + "\n" + err.Error()
+	return headline + "\n" + err.Error() + reason
 }
 
 // logConfigError logs an error of a periodic updateSettings, if any. That of an "M" that can't be followed, which
@@ -972,7 +979,8 @@ var (
 )
 
 // parseConfig decodes turbo.config into raw. Anything but an object of objects at the top level is an error, as
-// a section that couldn't be read would get its defaults (the password among them).
+// a section that couldn't be read would get its defaults (the password among them). So is a repeated key
+// (configRepeatedKeyError).
 func parseConfig(configBytes []byte, raw *map[string]map[string]interface{}) error {
 	*raw = make(map[string]map[string]interface{})
 	if err := json.Unmarshal(configBytes, raw); err != nil {
@@ -981,7 +989,58 @@ func parseConfig(configBytes []byte, raw *map[string]map[string]interface{}) err
 	if *raw == nil { // "null": no configuration at all, not an empty one
 		return errors.New("turbo.config is not a JSON object ({...})")
 	}
-	return nil
+	return repeatedKeyProblem(configBytes)
+}
+
+// configRepeatedKeyError is a turbo.config with a key that the same object already has. The decoder keeps the last one,
+// whole, and doesn't say so: a site in two blocks was left without the settings of the first (its preprocessors: its
+// scripts served as text), and a "PA" written above the one that was there didn't count (the panel, open to any host).
+// The next save made it final. So the whole file counts as invalid, as with a section that can't be used.
+type configRepeatedKeyError struct {
+	keys                   []string // The keys that lead to it, from the top of the file
+	offset                 int      // Where it is repeated
+	firstLine, firstColumn int      // Where it is written first
+}
+
+func (e configRepeatedKeyError) Error() string {
+	where := make([]string, len(e.keys))
+	for i, key := range e.keys {
+		where[i] = strconv.Quote(key)
+	}
+	return strings.Join(where, " > ") + " is repeated: the same object already has it, in line " + strconv.Itoa(e.firstLine) + ", column " + strconv.Itoa(e.firstColumn) +
+		". Only the last one would count, and what the other has would be lost: join them in one, or take one out"
+}
+
+// repeatedKeyProblem returns a configRepeatedKeyError for the first repeated key of a turbo.config, if it has one. The
+// keys are compared as they are read, without their escapes ("\u0050A" is "PA"). configBytes is valid JSON.
+func repeatedKeyProblem(configBytes []byte) error {
+	anyText := jsontext.AllowInvalidUTF8(true) // As json.Unmarshal: what isn't UTF-8 is dropped later (dropControlChars)
+	_, err := jsontext.NewDecoder(bytes.NewBuffer(configBytes), anyText).ReadValue()
+	var repeated *jsontext.SyntacticError
+	if !errors.As(err, &repeated) || repeated.Err != jsontext.ErrDuplicateName {
+		return err
+	}
+	first := 0 // Of the two keys that are at that place of the file, the first one that is read
+	decoder := jsontext.NewDecoder(bytes.NewBuffer(configBytes), anyText, jsontext.AllowDuplicateNames(true))
+	for decoder.StackPointer() != repeated.JSONPointer {
+		first = int(decoder.InputOffset())
+		if _, err := decoder.ReadToken(); err != nil {
+			return err
+		}
+	}
+	first += bytes.IndexByte(configBytes[first:], '"')
+	keys := slices.Collect(repeated.JSONPointer.Tokens())
+	if len(keys) > 2 && keys[0] == "." && (keys[1] == "P" || keys[1] == "PH") { // An object there: it may have the password
+		keys = append(keys[:2], "…")
+	}
+	line, column := configPosition(configBytes, first)
+	return configRepeatedKeyError{keys: keys, offset: int(repeated.ByteOffset), firstLine: line, firstColumn: column}
+}
+
+// configPosition is the line and the column, both from 1, of a position (from 0) of a turbo.config.
+func configPosition(data []byte, position int) (line int, column int) {
+	before := data[:position]
+	return bytes.Count(before, []byte("\n")) + 1, position - bytes.LastIndexByte(before, '\n')
 }
 
 // configFileProblem returns, for setM, the error of the turbo.config in dir, if there is one that can't be used, or
@@ -1219,6 +1278,8 @@ func describeConfigError(path string, data []byte, err error) string {
 		offset, cause = syntaxErr.Offset, jsonSyntaxCause(syntaxErr.Error())
 	} else if errors.As(err, &configSchemaError{}) {
 		offset, cause = int64(configKeyOffset(data, `"^"`, "^")+1), err.Error()
+	} else if repeatedErr := (configRepeatedKeyError{}); errors.As(err, &repeatedErr) {
+		offset, cause = int64(repeatedErr.offset+1), err.Error()
 	} else if errors.As(err, &configSelfPointerError{}) || errors.As(err, &configPointerError{}) {
 		offset, cause = int64(configKeyOffset(data, `"M"`, ".", "M")+1), err.Error()
 	} else if settingErr := (configSettingError{}); errors.As(err, &settingErr) {
@@ -1232,9 +1293,10 @@ func describeConfigError(path string, data []byte, err error) string {
 	} else if errors.As(err, &typeErr) {
 		offset, cause = typeErr.Offset, "an object {...} was expected and there is a value of type "+typeErr.Value
 	}
-	data = hideConfigSecrets(data)
 	position := max(0, min(int(offset)-1, len(data)-1)) // The offset counts the byte that failed
-	lineStart := bytes.LastIndexByte(data[:position], '\n') + 1
+	lineNumber, columnNumber := configPosition(data, position)
+	lineStart := position - (columnNumber - 1)
+	data = hideConfigSecrets(data) // After counting the lines: a value written in several is hidden with its line breaks
 	lineEnd := len(data)
 	if next := bytes.IndexByte(data[position:], '\n'); next != -1 {
 		lineEnd = position + next
@@ -1243,7 +1305,6 @@ func describeConfigError(path string, data []byte, err error) string {
 	if position < lineEnd-1 {
 		line = bytes.TrimSuffix(line, []byte("\r"))
 	}
-	lineNumber := bytes.Count(data[:lineStart], []byte("\n")) + 1
 	// Only a window around the error goes to configLineFragment, which makes a string per character: turbo.config
 	// is saved in one line, and one of 5 MB with a typo made hundreds of MB of them, enough to end a Turbo with
 	// little memory.
@@ -1256,7 +1317,7 @@ func describeConfigError(path string, data []byte, err error) string {
 		windowEnd++
 	}
 	fragment, mark := configLineFragment(line[windowStart:windowEnd], column-windowStart, windowStart > 0, windowEnd < len(line))
-	message.WriteString("  Line " + strconv.Itoa(lineNumber) + ", column " + strconv.Itoa(position-lineStart+1) + ": " + cause + "\n")
+	message.WriteString("  Line " + strconv.Itoa(lineNumber) + ", column " + strconv.Itoa(columnNumber) + ": " + cause + "\n")
 	message.WriteString("    " + fragment + "\n    " + strings.Repeat(" ", mark) + "^\n")
 	backups := configBackups(path)
 	if len(backups) == 0 {
