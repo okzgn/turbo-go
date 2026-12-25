@@ -227,7 +227,7 @@ var (
 			if length < 1 || length > 2048 {
 				return false, "Response too short or too long"
 			}
-			current, exists := (*httpResponses.Load())[codeInt]
+			current, exists := httpResponsesInUse()[codeInt] // Also while a turbo.config is applied
 			if exists && current == value {
 				return false, msgResponseUnchanged
 			}

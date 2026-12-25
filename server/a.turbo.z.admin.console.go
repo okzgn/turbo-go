@@ -867,7 +867,7 @@ func cleanLoginFailures() {
 func warnDefaultCredentials() {
 	switch {
 	case !passwordMatches(defaultPanelPassword):
-	case panelUser.Get() == "Turbo":
+	case panelUser.Get() == defaultPanelUser:
 		slog.Warn("The default credentials (Turbo/Admin) are in use: change them from the panel or with TURBO_USER and TURBO_PASSWORD.")
 	default:
 		slog.Warn("The default password (Admin) is in use: change it from the panel or with TURBO_PASSWORD.")
@@ -1248,8 +1248,12 @@ func acquirePasswordSlot(wait time.Duration, priority bool) (release func(), acq
 	}
 }
 
-// defaultPanelPassword is the panel's password until it is changed (setP, turbo.config or TURBO_PASSWORD).
-const defaultPanelPassword = "Admin"
+// defaultPanelUser and defaultPanelPassword are the panel's username and password until they are changed (setU and
+// setP, turbo.config, or TURBO_USER and TURBO_PASSWORD).
+const (
+	defaultPanelUser     = "Turbo"
+	defaultPanelPassword = "Admin"
+)
 
 // defaultPasswordLocalOnly is the answer to a login with the default password from elsewhere than this machine.
 const defaultPasswordLocalOnly = "The default password only signs in from this machine, at http://localhost (or 127.0.0.1, ::1) and without a proxy: sign in there, through an SSH tunnel for example, and change it, or set TURBO_PASSWORD"
@@ -1380,8 +1384,9 @@ func preparePlainPassword(settings map[string]interface{}) preparedPassword {
 }
 
 // loadCredentials applies "U" and "PH" from the global settings of turbo.config, unless TURBO_USER or
-// TURBO_PASSWORD are set. A plain "P" (schema 1, or written by hand) takes the hash prepared for it before the lock
-// (preparePlainPassword), and is never saved again. Callers hold the global lock.
+// TURBO_PASSWORD are set; without them there, the ones in use stay (warnCredentialsNotSaved). A plain "P" (schema 1,
+// or written by hand) takes the hash prepared for it before the lock (preparePlainPassword), and is never saved again.
+// Callers hold the global lock.
 func loadCredentials(settings map[string]interface{}, prepared preparedPassword) {
 	if user, isString := settings["U"].(string); isString && !userFromEnv && len(user) >= 1 && len(user) <= 24 {
 		panelUser.Set(user)
@@ -1408,6 +1413,39 @@ func loadCredentials(settings map[string]interface{}, prepared preparedPassword)
 		case prepared.hash != panelPasswordHash.Get(): // The same password keeps its hash, and the sessions stay
 			applyPasswordHash(prepared.hash, password)
 		}
+	}
+}
+
+// warnCredentialsNotSaved logs, after a turbo.config with these global settings applied, that the next start won't have
+// the panel's username or password in use, because neither that turbo.config nor those that a start reads, from the start
+// directory through the "M" of each, have them. Taken out of the file, the ones in use stay: an edit that loses them must
+// not bring the default ones back while Turbo serves. But the next start did, maybe weeks later, and nothing had said
+// it. Callers don't hold the global lock: it may read those files, and cost a PBKDF2.
+func warnCredentialsNotSaved(applied map[string]interface{}) {
+	user, password := userFromEnv || panelUser.Get() == defaultPanelUser, passwordFromEnv
+	look := func(settings map[string]interface{}) { // In a turbo.config that applies, the ones there can be used (panelSettingsProblem)
+		_, hasUser := settings["U"]
+		_, hasHash := settings["PH"]
+		_, hasPlain := settings["P"]
+		user, password = user || hasUser, password || hasHash || hasPlain
+	}
+	look(applied)
+	if password = password || passwordMatches(defaultPanelPassword); user && password {
+		return
+	}
+	if configFileProblem(startDir, false, 0) != nil {
+		return // Turbo wouldn't start, and would say why
+	}
+	sitesDirChainEnd(startDir, look)
+	var missing []string
+	if !user {
+		missing = append(missing, "U")
+	}
+	if !password {
+		missing = append(missing, "PH")
+	}
+	if len(missing) > 0 {
+		slog.Warn("The panel's credentials in use aren't in turbo.config: they stay until Turbo stops, and the next start has the default of what is missing (U: "+defaultPanelUser+", PH: "+defaultPanelPassword+"). Saving the configuration writes them", "missing", strings.Join(missing, ", "))
 	}
 }
 
@@ -2221,7 +2259,7 @@ func setSitesDir(value string, currentSession string) (bool, string) {
 	// Its turbo.config may lead back to the directory in use (a copy of this one, whose "M" still names it by its path):
 	// followed, the reload came back here, and answered that the directory was set.
 	if !start {
-		if end := sitesDirChainEnd(resolved); !sameDir(end, resolved) && sameDir(end, sitesDir.Get()) {
+		if end := sitesDirChainEnd(resolved, nil); !sameDir(end, resolved) && sameDir(end, sitesDir.Get()) {
 			return false, "The sites directory is not changed. The turbo.config of " + resolved + " leads back to the sites directory in use (its \"M\"): change that \"M\", or delete that turbo.config to keep the settings in use there"
 		}
 	}

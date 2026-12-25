@@ -3,13 +3,16 @@ package server
 // The tests of the findings about turbo.config of the review of v2.5.5: each failed before its fix.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -682,5 +685,411 @@ func TestR255_B19_WhatNamesTheWorkingDirectory(t *testing.T) {
 	check("", 5)
 	if named < 100 || total < 1500 {
 		t.Errorf("only %d of %d values name the working directory: too few to prove it", named, total)
+	}
+}
+
+// r255ConfigInUse is the configuration in use as a save writes it, without the credentials.
+func r255ConfigInUse() (config string) {
+	withReadLock(func() { config = createDefaultConfig(true, false, false) })
+	return config
+}
+
+// B20: the response 0, the template of every code without one of its own, goes back to its built-in text when
+// turbo.config no longer has one that can be used, as at a start. A reload kept the one in use, and the next save wrote
+// it back in the file.
+func TestR255_B20_TheDefaultResponseGoesBackToItsText(t *testing.T) {
+	r255QuickPasswords(t)
+	dir := initForTest(t)
+	base := startServer(t)
+	const builtIn, mine = `OKZGN Turbo\n{TURBO_RESPONSE_CODE}`, "<h1>Mine {TURBO_RESPONSE_CODE}</h1>"
+	file := func(responses string) string {
+		return `{"^":{"v":"2"},"localhost":{"":{"-":{"index.html":"1"}}}` + responses + `}`
+	}
+	for _, c := range []struct{ what, responses, zero, page string }{
+		{"no response 0", `,"#":{"500":"Broken"}`, builtIn, "OKZGN Turbo\n404\n"},
+		{"an empty list", `,"#":{}`, builtIn, "OKZGN Turbo\n404\n"},
+		{"no list", ``, builtIn, "OKZGN Turbo\n404\n"},
+		{"a response 0 that can't be used", `,"#":{"0":" "}`, builtIn, "OKZGN Turbo\n404\n"},
+		{"a response 0 of another type", `,"#":{"0":true}`, builtIn, "OKZGN Turbo\n404\n"},
+		{"only the response of the code", `,"#":{"404":"Not here"}`, builtIn, "Not here\n"},
+		{"another response 0", `,"#":{"0":"Another {TURBO_RESPONSE_CODE}"}`, "Another {TURBO_RESPONSE_CODE}", "Another 404\n"},
+		{"the same responses", `,"#":{"0":` + jsonString(mine) + `,"404":"Gone"}`, mine, "Gone\n"},
+	} {
+		loadConfig(t, dir, file(`,"#":{"0":`+jsonString(mine)+`,"404":"Gone"}`))
+		if _, page, err := get(base, "/none", nil); err != nil || page != "Gone\n" || (*httpResponses.Load())[0] != mine {
+			t.Fatalf("the responses to start from: %q (%v), %v", page, err, *httpResponses.Load())
+		}
+		r255EditConfig(t, dir, file(c.responses))
+		if err := updateSettings(true); err != nil {
+			t.Fatal(err)
+		}
+		reloaded := *httpResponses.Load()
+		if _, page, err := get(base, "/none", nil); err != nil || page != c.page || reloaded[0] != c.zero {
+			t.Errorf("%s: a reload leaves %q as the response 0, and answers %q (%v); expected %q and %q", c.what, reloaded[0], page, err, c.zero, c.page)
+		}
+		saved, saveErr := saveDefaultConfig(), error(nil)
+		var written map[string]map[string]interface{}
+		if data, err := os.ReadFile(dir + configFileName); err != nil || json.Unmarshal(data, &written) != nil {
+			saveErr = fmt.Errorf("it can't be read: %v", err)
+		}
+		if !saved || saveErr != nil || written["#"]["0"] != c.zero {
+			t.Errorf("%s: the next save writes %q as the response 0 (%v, %v); expected %q", c.what, written["#"]["0"], saved, saveErr, c.zero)
+		}
+		r255EditConfig(t, dir, file(c.responses))
+		r255Start(t, dir)
+		if atStart := *httpResponses.Load(); !maps.Equal(reloaded, atStart) {
+			t.Errorf("%s: a reload leaves the responses %v, and a start %v", c.what, reloaded, atStart)
+		}
+	}
+}
+
+// B20: with setM too, a turbo.config there applies whole. Without one there, the lists in use stay, the response 0
+// included, and are written there with the next save.
+func TestR255_B20_TheDefaultResponseAfterSetM(t *testing.T) {
+	r255QuickPasswords(t)
+	for _, c := range []struct{ what, config, zero string }{
+		{"a turbo.config without it", `{"^":{"v":"2"},"b.test":{"":{"-":{"index.html":"1"}}}}`, `OKZGN Turbo\n{TURBO_RESPONSE_CODE}`},
+		{"no turbo.config", "", "Mine"},
+	} {
+		dir := initForTest(t)
+		loadConfig(t, dir, `{"^":{"v":"2"},"localhost":{"":{"-":{"index.html":"1"}}},"#":{"0":"Mine"}}`)
+		other := chainDir(t, "b.test", c.config)
+		if ok, message := setSitesDir(other, ""); !ok || !sameDir(sitesDir.Get(), other) {
+			t.Fatalf("setM to a directory with %s: %v, %q", c.what, ok, message)
+		}
+		if zero := (*httpResponses.Load())[0]; zero != c.zero {
+			t.Errorf("setM to a directory with %s leaves %q as the response 0; expected %q", c.what, zero, c.zero)
+		}
+	}
+}
+
+// B20: a start has the built-in response 0 too, also without a turbo.config.
+func TestR255_B20_AStartHasTheDefaultResponse(t *testing.T) {
+	p := startTurbo(t, t.TempDir())
+	if code, page, err := get(p.base, "/none", nil); err != nil || code != 404 || page != "OKZGN Turbo\n404\n" {
+		t.Errorf("a Turbo just started answers %d, %q (%v); expected its built-in response\n%s", code, page, err, p.out.String())
+	}
+}
+
+// B20: while a turbo.config is applied, the responses in use stay published, and the file's replace them once, whole:
+// an error page sent meanwhile had the template 0 instead of its code's, and would have the built-in one now, whatever
+// the file says. What the file has as it was in use isn't taken for unchanged and lost.
+func TestR255_B20_ResponsesReplacedAtOnce(t *testing.T) {
+	initForTest(t)
+	inUse := map[int]string{0: "Mine", 404: "Not here", 500: "Broken"}
+	withGlobalLock(func() {
+		for code, response := range inUse {
+			adminAddHandlers["#"](strconv.Itoa(code), response)
+		}
+		clearFileSettings() // As applySiteConfig does first
+		for _, ofFile := range [][2]string{{"0", "New"}, {"403", "No"}, {"404", "Not here"}} {
+			if applied, problem := adminAddHandlers["#"](ofFile[0], ofFile[1]); !applied {
+				t.Errorf("the response %s of the file isn't applied: %s", ofFile[0], problem)
+			}
+			if published := *httpResponses.Load(); !maps.Equal(published, inUse) {
+				t.Errorf("published while the file is applied: %v; expected the ones in use, %v", published, inUse)
+			}
+		}
+		publishLoadedHTTPResponses()
+		publishLoadedDeniedIPs()
+	})
+	published, expected := *httpResponses.Load(), map[int]string{0: "New", 403: "No", 404: "Not here"}
+	if !maps.Equal(published, expected) {
+		t.Errorf("published after applying the file: %v; expected %v", published, expected)
+	}
+	withGlobalLock(func() { adminAddHandlers["#"]("502", "Later") })
+	if later := (*httpResponses.Load())[502]; later != "Later" || !maps.Equal(published, expected) { // The server may be reading that map
+		t.Errorf("a response added afterwards: published, %q; the list published before it is now %v", later, published)
+	}
+	if fixedHTTPResponses[0] != `OKZGN Turbo\n{TURBO_RESPONSE_CODE}` || len(fixedHTTPResponses) != 1 {
+		t.Errorf("the built-in responses have changed: %v", fixedHTTPResponses)
+	}
+}
+
+// B20: whatever is taken out of turbo.config, a reload leaves what a start with that file has: each site, list, entry
+// and setting, one by one, over a configuration with all of them. The credentials are the exception (see below). Every
+// site has its own folder: the subdomains of one without it are looked for while Turbo knows it (knownSiteDomains).
+func TestR255_B20_AReloadLeavesWhatAStartHas(t *testing.T) {
+	r255QuickPasswords(t)
+	dir := initForTest(t)
+	for _, site := range []string{"a.test/@", "b.test/@", "b.test/sub/@"} {
+		if err := os.MkdirAll(dir+site, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	whole := `{"^":{"v":"2"},
+		"localhost":{"":{"!":{"R":"1","E":"a%40example.com","A":"dns-one","Z":"1"},"=":{"/r":"/x"},"$":{"x":"text/x"},".":{"X-A":"1"},"?":{"cgi":` + jsonString(toolPath("cgiecho")) + `},"-":{"a.htm":"1","index.html":"2"},"&":{"one.example":""}}},
+		"a.test":{"":{".":{"X-B":"2"}}},
+		"b.test":{"sub":{"=":{"/s":"https://example.org/"},"-":{"index.html":"1"}}},
+		"@":{"203.0.113.7":"4102444800","2001:db8::1":"4102444801"},
+		"#":{"0":"Mine","404":"Not here"},
+		"_":{"!":"-1-"},
+		".":{"PA":"localhost","MUB":"900","MHB":"6000","MBB":"2000000","CIL":"20000","CIS":"2000","CII":"500","CGL":"1000","CGP":"5","RT":"9s","RHT":"2s","WT":"11s","WFT":"24h0m0s","IT":"3s","PCE":"b@example.com","PCA":"dns-two"}}`
+	type object = map[string]interface{}
+	decode := func(text string) (decoded object) {
+		if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+			t.Fatalf("%v: %s", err, text)
+		}
+		return decoded
+	}
+	var places [][]string // The path of every key
+	var walk func(path []string, node object)
+	walk = func(path []string, node object) {
+		for _, key := range sortedKeys(node) {
+			if key == "^" {
+				continue
+			}
+			place := append(append([]string(nil), path...), key)
+			places = append(places, place)
+			if inner, isObject := node[key].(object); isObject {
+				walk(place, inner)
+			}
+		}
+	}
+	walk(nil, decode(whole))
+	at := func(node object, place []string) (interface{}, bool) {
+		for _, key := range place[:len(place)-1] {
+			node, _ = node[key].(object)
+		}
+		value, present := node[place[len(place)-1]]
+		return value, present
+	}
+	loadConfig(t, dir, whole)
+	inUse := r255ConfigInUse()
+	for _, place := range places { // All of it is in use: what a start refuses would prove nothing
+		value, _ := at(decode(whole), place)
+		if _, isObject := value.(object); isObject {
+			continue
+		}
+		if got, _ := at(decode(inUse), place); fmt.Sprint(got) != fmt.Sprint(value) {
+			t.Errorf("%q is %v in the file and %v in use", place, value, got)
+		}
+	}
+	for _, place := range places {
+		edited := decode(whole)
+		node := edited
+		for _, key := range place[:len(place)-1] {
+			node = node[key].(object)
+		}
+		delete(node, place[len(place)-1])
+		config, err := json.Marshal(edited)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loadConfig(t, dir, whole)
+		if again := r255ConfigInUse(); again != inUse {
+			t.Fatalf("the whole file, again: %s\nexpected %s", again, inUse)
+		}
+		r255EditConfig(t, dir, string(config))
+		if err := updateSettings(true); err != nil {
+			t.Fatalf("without %q: %v", place, err)
+		}
+		reloaded := r255ConfigInUse()
+		r255Start(t, dir)
+		if atStart := r255ConfigInUse(); reloaded != atStart {
+			t.Errorf("without %q, a reload leaves\n%s\nand a start\n%s", place, reloaded, atStart)
+		}
+		if reloaded == inUse {
+			t.Errorf("without %q nothing changes: it proves nothing", place)
+		}
+	}
+	if len(places) < 55 {
+		t.Errorf("only %d places tried", len(places))
+	}
+}
+
+// r255CheckNextStart checks that the credentials in use are user and password and what the log says of the ones that the
+// next start won't have (missing: "U", "PH", both or none), and starts from startDir to see that it is so. The log has
+// nothing of what they are.
+func r255CheckNextStart(t *testing.T, what string, logs *syncBuffer, user string, password string, missing string) {
+	t.Helper()
+	if panelUser.Get() != user || !passwordMatches(password) {
+		t.Errorf("%s: the reload changed the credentials in use: user %q, the password stays: %v", what, panelUser.Get(), passwordMatches(password))
+	}
+	said, text := "", logs.String()
+	if _, rest, found := strings.Cut(text, "level=WARN msg=\"The panel's credentials in use aren't in turbo.config: "); found {
+		line, _, _ := strings.Cut(rest, "\n")
+		_, said, _ = strings.Cut(line, " missing=")
+		said = strings.Trim(said, `"`)
+	}
+	if said != missing {
+		t.Errorf("%s: the log says that the next start won't have %q; expected %q:\n%s", what, said, missing, text)
+	}
+	if strings.Contains(text, user) && user != "Turbo" || strings.Contains(text, password) && password != "Admin" || strings.Contains(text, panelPasswordHash.Get()) {
+		t.Errorf("%s: the log has the credentials:\n%s", what, text)
+	}
+	if userFromEnv || passwordFromEnv {
+		return // Those of the environment, which a start of the test doesn't read
+	}
+	r255Start(t, startDir)
+	var changed []string
+	if panelUser.Get() != user {
+		changed = append(changed, "U")
+	}
+	if !passwordMatches(password) {
+		changed = append(changed, "PH")
+	}
+	if strings.Join(changed, ", ") != missing || missing != "" && (strings.Contains(missing, "U") != (panelUser.Get() == "Turbo") && user != "Turbo" || strings.Contains(missing, "PH") != passwordMatches("Admin") && password != "Admin") {
+		t.Errorf("%s: a start changes %q, and has the user %q; expected %q, with their defaults", what, strings.Join(changed, ", "), panelUser.Get(), missing)
+	}
+}
+
+// B20: a reload of a turbo.config without the panel's username or password keeps the ones in use, and says that the next
+// start won't have them, naming what is missing, only when it is so. Nothing said it, and the default ones came back.
+func TestR255_B20_CredentialsThatTheNextStartWontHave(t *testing.T) {
+	r255QuickPasswords(t)
+	dir := initForTest(t)
+	const own = "a-password-of-its-own"
+	hash, err := hashPassword(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLog(t)
+	for _, c := range []struct {
+		what, user, password string
+		fromEnv              [2]bool // TURBO_USER and TURBO_PASSWORD
+		settings, missing    string
+	}{
+		{"neither", "boss", own, [2]bool{}, ``, "U, PH"},
+		{"only the username", "boss", own, [2]bool{}, `"U":"boss"`, "PH"},
+		{"only the password", "boss", own, [2]bool{}, `"PH":"` + hash + `"`, "U"},
+		{"both", "boss", own, [2]bool{}, `"U":"boss","PH":"` + hash + `"`, ""},
+		{"the password in plain text", "boss", own, [2]bool{}, `"U":"boss","P":"` + own + `"`, ""},
+		{"neither, with the default username", "Turbo", own, [2]bool{}, ``, "PH"},
+		{"neither, with the default password", "boss", "Admin", [2]bool{}, ``, "U"},
+		{"neither, with the default ones", "Turbo", "Admin", [2]bool{}, ``, ""},
+		{"neither, with TURBO_USER", "boss", own, [2]bool{true, false}, ``, "PH"},
+		{"neither, with TURBO_PASSWORD", "boss", own, [2]bool{false, true}, ``, "U"},
+		{"neither, with both variables", "boss", own, [2]bool{true, true}, ``, ""},
+	} {
+		resetTestState(dir)
+		loadConfig(t, dir, `{"^":{"v":"2"}}`)
+		panelUser.Set(c.user)
+		if err := setPanelPassword(c.password); err != nil {
+			t.Fatal(err)
+		}
+		userFromEnv, passwordFromEnv = c.fromEnv[0], c.fromEnv[1]
+		logs.Reset()
+		r255EditConfig(t, dir, `{"^":{"v":"2"},".":{`+c.settings+`}}`)
+		if err := updateSettings(true); err != nil {
+			t.Fatal(err)
+		}
+		r255CheckNextStart(t, c.what, logs, c.user, c.password, c.missing)
+	}
+	resetTestState(dir) // Without the variables
+
+	loadConfig(t, dir, `{"^":{"v":"2"},".":{"U":"boss","PH":"`+hash+`"}}`)
+	r255EditConfig(t, dir, `{"^":{"v":"2"}}`)
+	updateSettings(true)
+	if !saveDefaultConfig() { // As the warning says
+		t.Fatal("the configuration isn't saved")
+	}
+	logs.Reset()
+	r255CheckNextStart(t, "saved after the warning", logs, "boss", own, "")
+}
+
+// B20: the next start reads from the start directory on: the credentials of a whole turbo.config that leads to another
+// directory are there too, also when only the one of that directory changes later.
+func TestR255_B20_CredentialsOfTheFilesOnTheWay(t *testing.T) {
+	r255QuickPasswords(t)
+	const own = "a-password-of-its-own"
+	hash, err := hashPassword(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := `"U":"boss","PH":"` + hash + `"`
+	config := func(settings ...string) string {
+		return `{"^":{"v":"2"},"_":{},".":{` + strings.Join(settings, ",") + `}}`
+	}
+	leads := func(dir string) string { return `"M":` + jsonString(dir) }
+	pointer := func(dir string) string { return `{"^":{"v":"2"},".":{` + leads(dir) + `}}` }
+	logs := captureLog(t)
+	reload := func(dir, text string) {
+		t.Helper()
+		logs.Reset()
+		r255EditConfig(t, dir, text)
+		if err := updateSettings(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		what    string
+		run     func(dir, other string) // From dir, with the credentials in its turbo.config, to other, without a turbo.config
+		missing string
+	}{
+		{"followed from a whole one that has them", func(dir, other string) {
+			os.WriteFile(other+configFileName, []byte(config(`"CII":"55"`)), 0600)
+			reload(dir, config(both, leads(other)))
+		}, ""},
+		{"the other one, edited later", func(dir, other string) {
+			os.WriteFile(other+configFileName, []byte(config(`"CII":"55"`)), 0600)
+			reload(dir, config(both, leads(other)))
+			reload(other, config(`"CII":"56"`))
+		}, ""},
+		{"the other one, edited later, when the first has lost the password", func(dir, other string) {
+			os.WriteFile(other+configFileName, []byte(config(`"CII":"55"`)), 0600)
+			reload(dir, config(both, leads(other)))
+			os.WriteFile(dir+configFileName, []byte(config(`"U":"boss"`, leads(other))), 0600)
+			reload(other, config(`"CII":"56"`))
+		}, "PH"},
+		{"the other one has one, and the first the other", func(dir, other string) {
+			os.WriteFile(other+configFileName, []byte(config(`"PH":"`+hash+`"`)), 0600)
+			reload(dir, config(`"U":"boss"`, leads(other)))
+		}, ""},
+		{"followed from a pointer, through a whole one that has them, and edited later", func(dir, other string) {
+			os.WriteFile(other+configFileName, []byte(config(`"CII":"55"`)), 0600)
+			reload(dir, pointer(chainDir(t, "between.test", config(both, leads(other)))))
+			reload(other, config(`"CII":"56"`))
+		}, ""},
+		{"followed from a pointer", func(dir, other string) {
+			os.WriteFile(other+configFileName, []byte(config(`"CII":"55"`)), 0600)
+			reload(dir, pointer(other))
+		}, "U, PH"},
+		{"applied in a directory without turbo.config", func(dir, other string) {
+			reload(dir, config(`"CII":"55"`, leads(other)))
+		}, "U, PH"},
+		{"applied there with them", func(dir, other string) {
+			reload(dir, config(both, leads(other)))
+		}, ""},
+		{"setM, not saved: a start is where it was", func(dir, other string) {
+			os.WriteFile(other+configFileName, []byte(config(`"CII":"55"`)), 0600)
+			logs.Reset()
+			if ok, message := setSitesDir(other, ""); !ok || !sameDir(sitesDir.Get(), other) {
+				t.Fatalf("setM: %v, %q", ok, message)
+			}
+		}, ""},
+		{"setM, saved, and taken out by hand", func(dir, other string) {
+			if ok, message := setSitesDir(other, ""); !ok || !saveDefaultConfig() {
+				t.Fatalf("setM and save: %v, %q", ok, message)
+			}
+			reload(other, config(`"U":"boss"`))
+		}, "PH"},
+	} {
+		dir := initForTest(t)
+		loadConfig(t, dir, config(both))
+		other := chainDir(t, "b.test", "")
+		c.run(dir, other)
+		if !sameDir(sitesDir.Get(), other) {
+			t.Fatalf("%s: the sites directory in use is %s", c.what, sitesDir.Get())
+		}
+		r255CheckNextStart(t, c.what, logs, "boss", own, c.missing)
+	}
+
+	// Back in the start directory with setM, its "M" isn't followed; the next start follows it, to where they are
+	dir, other := initForTest(t), chainDir(t, "b.test", config(both))
+	loadConfig(t, dir, config(leads(other)))
+	logs.Reset()
+	if ok, message := setSitesDir(dir, ""); !ok || !sameDir(sitesDir.Get(), dir) {
+		t.Fatalf("setM to the start directory: %v, %q", ok, message)
+	}
+	r255CheckNextStart(t, "back in the start directory", logs, "boss", own, "")
+
+	// A start directory whose turbo.config can't be used now: Turbo doesn't start with it, and says why
+	dir, other = initForTest(t), chainDir(t, "b.test", config(both))
+	loadConfig(t, dir, pointer(other))
+	os.WriteFile(dir+configFileName, []byte(`{"^"`), 0600)
+	reload(other, config())
+	if text := logs.String(); strings.Contains(text, "aren't in turbo.config") || !strings.Contains(text, "turbo.config read and applied") {
+		t.Errorf("with a start that isn't possible, the log says what it would have:\n%s", text)
 	}
 }

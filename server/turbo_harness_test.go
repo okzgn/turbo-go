@@ -110,7 +110,7 @@ func resetTestState(dir string) {
 
 	globalMutex.Lock()
 	httpResponses.Store(&map[int]string{0: serverName + `\n{TURBO_RESPONSE_CODE}`})
-	fixedHTTPResponses = map[int]bool{0: true}
+	httpResponsesLoading = nil // A test may empty what comes from the file without applying one
 	for k := range charReplacements {
 		delete(charReplacements, k)
 	}

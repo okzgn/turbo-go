@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -456,10 +457,12 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			slog.Info("No turbo.config: default configuration")
 		} else {
 			slog.Info("turbo.config read and applied")
+			warnCredentialsNotSaved(config.raw["."])
 		}
 	case carried:
 		configRead = true
 		slog.Info("Sites directory without turbo.config: the turbo.config that names it applies here, and saving writes it here", "directory", baseDir)
+		warnCredentialsNotSaved(options.carried.raw["."])
 	case keptInUse:
 		slog.Info("Sites directory without turbo.config: the global settings, the credentials and the lists in use are kept", "directory", baseDir)
 	}
@@ -596,6 +599,7 @@ func applySiteConfig(config parsedConfig) {
 	}
 	clearFileSettings()
 	defer publishLoadedDeniedIPs() // The file's denied IPs replace the ones in use at once, when all is applied
+	defer publishLoadedHTTPResponses()
 	rawConfigMap = config.raw
 	configSchemaRead = config.schema
 	if configSchemaRead < configSchema {
@@ -746,9 +750,11 @@ var certificatesBeforeApply map[string]*tls.Certificate
 var subdomainContentOrder = []string{"!", "=", "$", ".", "?", "-", "&"}
 
 // clearFileSettings empties, before a turbo.config is applied, everything that comes from it: the sites with
-// their settings and certificates (also those kept for sites without their folder), the denied IPs, and the
-// character replacements and responses that aren't fixed. Callers hold the global lock, and pause the publication
-// of certificates (certificatePublishPaused) until the new ones are loaded.
+// their settings and certificates (also those kept for sites without their folder), the denied IPs, the character
+// replacements that aren't fixed, and the responses, of which the fixed ones go back to their built-in text (the one
+// in use stayed: taken out of the file, it was served until a restart, and the next save wrote it back). The denied IPs
+// and the responses in use stay published until the file is applied. Callers hold the global lock, and pause the
+// publication of certificates (certificatePublishPaused) until the new ones are loaded.
 func clearFileSettings() {
 	sitesMap = make(map[string]map[string]map[string]string)
 	dormantSites = make(map[string]map[string]string)
@@ -761,18 +767,12 @@ func clearFileSettings() {
 	siteCertificates = make(map[string]*tls.Certificate)
 	siteCertificateStamps = make(map[string]string)
 	deniedIPsLoading = make(map[string]int64) // Published whole when applySiteConfig ends: the list in use stays meanwhile
+	httpResponsesLoading = maps.Clone(fixedHTTPResponses)
 	for char := range charReplacements {
 		if !fixedCharReplacements[char] {
 			delete(charReplacements, char)
 		}
 	}
-	responses := make(map[int]string)
-	for code, response := range *httpResponses.Load() {
-		if fixedHTTPResponses[code] {
-			responses[code] = response
-		}
-	}
-	httpResponses.Store(&responses)
 }
 
 // certificatePublishPaused, while a turbo.config is applied, keeps setSiteCertificate from publishing each

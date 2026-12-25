@@ -55,7 +55,7 @@ import (
 
 // Locks: globalMutex guards the maps of this block (signedInTokens, charReplacements, fixedCharReplacements,
 // sitesMap, siteSSLConfig, mimeTypes, customHeaders, preprocessors, indexFiles, domainAliases, dormantSites), together with
-// siteCertificates, fixedHTTPResponses, currentCertDomain and configFileStamp: read them with RLock and change
+// siteCertificates, currentCertDomain and configFileStamp: read them with RLock and change
 // them with Lock (lockedCheck, withGlobalLock), never outside, as a concurrent map read and write ends the
 // process. Values read on every request without it are atomic or published copies (atomicString,
 // atomic.Pointer, sync.Map, atomic counters), and logMutex guards the log files.
@@ -124,8 +124,10 @@ var (
 	certbotContextMutex         sync.Mutex
 	certbotContext, certbotStop = context.WithCancel(context.Background())
 
-	httpResponses      = &customNetHttp.TurboErrorTemplates // HTTP responses (published copy, see setHTTPResponses)
-	fixedHTTPResponses = make(map[int]bool)                 // Fixed HTTP response codes
+	httpResponses = &customNetHttp.TurboErrorTemplates // HTTP responses (published copy, see setHTTPResponses)
+	// fixedHTTPResponses are the HTTP responses that are always there, each with its built-in text, the one it has while
+	// neither turbo.config nor the panel gives it another: 0 is that of the codes without their own. Never changed.
+	fixedHTTPResponses = map[int]string{0: serverName + `\n{TURBO_RESPONSE_CODE}`}
 
 	visitsLogFile  *os.File // Visits log file pointer
 	denialsLogFile *os.File // Denials log file pointer
@@ -200,7 +202,7 @@ func Main(version string) {
 	slog.Info("Starting", "server", serverName, "version", version, "commit", commit, "go", goVersion) // Which advisories apply
 
 	// GUI access username & password
-	panelUser.Set("Turbo")
+	panelUser.Set(defaultPanelUser)
 	envValue, envExists := os.LookupEnv("TURBO_USER")
 	if envExists && envValue == "" { // Set by mistake: an empty username or password would let anyone in
 		slog.Error("TURBO_USER is set but empty: Turbo does not start")
@@ -267,8 +269,7 @@ func Main(version string) {
 		os.Exit(1)
 	}
 
-	setHTTPResponses(func(responses map[int]string) { responses[0] = serverName + `\n{TURBO_RESPONSE_CODE}` })
-	fixedHTTPResponses = map[int]bool{0: true}
+	setHTTPResponses(func(responses map[int]string) { maps.Copy(responses, fixedHTTPResponses) })
 
 	charReplacements[";"] = "-.-" // Fixed replacements, also sent to the panel
 	charReplacements["#"] = "-,-"
@@ -467,12 +468,40 @@ func (s *atomicString) Get() string {
 
 func (s *atomicString) Set(value string) { s.value.Store(&value) }
 
-// setHTTPResponses publishes a modified copy of the error templates. Callers hold the global lock, so
-// writes don't overlap, while the server reads the published map without it.
+// httpResponsesLoading are the error templates being built while applySiteConfig applies a turbo.config: as with the
+// denied IPs, the published ones stay in use meanwhile, and are replaced once, whole (publishLoadedHTTPResponses). An
+// error page sent in between had another template. Guarded by globalMutex.
+var httpResponsesLoading map[int]string
+
+// httpResponsesInUse are the error templates as the validators see them: the ones being built while a turbo.config is
+// applied, or else the published ones, which must not be modified. Callers hold the global lock.
+func httpResponsesInUse() map[int]string {
+	if httpResponsesLoading != nil {
+		return httpResponsesLoading
+	}
+	return *httpResponses.Load()
+}
+
+// setHTTPResponses publishes a modified copy of the error templates, or changes the ones being built while a
+// turbo.config is applied. Callers hold the global lock, so writes don't overlap, while the server reads the published
+// map without it.
 func setHTTPResponses(change func(map[int]string)) {
+	if httpResponsesLoading != nil {
+		change(httpResponsesLoading)
+		return
+	}
 	responses := maps.Clone(*httpResponses.Load())
 	change(responses)
 	httpResponses.Store(&responses)
+}
+
+// publishLoadedHTTPResponses publishes, once, the error templates built while a turbo.config was applied. Callers hold
+// the global lock.
+func publishLoadedHTTPResponses() {
+	if responses := httpResponsesLoading; responses != nil {
+		httpResponsesLoading = nil
+		httpResponses.Store(&responses)
+	}
 }
 
 // deniedIPList returns the published list of denied IPs, which must not be modified.

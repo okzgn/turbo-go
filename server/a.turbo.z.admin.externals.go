@@ -278,13 +278,17 @@ func (e configPointerError) Error() string {
 }
 
 // sitesDirChainEnd returns the sites directory that the turbo.config of dir leads to, through its "M" and those of
-// the directories it names, as a reload follows them: dir itself without a turbo.config, or with one that leads to no
-// other directory (configLeadsTo). For a chain that sitesDirChainProblem has accepted.
-func sitesDirChainEnd(dir string) string {
+// the directories it names, as a start and a reload follow them: dir itself without a turbo.config, or with one that
+// leads to no other directory (configLeadsTo). look, if given, gets the global settings of each turbo.config on the way,
+// the last one's too. For a chain that sitesDirChainProblem has accepted.
+func sitesDirChainEnd(dir string, look func(settings map[string]interface{})) string {
 	for hops := 0; hops <= maxSitesDirHops; hops++ {
 		config, err := parseSiteConfig(dir + configFileName)
 		if err != nil || config.raw == nil {
 			return dir
+		}
+		if look != nil {
+			look(config.raw["."])
 		}
 		value := configLeadsTo(config.raw)
 		if value == "" {
