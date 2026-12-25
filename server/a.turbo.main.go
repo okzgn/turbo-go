@@ -1154,8 +1154,8 @@ func orderedIndexes(siteKey string) []string {
 	return names
 }
 
-// deleteSite deletes an active site (deleteSiteFromPanel), with anything kept of it (dormantSites): a folder with
-// its name, later, is a new site.
+// deleteSite deletes a site (deleteSiteFromPanel), active or only kept without its folder, with anything kept of it
+// (dormantSites): a folder with its name, later, is a new site.
 func deleteSite(domain string, subdomain string) {
 	globalMutex.Lock()
 	defer globalMutex.Unlock()
@@ -1450,7 +1450,8 @@ func probeNameFoldingKnown(baseDir string, sites []diskSite) (folds bool, known 
 	return false, false
 }
 
-// folderListings are the folders that a pass of checkSites, or a look at the panel's certificate, listed, each once.
+// folderListings are the folders that a pass of checkSites, a look at the panel's certificate or the deletion of a site
+// listed, each once.
 type folderListings map[string]folderListing
 
 type folderListing struct {
@@ -1482,33 +1483,48 @@ func (listings folderListings) has(parent string, name string) (bool, error) {
 	return listing.names[name], nil
 }
 
-// siteFolderGone reports whether the folder of a site or its public folder (@) is no longer there: it isn't a
-// folder, or it doesn't exist and its parent folder, which can be listed, doesn't have it. For a subdomain, the folder
-// of its domain first: gone, the subdomain's went with it, and its parent can't be listed then. Any other answer
-// (permissions, I/O, a network share that doesn't answer, whose errors Windows also gives as "not found") says
-// nothing about the site, which is left as it is.
+// siteFolderGone reports whether the folder of a site or its public folder (@) is no longer there (folderGone). Where
+// that can't be known, it isn't: the site is left as it is.
 func siteFolderGone(domain string, subdomain string, listings folderListings) bool {
-	folder := sitesDir.Get() + siteFolder(domain, subdomain)
-	paths := []string{strings.TrimSuffix(folder, "/"), folder + publicDirName}
+	gone, err := siteOwnFolderGone(domain, subdomain, listings)
+	if !gone && err == nil {
+		gone, _ = folderGone(sitesDir.Get()+siteFolder(domain, subdomain)+publicDirName, listings)
+	}
+	return gone
+}
+
+// siteOwnFolderGone reports whether the folder of a site, with or without its @, is no longer there, or why that can't be
+// known (folderGone). For a subdomain, the folder of its domain first: gone, the subdomain's went with it, and its parent
+// can't be listed then.
+func siteOwnFolderGone(domain string, subdomain string, listings folderListings) (gone bool, err error) {
 	if subdomain != "" {
-		paths = append([]string{sitesDir.Get() + changeWildcards(domain)}, paths...)
-	}
-	for _, path := range paths {
-		info, err := siteDirStat(path)
-		if err == nil {
-			if !info.IsDir() {
-				return true
-			}
-			continue
+		if gone, err = siteOwnFolderGone(domain, "", listings); gone || err != nil {
+			return gone, err
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return false
-		}
-		cut := strings.LastIndexByte(path, '/') + 1
-		listed, listErr := listings.has(path[:cut], path[cut:])
-		return listErr == nil && !listed
 	}
-	return false
+	return folderGone(sitesDir.Get()+strings.TrimSuffix(siteFolder(domain, subdomain), "/"), listings)
+}
+
+// folderGone reports whether a folder is no longer there: path isn't a folder, or it doesn't exist and its parent folder,
+// which can be listed, doesn't have it. Any other answer says nothing about it, and err is why: permissions, I/O, a disk
+// that isn't mounted, a network share that doesn't answer, whose errors Windows also gives as "not found".
+func folderGone(path string, listings folderListings) (gone bool, err error) {
+	info, err := siteDirStat(path)
+	if err == nil {
+		return !info.IsDir(), nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	cut := strings.LastIndexByte(path, '/') + 1
+	listed, listErr := listings.has(path[:cut], path[cut:])
+	switch {
+	case listErr != nil:
+		return false, listErr
+	case listed:
+		return false, errors.New("it is listed, but not found, as a link to a folder that isn't there")
+	}
+	return true, nil
 }
 
 // keepDormantLocked keeps the settings of a site whose folder or @ is gone, as turbo.config has them, before it is
@@ -1578,18 +1594,8 @@ func setDormantLocked(domain string, subdomain string, section string) {
 // forgetDormantLocked drops what is kept of a site (for a domain, also of its subdomains): one deleted, with its
 // folder, starts anew if a folder with its name comes later. Callers hold the global lock.
 func forgetDormantLocked(domain string, subdomain string) {
-	if subdomain == "" {
-		delete(dormantSites, domain)
-		return
-	}
-	forgetDormantEntryLocked(domain, subdomain)
-}
-
-// forgetDormantEntryLocked drops what is kept of that one site: for a domain, not what is kept of its subdomains,
-// which the panel lists, and deletes, each on its own. Callers hold the global lock.
-func forgetDormantEntryLocked(domain string, subdomain string) {
 	delete(dormantSites[domain], subdomain)
-	if len(dormantSites[domain]) == 0 {
+	if subdomain == "" || len(dormantSites[domain]) == 0 {
 		delete(dormantSites, domain)
 	}
 }

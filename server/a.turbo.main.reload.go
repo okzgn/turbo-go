@@ -77,7 +77,7 @@ func resetSitesLocked() {
 	siteCertificateStamps = make(map[string]string)
 	panelCertificate, panelCertificateStamp = nil, "" // Read again from the new sites directory
 	warnedDiskSites = make(map[string]bool)
-	configFileLoaded = false
+	configFileLoaded, configFileSeen = false, false
 	// The attempts of Certbot and their retries have the folders of the directory left: none applies here (a site of
 	// the same name of the new one got the certificate of the old one, and the retry its files there)
 	certSitesEpoch++
@@ -88,6 +88,11 @@ func resetSitesLocked() {
 // kept it for a directory without one), so that the file missing later keeps it instead of bringing back the
 // defaults. Guarded by globalMutex.
 var configFileLoaded bool
+
+// configFileSeen is set once a turbo.config has been read, or saved, in the sites directory in use. Without it there
+// later, that directory may be the empty one where a disk is mounted, which says nothing about the sites
+// (deleteSiteFromPanel). Guarded by globalMutex.
+var configFileSeen bool
 
 // sitesDirError is a sites directory that can't be read. Turbo doesn't start with it (its sites and their settings
 // would be missing), and a reload keeps the configuration in use.
@@ -379,6 +384,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			// (logConfigError).
 		case readConfig:
 			configFileStamp = stamp // Not read again until it changes, also if it is invalid
+			configFileSeen = stamp.kind != stampMissing
 			if configErr == nil {
 				certificatePublishPaused = true
 				inUse := siteCertificates // applySiteConfig makes the map anew

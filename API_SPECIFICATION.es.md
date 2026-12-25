@@ -306,6 +306,8 @@ El backend maneja las creaciones de carpetas en disco y modificaciones en los ma
 
 *`delSite` de un sitio con su carpeta responde cuando sus archivos están borrados. Si alguno no se puede borrar (por ejemplo, en una carpeta que es de otro usuario), el sitio se borra igualmente, y la respuesta es `200` `"Site deleted, but some of its files couldn't be. They aren't served: delete their folder by hand (<carpeta>)"`. Esa carpeta es `.turbo-deleted-<aleatorio>`, junto a la que tenía el sitio; Turbo intenta borrarla otra vez al arrancar, una hora después o más.*
 
+*Mientras el disco de los sitios no está, `delSite` no borra nada, porque sus archivos pueden seguir en él, y la respuesta es `400` con la causa: la carpeta del sitio no se encuentra, y o bien el directorio de sitios no está o no se puede listar (un disco sin montar, un recurso de red caído), o bien tampoco tiene ya su `turbo.config` (la carpeta vacía donde se monta un disco; si ese archivo se borró, guardar la configuración lo escribe otra vez). Un sitio al que solo le falta su carpeta se borra, con `200`.*
+
 ### 6.3. Expresiones en Cabeceras y Reescrituras
 
 El valor de una cabecera (`addHeader`, `b`) y el destino de una reescritura (`addRewrite`, `b`) pueden ser una **expresión** en lugar de un texto: un valor que empieza por `=` lo es, y se calcula en cada petición. El panel pone el `=` y lo quita según la opción "Text / Expression" del diálogo; en `turbo.config` el valor se guarda con él (`"Cache-Control": "=EXT in ['js'] ? 'public, max-age=31536000' : 'no-cache'"`). Una cabecera escrita como texto no puede empezar por `=`: se escribe como expresión, entre comillas (`='=texto'`).

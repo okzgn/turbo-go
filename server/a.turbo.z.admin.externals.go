@@ -482,7 +482,7 @@ func saveDefaultConfig() bool {
 	withGlobalLock(func() {
 		configSchemaRead = configSchema
 		configFileDigest = sha256.Sum256(saved)
-		configFileLoaded = true
+		configFileLoaded, configFileSeen = true, true
 		if savedStamp.kind == stampFile {
 			configFileStamp = savedStamp
 		}

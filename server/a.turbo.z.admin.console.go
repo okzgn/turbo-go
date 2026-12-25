@@ -1560,12 +1560,13 @@ var siteFolderRemove = os.RemoveAll
 
 // deleteSiteFromPanel deletes, for delSite, the site (or subdomain) domain: an active one with its folder, which it
 // moves aside, to a name no look at the disk takes for a site, for the caller to remove once settingsUpdateMutex is
-// free (deleting a large site held every reload, and Turbo's stop, for as long as it took); one only kept without its
-// folder by forgetting the settings kept for it, once its folder is gone (for a site, also its subdomains, whose
-// folders went with it). While that folder is there (only its @ missing) or can't be looked at, the settings stay:
-// forgotten, the folder came back as a new site with the defaults, its scripts served as text. A subdomain is served
-// while the @ of its site is missing: deleting it deletes it, with its folder. It holds settingsUpdateMutex, as the reloads do (before the global lock): one that had looked at the disk
-// before the folder went brought the site back afterwards, with the defaults.
+// free (deleting a large site held every reload, and Turbo's stop, for as long as it took); one without a folder, active
+// until the next look at the disk or only kept (dormantSites), by forgetting its settings, once its folder is known to be
+// gone (for a site, also its subdomains, whose folders went with it). While that folder is there (only its @ missing) or
+// can't be looked at, the settings stay: forgotten, the folder came back as a new site with the defaults, its scripts
+// served as text. A subdomain is served while the @ of its site is missing: deleting it deletes it, with its folder. It
+// holds settingsUpdateMutex, as the reloads do (before the global lock): one that had looked at the disk before the
+// folder went brought the site back afterwards, with the defaults.
 func deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
 	what, name := "Site", domain
 	if subdomain != "" {
@@ -1573,47 +1574,48 @@ func deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message
 	}
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
-	var exists, kept bool
+	var exists, kept, configSeen bool
 	withReadLock(func() {
 		exists = siteExists(domain, subdomain)
 		_, kept = dormantSites[domain][subdomain]
+		configSeen = configFileSeen
 	})
 	if !exists && !kept {
 		return false, what + " not found", ""
 	}
-	siteDir := sitesDir.Get() + changeWildcards(domain)
-	if subdomain != "" {
-		siteDir += "/" + changeWildcards(subdomain)
-	}
-	if !exists {
-		if _, err := siteDirStat(siteDir); err == nil {
-			if subdomain == "" { // The folder holds its subdomains, served while only its @ is missing
-				return false, name + " still has its folder, without its @: its settings stay until the folder is gone. That folder holds its subdomains too, which are still served: put its @ back and delete the site with its files, or delete the folder and then the site", ""
-			}
-			return false, name + " still has its folder, without its @: its settings stay until the folder is gone. Delete that folder, or put its @ back and delete the site with its files", ""
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return false, "The folder of " + name + " can't be looked at (" + err.Error() + "): its settings stay until it can", ""
+	if exists {
+		siteDir := sitesDir.Get() + strings.TrimSuffix(siteFolder(domain, subdomain), "/")
+		aside := siteDir[:strings.LastIndex(siteDir, "/")+1] + deletedFolderMark + strconv.FormatInt(time.Now().UnixNano(), 36)
+		err := renameFile(siteDir, aside)
+		if err == nil {
+			deleteSite(domain, subdomain)
+			return true, what + " deleted", aside
 		}
-		withGlobalLock(func() {
-			if subdomain == "" {
-				// Its subdomains' folders went with its own: those still active until the next look at the disk, and those
-				// kept, go with it
-				deleteSiteLocked(domain, "")
-				forgetDormantLocked(domain, "")
-			} else {
-				forgetDormantEntryLocked(domain, subdomain)
-			}
-		})
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, "Error deleting", ""
+		}
+	}
+	// "Not found" isn't enough to forget the site: it is also the answer while the sites directory isn't there (a disk that
+	// isn't mounted, a network share that is down), and the site, said to be deleted, came back with its disk.
+	gone, err := siteOwnFolderGone(domain, subdomain, folderListings{})
+	switch {
+	case err != nil:
+		return false, "The folder of " + name + " can't be looked at (" + err.Error() + "), and its files may still be there: nothing is deleted. Try again when it can be", ""
+	case gone && configSeen && configStampOf(sitesDir.Get()+configFileName).kind == stampMissing: // The empty folder where a disk is mounted
+		return false, "The sites directory has neither the folder of " + name + " nor its own turbo.config, as when its disk isn't mounted: nothing is deleted. Try again when it is or, if that file was deleted, once the configuration is saved", ""
+	case gone:
+	case exists: // It appeared after the rename
+		return false, "Error deleting", ""
+	case subdomain == "": // The folder holds its subdomains, served while only its @ is missing
+		return false, name + " still has its folder, without its @: its settings stay until the folder is gone. That folder holds its subdomains too, which are still served: put its @ back and delete the site with its files, or delete the folder and then the site", ""
+	default:
+		return false, name + " still has its folder, without its @: its settings stay until the folder is gone. Delete that folder, or put its @ back and delete the site with its files", ""
+	}
+	deleteSite(domain, subdomain) // A site, with its subdomains, active or kept: their folders went with its own
+	if !exists {
 		return true, what + " deleted: Turbo forgets the settings it kept for it (no folder is deleted)", ""
 	}
-	aside := siteDir[:strings.LastIndex(siteDir, "/")+1] + deletedFolderMark + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if err := os.Rename(siteDir, aside); err == nil {
-		moved = aside
-	} else if !errors.Is(err, fs.ErrNotExist) { // Without a folder, there is nothing to delete
-		return false, "Error deleting", ""
-	}
-	deleteSite(domain, subdomain)
-	return true, what + " deleted", moved
+	return true, what + " deleted", ""
 }
 
 // addSubdomain creates a subdomain of an existing site from the panel, as addSite does a site. Callers hold the

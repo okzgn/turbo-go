@@ -2025,15 +2025,7 @@ func TestR255_I15_InALinkedFolder(t *testing.T) {
 		if err := os.MkdirAll(outside+name+"/@", 0755); err != nil {
 			t.Fatal(err)
 		}
-		if os.Symlink(outside+name, dir+link) == nil {
-			continue
-		}
-		if runtime.GOOS != "windows" {
-			t.Skip("no links here")
-		}
-		if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.FromSlash(dir+link), filepath.FromSlash(outside+name)).CombinedOutput(); err != nil {
-			t.Skipf("no junctions here: %v %s", err, out)
-		}
+		r255Link(t, outside+name, dir+link)
 	}
 	if err := os.WriteFile(dir+configFileName, []byte(strings.Replace(r255CertificatesConfig, `"localhost"`, `"linked.test":{"":{"!":{"S":"1"}}},"localhost"`, 1)), 0600); err != nil {
 		t.Fatal(err)

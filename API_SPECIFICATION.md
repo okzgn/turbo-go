@@ -306,6 +306,8 @@ The backend handles folder creation on disk and modifications to the in-RAM maps
 
 *`delSite` of a site with its folder answers once its files are deleted. If some of them can't be (for example, in a folder that belongs to another user), the site is deleted all the same, and the response is `200` `"Site deleted, but some of its files couldn't be. They aren't served: delete their folder by hand (<folder>)"`. That folder is `.turbo-deleted-<random>`, next to the one that the site had; Turbo tries to delete it again when it starts, an hour later or more.*
 
+*While the disk of the sites isn't there, `delSite` deletes nothing, as their files may still be in it, and the response is `400` with the reason: the folder of the site isn't found, and either the sites directory isn't there or can't be listed (a disk that isn't mounted, a network share that is down), or it no longer has its `turbo.config` either (the empty folder where a disk is mounted; if that file was deleted, saving the configuration writes it again). A site whose folder is the only thing missing is deleted, with `200`.*
+
 ### 6.3. Expressions in Headers and Rewrites
 
 The value of a header (`addHeader`, `b`) and the target of a rewrite (`addRewrite`, `b`) can be an **expression** instead of a text: a value that starts with `=` is one, computed for each request. The panel adds the `=` and takes it away by the choice "Text / Expression" of the dialog; in `turbo.config` the value is kept with it (`"Cache-Control": "=EXT in ['js'] ? 'public, max-age=31536000' : 'no-cache'"`). A header written as a text can't start with `=`: write it as an expression, between quotes (`='=text'`).
