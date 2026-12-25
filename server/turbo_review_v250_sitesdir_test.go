@@ -35,7 +35,8 @@ func TestR250_CF2_SetMToADirectoryThatLeadsBackIsRefused(t *testing.T) {
 }
 
 // The realistic case of CF-2: Turbo runs in its sites folder with the turbo.config that every save writes ("M":
-// "{TURBO_CURRENT_DIR}"), the folder is copied, and M is set to the copy.
+// "{TURBO_CURRENT_DIR}"), the folder is copied, and M is set to the copy. It was refused, as one that leads back here;
+// that "M" is the directory of its file (B19 of the review of v2.5.5), and the copy is set.
 func TestR250_CF2_SetMToACopyOfTheFolder(t *testing.T) {
 	dirA := initForTest(t)
 	old, _ := os.Getwd()
@@ -53,11 +54,11 @@ func TestR250_CF2_SetMToACopyOfTheFolder(t *testing.T) {
 	dirB := filepath.ToSlash(t.TempDir()) + "/"
 	os.MkdirAll(dirB+"localhost/@", 0755)
 	os.WriteFile(dirB+"turbo.config", saved, 0600)
-	if ok, message := setSitesDir(dirB, ""); ok || !strings.Contains(message, "leads back to the sites directory in use") {
-		t.Errorf("setM to the copy: %v, %q; expected it refused", ok, message)
+	if ok, message := setSitesDir(dirB, ""); !ok || message != "Sites directory set" {
+		t.Errorf("setM to the copy: %v, %q; expected it set", ok, message)
 	}
-	if !sameDir(sitesDir.Get(), dirA) {
-		t.Errorf("the sites directory is %q", sitesDir.Get())
+	if !sameDir(sitesDir.Get(), dirB) {
+		t.Errorf("the sites directory is %q; expected the copy", sitesDir.Get())
 	}
 }
 
@@ -134,8 +135,6 @@ func TestR250_CF5_CurrentDirInMWithTurboDirIsNotFollowed(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chdir(old) })
 	resetTestState(dirA) // As TURBO_DIR sets it
-	sitesDirFromEnv = true
-	t.Cleanup(func() { sitesDirFromEnv = false })
 	logs := captureLog(t)
 	if err := updateSettings(false); err != nil {
 		t.Fatal(err)
@@ -149,17 +148,18 @@ func TestR250_CF5_CurrentDirInMWithTurboDirIsNotFollowed(t *testing.T) {
 	if !active || serverRequestLimits.CII.Load() != 40 {
 		t.Errorf("the site is active: %v, CII %d; expected the turbo.config of TURBO_DIR applied there", active, serverRequestLimits.CII.Load())
 	}
-	if !strings.Contains(logs.String(), "which with TURBO_DIR is another directory") {
+	if !strings.Contains(logs.String(), "it is taken for the directory of that file") {
 		t.Errorf("no warning: %s", logs.String())
 	}
-	// Without TURBO_DIR it is followed, as always
-	sitesDirFromEnv = false
+	// In one that only points to another directory it is the working directory, as always: setM to it leaves that
+	os.WriteFile(cwd+"turbo.config", []byte(`{"^":{"v":"2"},".":{"M":"{TURBO_CURRENT_DIR}","CII":"50"},"_":{}}`), 0600)
+	os.WriteFile(dirA+"turbo.config", []byte(`{"^":{"v":"2"},".":{"M":"{TURBO_CURRENT_DIR}"}}`), 0600)
 	resetTestState(dirA)
 	if err := updateSettings(false); err != nil {
 		t.Fatal(err)
 	}
-	if !sameDir(sitesDir.Get(), cwd) {
-		t.Errorf("without TURBO_DIR: the sites directory is %q; expected the working directory", sitesDir.Get())
+	if !sameDir(sitesDir.Get(), cwd) || serverRequestLimits.CII.Load() != 50 {
+		t.Errorf("a pointer: the sites directory is %q, CII %d; expected the working directory with its turbo.config", sitesDir.Get(), serverRequestLimits.CII.Load())
 	}
 }
 

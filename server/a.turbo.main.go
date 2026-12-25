@@ -245,7 +245,6 @@ func Main(version string) {
 	if envExists {
 		slog.Info("Sites directory taken from TURBO_DIR", "directory", envValue)
 		sitesDirValue.Set(envValue)
-		sitesDirFromEnv = true
 	}
 	resolvedDir, err := resolveSitesDir(sitesDirValue.Get())
 	if err != nil {
@@ -694,10 +693,6 @@ var (
 	httpAddr  = ":80"
 	httpsAddr = ":443"
 )
-
-// sitesDirFromEnv says that TURBO_DIR chose the start directory: the "M" of its turbo.config that is
-// {TURBO_CURRENT_DIR} then means that directory, not the working one (updateSettingsFollowing). Set at start.
-var sitesDirFromEnv bool
 
 // listenAddress returns the address in the environment variable name ("host:port", ":port" or just
 // the port), or def if it isn't set.

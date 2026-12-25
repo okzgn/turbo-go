@@ -2189,7 +2189,8 @@ func lockedCheckLooking(look *diskLook, check func() (bool, string)) (bool, stri
 // directories. Its turbo.config is always read, also with the same date as the one in use. Without one there,
 // the global settings, the credentials and the lists in use stay, to be written there with the next save; a
 // pointer in the start directory counts as none, so going back there stays there. With one, it applies whole and
-// the answer says what it changed of where the panel answers and of its credentials.
+// the answer says what it changed of where the panel answers and of its credentials. If its "M" leads to another
+// directory, that one is set, and the answer names it.
 func setSitesDir(value string, currentSession string) (bool, string) {
 	resolved, err := resolveSitesDir(value)
 	if err != nil {
@@ -2217,8 +2218,8 @@ func setSitesDir(value string, currentSession string) (bool, string) {
 	if err := configFileProblem(resolved, start, hops); err != nil {
 		return false, "The sites directory is not changed. " + configErrorMessage(err, false)
 	}
-	// Its turbo.config may lead back to the directory in use (a copy of this one, whose "M" still names it, or is
-	// {TURBO_CURRENT_DIR}): followed, the reload came back here, and answered that the directory was set.
+	// Its turbo.config may lead back to the directory in use (a copy of this one, whose "M" still names it by its path):
+	// followed, the reload came back here, and answered that the directory was set.
 	if !start {
 		if end := sitesDirChainEnd(resolved); !sameDir(end, resolved) && sameDir(end, sitesDir.Get()) {
 			return false, "The sites directory is not changed. The turbo.config of " + resolved + " leads back to the sites directory in use (its \"M\"): change that \"M\", or delete that turbo.config to keep the settings in use there"
@@ -2239,6 +2240,9 @@ func setSitesDir(value string, currentSession string) (bool, string) {
 	if err = updateSettingsFollowing(true, hops, options); err != nil {
 		slog.Error(configErrorMessage(err, false))
 		return false, "The sites directory is not changed. " + configErrorMessage(err, false)
+	}
+	if end := sitesDir.Get(); !sameDir(end, resolved) { // Followed from there
+		message += ": " + end + ", where the \"M\" of the turbo.config of " + resolved + " leads"
 	}
 	if kept {
 		return true, message + ". No turbo.config there: the global settings, the credentials and the lists in use are kept, and they will be written there when saving"

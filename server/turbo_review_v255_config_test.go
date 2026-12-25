@@ -5,8 +5,11 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -426,5 +429,258 @@ func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 	restore()
 	if ok || !strings.Contains(message, gone) || panelAccess.Load().setting != "in-use.test" || sitesDir.Get() != dir {
 		t.Errorf("setM to a directory whose turbo.config goes as it is read: %v %q, PA %q and the sites directory %s", ok, message, panelAccess.Load().setting, sitesDir.Get())
+	}
+}
+
+// r255SavedDir is a sites directory with the site name (its index.html says so), and the whole turbo.config that a save
+// leaves there, with "M" written as m.
+func r255SavedDir(t *testing.T, name string, m string) string {
+	t.Helper()
+	return chainDir(t, name, `{"^":{"v":"2"},"`+name+`":{"":{"-":{"index.html":"1"},".":{"X-Site":"`+name+`"}}},".":{"M":`+jsonString(m)+`,"CII":"55"},"_":{}}`)
+}
+
+// r255PageAt is what the server at base answers to / of the site name: its page and its header X-Site, or the code.
+func r255PageAt(t *testing.T, base string, name string) string {
+	t.Helper()
+	request, err := http.NewRequest("GET", base+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = name
+	response, err := (&http.Client{Timeout: clientTimeout()}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != 200 {
+		return response.Status
+	}
+	return string(body) + " " + response.Header.Get("X-Site")
+}
+
+// r255CurrentDirs are the ways of writing the working directory itself in "M": the first is what a save writes when Turbo
+// is started from its sites folder, and "." what it writes when it was with TURBO_DIR=.
+func r255CurrentDirs() []string {
+	values := []string{"{TURBO_CURRENT_DIR}", ".", "{TURBO_CURRENT_DIR}/", "{TURBO_CURRENT_DIR}/.", "./"}
+	if runtime.GOOS == "windows" {
+		values = append(values, `{TURBO_CURRENT_DIR}\`, `.\`)
+	}
+	return values
+}
+
+// B19: "{TURBO_CURRENT_DIR}" is what a save writes in "M" when Turbo was started from its sites folder. In a directory that
+// setM led to, it was the working directory of the Turbo that read it, where no site has its folder: setM answered "Sites
+// directory set", every site answered 404, and saving wrote the configuration in the working directory. It is the directory
+// of that file now, as it was already for that of TURBO_DIR.
+func TestR255_B19_SetMToAFolderSavedByATurboStartedThere(t *testing.T) {
+	r255QuickPasswords(t)
+	initForTest(t)
+	base := startServer(t)
+	working := filepath.ToSlash(t.TempDir()) + "/"
+	t.Chdir(working)
+	for _, m := range r255CurrentDirs() {
+		start, saved := chainDir(t, "a.test", `{"^":{"v":"2"},"a.test":{"":{"-":{"index.html":"1"}}}}`), r255SavedDir(t, "b.test", m)
+		r255Start(t, start) // As TURBO_DIR sets it
+		if served := r255PageAt(t, base, "a.test"); served != "a.test " {
+			t.Fatalf("before: a.test answers %q", served)
+		}
+		inUse := func(when string, limit int64) {
+			t.Helper()
+			if served := r255PageAt(t, base, "b.test"); !sameDir(sitesDir.Get(), saved) || served != "b.test b.test" || serverRequestLimits.CII.Load() != limit {
+				t.Errorf("%q, %s: the sites directory is %s, b.test answers %q, and CII is %d; expected %s with its site and its turbo.config (%d)", m, when, sitesDir.Get(), served, serverRequestLimits.CII.Load(), saved, limit)
+			}
+		}
+		logs := captureLog(t)
+		if ok, message := setSitesDir(saved, ""); !ok || message != "Sites directory set" {
+			t.Errorf("%q: setM answers %v, %q", m, ok, message)
+		}
+		inUse("after setM", 55)
+		if warned := strings.Count(logs.String(), "it is taken for the directory of that file"); warned != 1 {
+			t.Errorf("%q: %d lines in the log about that \"M\"; expected one: %s", m, warned, logs.String())
+		}
+		config, _ := os.ReadFile(saved + configFileName)
+		r255EditConfig(t, saved, strings.Replace(string(config), `"CII":"55"`, `"CII":"56"`, 1)) // By hand, and the reload finds it
+		if err := updateSettings(true); err != nil {
+			t.Errorf("%q: the reload: %v", m, err)
+		}
+		inUse("after an edit of its turbo.config", 56)
+		if !saveDefaultConfig() {
+			t.Errorf("%q: the configuration isn't saved: %s", m, logs.String())
+		}
+		if _, err := os.Lstat(working + configFileName); !os.IsNotExist(err) {
+			t.Errorf("%q: saving wrote a turbo.config in the working directory", m)
+		}
+		for _, dir := range []string{start, saved} { // From then on it is written with its path
+			if config, _ := os.ReadFile(dir + configFileName); !strings.Contains(string(config), `"M":`+jsonString(saved)) {
+				t.Errorf("%q: after saving, the turbo.config of %s is %s; expected %s in its \"M\"", m, dir, config, saved)
+			}
+		}
+		r255Start(t, start)
+		inUse("at the next start", 56)
+	}
+}
+
+// B19: and so it is at a start, or in a reload, that gets there through the "M" of others: one that only points there, a
+// whole one, and two in a row, as many as Turbo follows. It ended in the working directory, without a word. With "." it did
+// also in the directory of TURBO_DIR.
+func TestR255_B19_TheMOfAnotherLeadsToSuchAFolder(t *testing.T) {
+	r255QuickPasswords(t)
+	initForTest(t)
+	base := startServer(t)
+	t.Chdir(t.TempDir())
+	for _, m := range r255CurrentDirs() {
+		saved := r255SavedDir(t, "b.test", m)
+		logs := captureLog(t)
+		r255Start(t, saved)
+		served, warned := r255PageAt(t, base, "b.test"), strings.Count(logs.String(), "it is taken for the directory of that file")
+		if !sameDir(sitesDir.Get(), saved) || served != "b.test b.test" || warned != 1 {
+			t.Errorf("TURBO_DIR with %q: the sites directory is %s, b.test answers %q, and the log says it %d times; expected %s with its site, and once", m, sitesDir.Get(), served, warned, saved)
+		}
+		pointer := func(to string) string { return `{"^":{"v":"2"},".":{"M":` + jsonString(to) + `}}` }
+		for what, config := range map[string]string{
+			"a pointer":             pointer(saved),
+			"a whole turbo.config":  `{"^":{"v":"2"},"a.test":{"":{}},".":{"M":` + jsonString(saved) + `,"CII":"44","U":"admin"}}`,
+			"a pointer to a second": pointer(chainDir(t, "c.test", pointer(saved))),
+		} {
+			start := chainDir(t, "a.test", "")
+			for _, when := range []string{"at the start", "in a reload"} {
+				logs := captureLog(t)
+				if when == "at the start" {
+					os.WriteFile(start+configFileName, []byte(config), 0600)
+					r255Start(t, start)
+				} else {
+					os.Remove(start + configFileName)
+					r255Start(t, start)
+					r255EditConfig(t, start, config)
+					if err := updateSettings(true); err != nil {
+						t.Errorf("%s to a folder with %q, %s: %v", what, m, when, err)
+					}
+				}
+				if served := r255PageAt(t, base, "b.test"); !sameDir(sitesDir.Get(), saved) || served != "b.test b.test" || serverRequestLimits.CII.Load() != 55 {
+					t.Errorf("%s to a folder with %q, %s: the sites directory is %s, b.test answers %q, and CII is %d; expected %s with its site and its turbo.config", what, m, when, sitesDir.Get(), served, serverRequestLimits.CII.Load(), saved)
+				}
+				if warned := strings.Count(logs.String(), "it is taken for the directory of that file"); warned != 1 {
+					t.Errorf("%s to a folder with %q, %s: %d lines in the log about that \"M\"; expected one", what, m, when, warned)
+				}
+			}
+		}
+	}
+}
+
+// B19: it needed no TURBO_DIR. With Turbo started from its sites folder, setM to a copy of it was refused, as one that leads
+// back to the one in use; and with another one in use, it went back to the folder that had been copied and answered "Sites
+// directory set". The copy is set now.
+func TestR255_B19_SetMToACopyWithAnotherInUse(t *testing.T) {
+	r255QuickPasswords(t)
+	initForTest(t)
+	base := startServer(t)
+	original := r255SavedDir(t, "b.test", "{TURBO_CURRENT_DIR}")
+	t.Chdir(original)
+	config, _ := os.ReadFile(original + configFileName)
+	for _, first := range []string{"", chainDir(t, "d.test", `{"^":{"v":"2"},"d.test":{"":{"-":{"index.html":"1"}}}}`)} {
+		folder := chainDir(t, "b.test", strings.Replace(string(config), `"CII":"55"`, `"CII":"57"`, 1))
+		logs := captureLog(t)
+		r255Start(t, original)
+		sitesDirValue.Set("{TURBO_CURRENT_DIR}") // As it is without TURBO_DIR
+		if strings.Contains(logs.String(), "it is taken for the directory of that file") {
+			t.Errorf("started from the directory of that file, the log says that it isn't: %s", logs.String())
+		}
+		if first != "" {
+			if ok, message := setSitesDir(first, ""); !ok || !sameDir(sitesDir.Get(), first) {
+				t.Fatalf("setM to another directory: %v, %q", ok, message)
+			}
+		}
+		ok, message := setSitesDir(folder, "")
+		if served := r255PageAt(t, base, "b.test"); !ok || message != "Sites directory set" || !sameDir(sitesDir.Get(), folder) || served != "b.test b.test" || serverRequestLimits.CII.Load() != 57 {
+			t.Errorf("with %q set before, setM to a copy: %v, %q, the sites directory is %s, b.test answers %q, and CII is %d; expected the copy in use", first, ok, message, sitesDir.Get(), served, serverRequestLimits.CII.Load())
+		}
+	}
+}
+
+// B19: when the turbo.config of the directory asked for does lead to another one, setM names the one in use: it answered
+// only "Sites directory set".
+func TestR255_B19_SetMNamesTheDirectoryItLedTo(t *testing.T) {
+	r255QuickPasswords(t)
+	initForTest(t)
+	t.Chdir(t.TempDir())
+	os.Mkdir("sub", 0755)
+	working, _ := resolveSitesDir(".") // As Turbo writes it
+	other := chainDir(t, "d.test", `{"^":{"v":"2"},".":{"CII":"50"},"d.test":{"":{}}}`)
+	restricted := chainDir(t, "d.test", `{"^":{"v":"2"},".":{"PA":"panel.example.com"},"d.test":{"":{}}}`)
+	empty := chainDir(t, "d.test", "")
+	led := func(from, to string) string {
+		return "Sites directory set: " + to + ", where the \"M\" of the turbo.config of " + from + " leads"
+	}
+	const itself = "" // The directory asked for
+	for _, c := range []struct{ what, m, pointer, end string }{
+		{"its own path", "{itself}", "", itself},
+		{"another directory", other, "", other},
+		{"another directory, from a pointer", other, "pointer", other},
+		{"one that changes PA", restricted, "pointer", restricted},
+		{"one without turbo.config", empty, "", empty},
+		{"the path of the working directory", working, "", working},
+		{"a folder of the working directory", "{TURBO_CURRENT_DIR}/sub", "", working + "sub/"},
+		{"the working directory, from a pointer", "{TURBO_CURRENT_DIR}", "pointer", working},
+		{"the working directory, from a pointer, as .", ".", "pointer", working},
+	} {
+		r255Start(t, chainDir(t, "a.test", ""))
+		asked := r255SavedDir(t, "b.test", c.m)
+		if c.pointer != "" {
+			os.WriteFile(asked+configFileName, []byte(`{"^":{"v":"2"},".":{"M":`+jsonString(c.m)+`}}`), 0600)
+		} else if c.m == "{itself}" {
+			config, _ := os.ReadFile(asked + configFileName)
+			os.WriteFile(asked+configFileName, []byte(strings.Replace(string(config), "{itself}", asked, 1)), 0600)
+		}
+		end, expected := asked, "Sites directory set"
+		if c.end != itself {
+			end, expected = c.end, led(asked, c.end)
+		}
+		if end == restricted {
+			expected += `. Its turbo.config changes where the panel answers (PA): "any host and network" → "panel.example.com"`
+		}
+		if ok, message := setSitesDir(asked, ""); !ok || message != expected || !sameDir(sitesDir.Get(), end) {
+			t.Errorf("\"M\" is %s: setM answers %v, %q, and the sites directory is %s; expected %q, and %s", c.what, ok, message, sitesDir.Get(), expected, end)
+		}
+	}
+}
+
+// B19: what counts as the working directory itself is what resolveSitesDir takes for it, however it is written; not its
+// path, nor another folder.
+func TestR255_B19_WhatNamesTheWorkingDirectory(t *testing.T) {
+	dir := filepath.ToSlash(t.TempDir()) + "/named/"
+	os.Mkdir(dir, 0755)
+	t.Chdir(dir)
+	working, _ := resolveSitesDir(".") // As Turbo writes it
+	for _, value := range append(r255CurrentDirs(), "sub/..", "{TURBO_CURRENT_DIR}sub/..") {
+		if resolved, err := resolveSitesDir(value); !namesWorkingDir(value) || err != nil || resolved != working || !sameDir(resolved, dir) {
+			t.Errorf("%q: %v, and it is %s (%v); expected the working directory", value, namesWorkingDir(value), resolved, err)
+		}
+	}
+	for _, value := range []string{"", "/", working, strings.TrimSuffix(working, "/"), "..", "../named", "sub", "{TURBO_CURRENT_DIR}/sub", "{TURBO_CURRENT_DIR}/..", "{TURBO_CURRENT_DIR}{TURBO_CURRENT_DIR}", "...", " ", "{turbo_current_dir}"} {
+		if namesWorkingDir(value) {
+			t.Errorf("%q is taken for the working directory itself", value)
+		}
+	}
+	// Every value of up to five of these pieces: the two agree (without names of only dots, which Windows takes for ".")
+	pieces, total, named := []string{"{TURBO_CURRENT_DIR}", ".", "/", "..", "sub", `\`}, 0, 0
+	var check func(value string, left int)
+	check = func(value string, left int) {
+		if value != "" && !strings.HasPrefix(value, "/") && !strings.HasPrefix(value, `\`) && strings.LastIndex(value, "{") <= 0 && !strings.Contains(value, "...") {
+			total++
+			resolved, err := resolveSitesDir(value)
+			if is := err == nil && resolved == working; is != namesWorkingDir(value) {
+				t.Errorf("%q: resolved, %s (%v); named the working directory: %v", value, resolved, err, namesWorkingDir(value))
+			} else if is {
+				named++
+			}
+		}
+		for i := 0; left > 0 && i < len(pieces); i++ {
+			check(value+pieces[i], left-1)
+		}
+	}
+	check("", 5)
+	if named < 100 || total < 1500 {
+		t.Errorf("only %d of %d values name the working directory: too few to prove it", named, total)
 	}
 }

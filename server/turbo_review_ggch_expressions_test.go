@@ -269,8 +269,6 @@ func TestGGCH_H15e_ACurrentDirWithAFolderAfterItIsFollowed(t *testing.T) {
 	}
 	t.Cleanup(func() { os.Chdir(old) })
 	resetTestState(dirA) // As TURBO_DIR sets it
-	sitesDirFromEnv = true
-	t.Cleanup(func() { sitesDirFromEnv = false })
 	logs := captureLog(t)
 	if err := updateSettings(false); err != nil {
 		t.Fatal(err)
@@ -278,7 +276,7 @@ func TestGGCH_H15e_ACurrentDirWithAFolderAfterItIsFollowed(t *testing.T) {
 	if !sameDir(sitesDir.Get(), cwd+"sub/") {
 		t.Errorf("the sites directory is %q; expected %q", sitesDir.Get(), cwd+"sub/")
 	}
-	if strings.Contains(logs.String(), "which with TURBO_DIR is another directory") {
+	if strings.Contains(logs.String(), "it is taken for the directory of that file") {
 		t.Errorf("warned as the M of a save: %s", logs.String())
 	}
 }

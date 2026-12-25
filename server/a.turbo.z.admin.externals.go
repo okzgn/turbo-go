@@ -212,7 +212,31 @@ func configSitesDir(raw map[string]map[string]interface{}) (value string, presen
 	return value, present
 }
 
-// unusableSitesDirReason is why such an "M" can't be followed.
+// configLeadsTo is the sites directory that a decoded turbo.config leads to, as its "M" writes it, or "" if it leads to no
+// other: without "M", or with one that is only {TURBO_CURRENT_DIR} or ".", which is what a save writes when Turbo was
+// started from its sites folder, and means the directory of that file. Taken for the working directory of the Turbo that
+// reads it (that of a service, or the one its folder was copied from), it led to where none of its sites has its folder,
+// and setM answered that the directory asked for was set. In a turbo.config that only points to another directory it is
+// the working directory: its own would be no use there (pointsToItself), and it is what setM to it leaves when saving.
+func configLeadsTo(raw map[string]map[string]interface{}) string {
+	value, _ := configSitesDir(raw)
+	if namesWorkingDir(value) && !isSitesDirPointerMap(raw) {
+		return ""
+	}
+	return value
+}
+
+// namesWorkingDir says whether a sites directory, as written, is the working directory itself, named as such:
+// {TURBO_CURRENT_DIR} or ".", also with separators after it. Its path, or a folder of it, isn't.
+func namesWorkingDir(value string) bool {
+	rest, marked := strings.CutPrefix(value, "{"+currentDirPlaceholder+"}")
+	if marked {
+		rest = "./" + rest // Below the working directory, as resolveSitesDir reads it
+	}
+	return rest != "" && filepath.Clean(rest) == "."
+}
+
+// unusableSitesDirReason is why the "M" of a pointer that is there but isn't a directory name can't be followed.
 const unusableSitesDirReason = `which is not the name of a directory: "M" must be a non-empty string (or an integer, read as its digits)`
 
 // unusableSitesDirProblem says why the "M" of a turbo.config that only points to another directory
@@ -254,15 +278,15 @@ func (e configPointerError) Error() string {
 }
 
 // sitesDirChainEnd returns the sites directory that the turbo.config of dir leads to, through its "M" and those of
-// the directories it names, as a reload follows them: dir itself without a turbo.config, or with one that names no
-// other directory. For a chain that sitesDirChainProblem has accepted.
+// the directories it names, as a reload follows them: dir itself without a turbo.config, or with one that leads to no
+// other directory (configLeadsTo). For a chain that sitesDirChainProblem has accepted.
 func sitesDirChainEnd(dir string) string {
 	for hops := 0; hops <= maxSitesDirHops; hops++ {
 		config, err := parseSiteConfig(dir + configFileName)
 		if err != nil || config.raw == nil {
 			return dir
 		}
-		value, _ := configSitesDir(config.raw)
+		value := configLeadsTo(config.raw)
 		if value == "" {
 			return dir
 		}
@@ -284,14 +308,14 @@ func sitesDirChainEnd(dir string) string {
 // follows (counting the redirects already followed). Followed, it emptied the configuration in use (resetSettings)
 // before finding that out, and left the sites with the defaults, their scripts served as text.
 func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string, redirects int, withoutConfigKept bool) error {
-	first, _ := configSitesDir(raw)
+	first := configLeadsTo(raw)
 	whole := !isSitesDirPointerMap(raw)
 	if shown, unusable := unusableSitesDirProblem(raw); unusable {
 		return configPointerError{target: shown, reason: unusableSitesDirReason}
 	}
 	current, currentDir, value, via := raw, baseDir, first, ""
 	visited := []string{baseDir}
-	for ; value != ""; redirects++ { // Without "M" (a pointer without it is an empty configuration), nothing to follow
+	for ; value != ""; redirects++ { // Without "M" (a pointer without it is an empty configuration), or with its own directory, nothing to follow
 		reason := func(what string) configPointerError {
 			if via != "" {
 				what = "and from there it leads to " + via + ", " + what
@@ -336,7 +360,7 @@ func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string,
 			via = shown
 			return reason(unusableSitesDirReason)
 		}
-		value, _ = configSitesDir(current)
+		value = configLeadsTo(current)
 		via = value
 	}
 	return nil
@@ -344,7 +368,7 @@ func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string,
 
 // resolveSitesDir turns a sites directory as written (TURBO_DIR, "M" or setM) into the one Turbo uses:
 // {TURBO_CURRENT_DIR} replaced by the working directory, absolute, clean, with "/" as separator and a single
-// final "/". It is idempotent.
+// final "/". It is idempotent. The "M" of a whole turbo.config that is only that is its own directory: configLeadsTo.
 func resolveSitesDir(value string) (string, error) {
 	if value == "" {
 		return "", errors.New("empty directory")

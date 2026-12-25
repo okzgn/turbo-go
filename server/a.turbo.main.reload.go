@@ -265,21 +265,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	// usable before anything is applied (sitesDirChainProblem). Outside setM, a pointer must lead to a configuration:
 	// applied on its own, it would leave the defaults, the default credentials and an open panel included. One without
 	// "M" ({}, or only "^") points nowhere: it is an empty configuration, loaded as such.
-	// With TURBO_DIR, the "M" of the whole turbo.config of that directory that is {TURBO_CURRENT_DIR} means that
-	// directory, where it was saved when Turbo was started from it: followed, it led to the working directory of the
-	// service (another one, without a turbo.config), where no site has its folder. Only that value, which a save writes:
-	// one with a folder after it ("{TURBO_CURRENT_DIR}/sites") was taken for that directory too, and the folder it names
-	// was never followed. It is followed, as without TURBO_DIR.
-	ownDirMeant := false
-	if readConfig && configErr == nil && config.raw != nil && !following && sitesDirFromEnv && !isSitesDirPointerMap(config.raw) {
-		if value, _ := configSitesDir(config.raw); strings.TrimRight(value, `/\`) == "{"+currentDirPlaceholder+"}" {
-			if resolved, err := resolveSitesDir(value); err == nil && sameDir(baseDir, startDir) && !sameDir(resolved, baseDir) {
-				ownDirMeant = true
-				slog.Warn("The \"M\" of turbo.config is written with {"+currentDirPlaceholder+"}, which with TURBO_DIR is another directory: it is not followed, and the sites directory of TURBO_DIR stays. Saving the configuration writes \"M\" as TURBO_DIR says", "directory", baseDir, "working directory", resolved)
-			}
-		}
-	}
-	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer && !ownDirMeant {
+	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer {
 		if problem := sitesDirChainProblem(config.raw, baseDir, redirects, options.keepWithoutConfig); problem != nil {
 			data, _ := os.ReadFile(baseDir + configFileName) // #nosec G304 -- turbo.config of the sites directory in use, for the message
 			configErr = &configFileError{path: baseDir + configFileName, data: data, err: problem}
@@ -289,8 +275,8 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	// A turbo.config whose "M" names another sites directory is followed without applying it here. A pointer has no
 	// settings. A whole one without a turbo.config there applies there, where its sites are (carried); with one there,
 	// that one applies, after the credentials of this one (inherited), as when this one was applied first.
-	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer && !ownDirMeant {
-		if value, _ := configSitesDir(config.raw); value != "" {
+	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer {
+		if value := configLeadsTo(config.raw); value != "" {
 			resolved, err := resolveSitesDir(value)
 			if err == nil && !sameDir(resolved, baseDir) {
 				beforeFollowing(resolved)
@@ -320,6 +306,10 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 				// again in the next reload
 				configErr = err
 				tryAgain = true
+			}
+		} else if value, _ := configSitesDir(config.raw); value != "" { // Its own directory (configLeadsTo)
+			if workingDir, err := resolveSitesDir(value); err == nil && !sameDir(workingDir, baseDir) {
+				slog.Warn("The \"M\" of turbo.config only names the working directory, as a save writes it when Turbo is started from its sites directory, and this Turbo was started from another one: it is taken for the directory of that file. Saving the configuration writes its path there", "M", value, "directory", baseDir, "working directory", workingDir)
 			}
 		}
 	}
