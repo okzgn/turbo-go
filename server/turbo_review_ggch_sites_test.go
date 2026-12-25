@@ -198,7 +198,7 @@ func TestGGCH_H14_TheDomainIsNoWildcardsWhileItsRootIsKept(t *testing.T) {
 		t.Errorf("a.localhost: %v %v; expected the wildcard's redirection", res, err)
 	}
 	globalMutex.RLock()
-	matched, _, _, _ := detectWildcards("", "localhost")
+	matched, _ := detectWildcards("", "localhost")
 	serving := servingSite("localhost")
 	globalMutex.RUnlock()
 	if matched || serving != "" {

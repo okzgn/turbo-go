@@ -1620,18 +1620,6 @@ func addSite(domain string, folderMade bool) (bool, string) {
 	if problem := newSiteProblem(domain, ""); problem != "" {
 		return false, problem
 	}
-	// A subdomain of another site that serves this name already: one written so ("app" of example.com, for
-	// app.example.com) is the same host twice. One that only a wildcard covers isn't, a wildcard subdomain ("*" of
-	// example.com) or a wildcard site (*.com, *, which took example.com for its root): the name written wins over it
-	// when a request is served, as addSubdomain accepts that wildcard after this site.
-	if matched, labels, _, site := detectWildcards(domain, ""); matched && strings.IndexByte(site, '*') == -1 {
-		if matched, _, _, key := detectWildcards(labels, site); matched && strings.IndexByte(key, '*') == -1 {
-			if key != "" {
-				site = key + "." + site
-			}
-			return false, "Matches site: " + site
-		}
-	}
 	_, domainExisted := sitesMap[domain] // With subdomains and no root: they stay when the root is undone
 	constructSiteLocked(domain, "")
 	if panelHost := panelHostServedBy(domain); panelHost != "" { // undone before anything reaches the disk
@@ -1725,10 +1713,6 @@ func addSubdomain(domain string, subdomain string, folderMade bool) (bool, strin
 	}
 	if problem := newSiteProblem(domain, subdomain); problem != "" {
 		return false, problem
-	}
-	// Domains map keys coincidence detection
-	if matched, _, _, matchedSite := detectWildcards(subdomain+"."+domain, ""); matched && matchedSite != domain {
-		return false, "Matches site: " + matchedSite
 	}
 	constructSiteLocked(domain, subdomain)
 	if panelHost := panelHostServedBy(subdomain + "." + domain); panelHost != "" { // undone before anything reaches the disk

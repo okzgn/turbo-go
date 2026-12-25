@@ -985,12 +985,14 @@ func resolveRequest(overTLS bool, w customNetHttp.ResponseWriter, r *customNetHt
 		}
 	}
 
-	if subdomain == "" && settingsOf(effectiveDomain).rootToWWW {
+	// Through an alias of a wildcard site there is no domain to redirect to (it was "www.*.example.com"): it is served
+	named := strings.IndexByte(domain, '*') == -1
+	if named && subdomain == "" && settingsOf(effectiveDomain).rootToWWW {
 		redir(requestScheme(overTLS), domain, "www", w, r, 301)
 		return nil
 	}
 
-	if subdomain == "www" && settingsOf(effectiveDomain).wwwToRoot {
+	if named && subdomain == "www" && settingsOf(effectiveDomain).wwwToRoot {
 		redir(requestScheme(overTLS), domain, "", w, r, 301)
 		return nil
 	}
@@ -1014,7 +1016,7 @@ func acmeChallengeFilePath(domain string, subdomain string, request *customNetHt
 	if !isChallenge || !acmeToken.MatchString(token) {
 		return ""
 	}
-	wildcardMatch, _, _, wildcardDomain := detectWildcards(subdomain, domain)
+	wildcardMatch, wildcardDomain := detectWildcards(subdomain, domain)
 	if !wildcardMatch {
 		return ""
 	}
@@ -1748,7 +1750,7 @@ func cloneOrNil(values map[string]string) map[string]string {
 
 // siteMatch is the site that serves a request and the names that led to it, each with the placeholder of the
 // rewrites that it fills. The site is named as sitesMap has it, which is where its rewrites are; the host, as the
-// request named it or, for an alias, as its target does.
+// request named it or, for an alias, as its target does: with its "*" when that is a wildcard (servedName).
 type siteMatch struct {
 	siteDomain     string // The site in sitesMap: a domain, or the wildcard that took the host ("*.example.com", "*"). {WILDCARD_DOMAIN}
 	siteSubdomain  string // Its subdomain there: "" for the site itself, a name ("api") or a wildcard ("*", "*.api"). {WILDCARD_SUBDOMAIN}
@@ -1758,11 +1760,20 @@ type siteMatch struct {
 	firstSubdomain string // Its labels before that domain, in the same cases. {FIRST_SUBDOMAIN}
 }
 
+// servedName returns name (the host served, or its domain) or, when it has a "*", the alias that the request named: its
+// target is a wildcard, and no host takes the place of that "*". The redirections went to https://%2A.example.com/.
+func (site siteMatch) servedName(name string) string {
+	if strings.IndexByte(name, '*') == -1 {
+		return name
+	}
+	return joinedSite(site.firstSubdomain, site.firstDomain)
+}
+
 // serve returns the plan to serve the request with the site that resolveRequest found for its host (site, still
 // without its subdomain in sitesMap, which is looked for here), or answers it and returns nil. Callers hold the
 // global read lock.
 func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, acmeChallenge bool) *servePlan {
-	wildcardMatch, _, _, siteSubdomain := detectWildcards(site.subdomain, site.siteDomain)
+	wildcardMatch, siteSubdomain := detectWildcards(site.subdomain, site.siteDomain)
 
 	if !wildcardMatch {
 		reqMsg(responseWriter, 404)

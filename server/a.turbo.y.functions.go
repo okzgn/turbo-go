@@ -253,10 +253,51 @@ func hostNameValid(name string) bool {
 
 // hostExist resolves a host against the configured sites. It returns whether a site matches, the wildcard
 // pattern that matched (empty without wildcard), the subdomain part and the domain part.
-func hostExist(hostHeader string) (bool, string, string, string) {
-	matched, prefix, wildcardHost, site := detectWildcards(hostHeader, "")
-
-	if !matched {
+//
+// The closest name has the host, be it a site's or a subdomain's: the one that is the whole host and then, of the
+// wildcards, the one with the most written after its "*". So the subdomains "foo" and "*.dev" of example.com serve
+// foo.example.com and x.dev.example.com next to the sites *.example.com and dev.example.com, which took them: the site
+// was chosen without looking at the subdomains of the others, and served them as its own, or answered 404. The rest of
+// what is under the name of a site is that site's: 404 when none of its subdomains serves it. www.<site>, redirected to
+// the site, is its name too, unless another has it written.
+func hostExist(hostHeader string) (found bool, pattern string, subdomain string, domain string) {
+	// How close is what was found: twice the bytes of the host that its name has written, and one more if it serves it
+	closest := -1
+	for start := 0; ; { // The site named as the host, as the host without its first label…
+		labels, name, parent := hostHeader[:max(start-1, 0)], hostHeader[start:], ""
+		if dot := strings.IndexByte(name, '.'); dot != -1 {
+			parent = name[dot:] // With its dot
+		}
+		if existWildcards(name, "") {
+			served, key := detectWildcards(labels, name)
+			if served && key == labels {
+				return true, "", labels, name // The whole host: none is closer
+			}
+			closeness := 2 * len(name)
+			if labels == "www" && settingsOf(name).wwwToRoot {
+				closeness = 2 * len(hostHeader)
+			} else if served {
+				closeness += 2*(len(key)-len("*")) + 1
+			}
+			if closeness > closest {
+				found, pattern, subdomain, domain, closest = true, "", labels, name, closeness
+			}
+		}
+		if existWildcards("*"+parent, "") { // Its "*" takes the first label of name
+			closeness := 2 * max(len(parent)-len("."), 0)
+			if served, _ := detectWildcards(labels, "*"+parent); served {
+				closeness++
+			}
+			if closeness > closest {
+				found, pattern, subdomain, domain, closest = true, "*"+parent, labels, name, closeness
+			}
+		}
+		if parent == "" {
+			break
+		}
+		start = len(hostHeader) - len(parent) + len(".")
+	}
+	if !found {
 		upperSubdomains, subdomain, domainName, tld := hostParts(hostHeader)
 		if upperSubdomains != "" {
 			upperSubdomains += "."
@@ -266,11 +307,7 @@ func hostExist(hostHeader string) (bool, string, string, string) {
 		}
 		return false, "", upperSubdomains + subdomain, domainName + tld
 	}
-
-	if wildcardHost != "" { // Filled when a wildcard is detected; site is then the pattern
-		return true, site, prefix, wildcardHost
-	}
-	return true, "", prefix, site
+	return found, pattern, subdomain, domain
 }
 
 // hostServedBySite reports whether a site serves hostHeader, for an alias of that name, which would hide it: the site
@@ -462,50 +499,26 @@ func putWildcards(input ...string) string {
 	return strings.ReplaceAll(input[0], replacement, "*")
 }
 
-// detectWildcards finds what serves hostInput: a site (subdomain empty) or, in the site named by subdomain, one of
-// its subdomains. It returns whether one matched, the labels left before it (the prefix), the host a wildcard
-// matched and the key that matched. A site serves the labels before it as its subdomains; a subdomain serves
-// only its own name, and deeper levels only through a wildcard ("*.api", "*"): "api" doesn't serve x.api.
-func detectWildcards(hostInput string, subdomain string) (bool, string, string, string) {
-	if hostInput == "" && subdomain == "" {
-		return false, "", "", ""
+// detectWildcards finds the subdomain of a site that serves the labels before its name, and returns its key: the one
+// written so or, of the wildcards that cover them, the one with the most labels written. A subdomain serves only its own
+// name, and deeper levels only through a wildcard ("*.api", "*"): "api" doesn't serve x.api. No labels is the domain
+// itself, which only its root ("") serves, never a wildcard: while the root was kept without its @ (its subdomains
+// still served), "*" served the domain, with its rewrites.
+func detectWildcards(labels string, site string) (bool, string) {
+	if existWildcards(labels, site) {
+		return true, labels
 	}
-	if hostInput == "" {
-		// The domain itself: only its root serves it, never a wildcard subdomain, which serves the labels before it.
-		// While the root is kept without its @ (its subdomains still served), "*" served the domain, with its rewrites
-		return existWildcards("", subdomain), "", "", ""
-	}
-	var currentSegment string
-	var prefixSegments string
-	for {
-		dotIdx := strings.IndexByte(hostInput, '.')
-		if dotIdx == -1 {
-			currentSegment = hostInput
-			break
+	for labels != "" {
+		dot := strings.IndexByte(labels, '.')
+		if dot == -1 {
+			return existWildcards("*", site), "*"
 		}
-		currentSegment = hostInput[:dotIdx]
-		hostInput = hostInput[dotIdx+1:]
-
-		if (subdomain == "" || prefixSegments == "") && existWildcards(currentSegment+"."+hostInput, subdomain) {
-			return true, prefixSegments, "", currentSegment + "." + hostInput
-		}
-		if existWildcards("*."+hostInput, subdomain) {
-			return true, prefixSegments, currentSegment + "." + hostInput, "*." + hostInput
-		}
-		if prefixSegments != "" {
-			prefixSegments += "." + currentSegment
-		} else {
-			prefixSegments += currentSegment
+		labels = labels[dot+1:]
+		if existWildcards("*."+labels, site) {
+			return true, "*." + labels
 		}
 	}
-
-	if (subdomain == "" || prefixSegments == "") && existWildcards(hostInput, subdomain) {
-		return true, prefixSegments, "", hostInput
-	}
-	if existWildcards("*", subdomain) {
-		return true, prefixSegments, currentSegment, "*"
-	}
-	return false, "", "", ""
+	return false, ""
 }
 
 func existWildcards(pattern string, domain string) bool {
@@ -1726,7 +1739,7 @@ func servingSite(hostname string) string {
 	if wildcardDomain != "" {
 		domain = wildcardDomain
 	}
-	matched, _, _, subdomainKey := detectWildcards(subdomain, domain)
+	matched, subdomainKey := detectWildcards(subdomain, domain)
 	if !matched {
 		return ""
 	}

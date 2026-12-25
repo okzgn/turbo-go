@@ -270,10 +270,17 @@ var (
 		},
 		"WILDCARD_DOMAIN":    func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string { return site.siteDomain },
 		"WILDCARD_SUBDOMAIN": func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string { return site.siteSubdomain },
-		"DOMAIN":             func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string { return site.domain },
-		"SUBDOMAIN":          func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string { return site.subdomain },
+		"DOMAIN": func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string {
+			return site.servedName(site.domain)
+		},
+		"SUBDOMAIN": func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string {
+			if strings.IndexByte(site.subdomain, '*') != -1 { // Through an alias of a wildcard subdomain, no labels take its place
+				return ""
+			}
+			return site.subdomain
+		},
 		"SITE": func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string {
-			return joinedSite(site.subdomain, site.domain)
+			return site.servedName(joinedSite(site.subdomain, site.domain))
 		},
 		"FIRST_DOMAIN":    func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string { return site.firstDomain },
 		"FIRST_SUBDOMAIN": func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string { return site.firstSubdomain },
