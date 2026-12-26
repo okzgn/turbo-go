@@ -46,6 +46,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"turbo/customNetHttp"
 )
@@ -475,7 +476,7 @@ type panelAction struct {
 const msgSessionEnded = "The session has ended"
 
 // errSessionEnded is msgSessionEnded for the reload of a setM (setSitesDir).
-var errSessionEnded = errors.New(msgSessionEnded)
+var errSessionEnded = errors.New("the session has ended")
 
 // beforeActionApplied runs right before an action takes the global lock to be applied (a hook for tests).
 var beforeActionApplied = func() {}
@@ -2171,22 +2172,55 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	beforeUploadSwap()
 	contentDir := siteDir + publicDirName
 	previousDir := contentDir + previousFolderMark + newSessionToken()[:16]
-	siteGone, dirChanged, sessionEnded := false, false, false
+	siteGone, dirChanged, sessionEnded, held := false, false, false, false
+	var waitsFor fs.FileInfo // The @ that is held
 	var aside string
 	var backErr error
-	withGlobalLock(func() {
-		if sessionEnded = !sessionOpenLocked(action.session); sessionEnded {
-			return
+	swap := func(insist time.Duration) {
+		withGlobalLock(func() {
+			waited := held
+			held = false
+			if sessionEnded = !sessionOpenLocked(action.session); sessionEnded {
+				return
+			}
+			if dirChanged = sitesDir.Get() != baseDir; dirChanged { // setM changes it with this lock held
+				return
+			}
+			if siteGone = !siteExists(domain, subdomain); siteGone {
+				return
+			}
+			current, _ := os.Lstat(contentDir)
+			if waited && !os.SameFile(waitsFor, current) {
+				return // Another upload, that came later, is in place: this one would undo it. err is still why it isn't
+			}
+			aside, err, backErr = swapPublicDir(contentDir, strings.TrimSuffix(stagingDir, "/"), previousDir, publicMode, insist)
+			if held = errors.As(err, &publicDirHeld{}); held {
+				waitsFor = current
+				_ = os.SameFile(waitsFor, waitsFor) // Windows is asked which folder it is when it is first compared: now, not later
+				return
+			}
+			publicSwaps.Add(1) // Once it ends: a look of checkSites made meanwhile says nothing
+		})
+	}
+	// On Windows, @ stays where it is while something of it is open. No request starts while the lock is held, so what is
+	// being sent to the visitors, if it is short, ends while the first try insists. What takes longer (a large file, a
+	// script that works in its folder, as PHP does), or waits for the lock itself (a script that asks Turbo for a page),
+	// is waited for without the lock, trying now and then. It was tried once: with visitors who read without stopping,
+	// up to half of the uploads were refused, and with a script in use without stopping, all of them.
+	swap(publicDirPatience)
+	for end, took := time.Now().Add(publicDirWait), time.Duration(0); held; {
+		time.Sleep(min(max(publicDirPause, 4*took), time.Until(end))) // On a slow disk too, the lock is free most of the time
+		if action.request.Context().Err() != nil {
+			break // Its client left: who cancels an upload that isn't in place doesn't find it there later
 		}
-		if dirChanged = sitesDir.Get() != baseDir; dirChanged { // setM changes it with this lock held
-			return
+		began := time.Now()
+		if !began.Before(end) {
+			swap(publicDirPatience)
+			break
 		}
-		if siteGone = !siteExists(domain, subdomain); siteGone {
-			return
-		}
-		defer publicSwaps.Add(1) // Once it ends: a look of checkSites made meanwhile says nothing
-		aside, err, backErr = swapPublicDir(contentDir, strings.TrimSuffix(stagingDir, "/"), previousDir, publicMode)
-	})
+		swap(0)
+		took = time.Since(began)
+	}
 	if sessionEnded { // The folder of the upload is removed when it returns, as in the two that follow
 		return 400, msgSessionEnded
 	}
@@ -2217,8 +2251,26 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 }
 
 // publicDirPatience is how long swapPublicDir insists on putting an upload at @ and then, if it can't, on leaving @ as it
-// was: the global lock is held, and every request waits for it (a variable for tests).
+// was, and how long hardUpload has it insist, first and last, on moving an @ that has something open: the global lock is
+// held, and every request waits for it (a variable for tests).
 var publicDirPatience = 300 * time.Millisecond
+
+// publicDirWait is how long hardUpload waits, without the global lock, for what is open in @ to be let go, trying every
+// publicDirPause: as long as an answer may take with the default WT (variables for tests).
+var publicDirWait, publicDirPause = 10 * time.Second, 20 * time.Millisecond
+
+// publicDirHeld is the error of an @ that can't be moved because something of it is open (heldOpen): nothing was
+// changed, and it may be possible at any moment.
+type publicDirHeld struct{ error }
+
+// heldOpen reports whether err is the one with which Windows refuses to move a folder while something of it is open, by
+// Turbo or by any other program: a file in it, or the folder itself, which is that of a process that works in it. It is
+// also that of a folder whose permissions don't let it be moved. The other systems move it all the same.
+func heldOpen(err error) bool {
+	const accessDenied, sharingViolation = syscall.Errno(5), syscall.Errno(32) // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+	var code syscall.Errno
+	return runtime.GOOS == "windows" && errors.As(err, &code) && (code == accessDenied || code == sharingViolation)
+}
 
 // swapPublicDir puts stagingDir, the folder of an upload, in the place of contentDir, the @ of its site, which goes to
 // previousDir. They are two renames, and between them (some 20 µs on Linux, and 3 ms on Windows) there is no @: a script
@@ -2226,10 +2278,11 @@ var publicDirPatience = 300 * time.Millisecond
 // there. Neither the upload could then, nor the @ that it was to replace: the site was left with what the script had made,
 // and the answer said that nothing had changed. Now what either has goes into that folder (pourInto). It insists on each
 // for publicDirPatience: on Windows, a folder can't be moved while someone, an antivirus for one, has a file of it open.
-// With err, the upload isn't in place, and @ is as it was; with backErr too, it isn't, and what it lacks is in
-// previousDir. What was at @ when the upload was given up, if there was something, is left in aside. Callers hold the
-// global lock.
-func swapPublicDir(contentDir string, stagingDir string, previousDir string, mode fs.FileMode) (aside string, err error, backErr error) {
+// On the first rename, that of @, it insists for as long as insist says, and only if that is why it can't be made.
+// With err, the upload isn't in place, and @ is as it was (it wasn't touched if err is a publicDirHeld); with backErr
+// too, it isn't, and what it lacks is in previousDir. What was at @ when the upload was given up, if there was something,
+// is left in aside. Callers hold the global lock.
+func swapPublicDir(contentDir string, stagingDir string, previousDir string, mode fs.FileMode, insist time.Duration) (aside string, err error, backErr error) {
 	place := func(folder string) (err error) {
 		for end := time.Now().Add(publicDirPatience); ; time.Sleep(5 * time.Millisecond) {
 			err = renameFile(folder, contentDir)
@@ -2243,12 +2296,24 @@ func swapPublicDir(contentDir string, stagingDir string, previousDir string, mod
 			}
 		}
 	}
-	if err = renameFile(contentDir, previousDir); err != nil {
-		if _, statErr := os.Lstat(previousDir); statErr != nil { // Otherwise it was moved, though the error says that it wasn't
+	for end := time.Now().Add(insist); ; time.Sleep(5 * time.Millisecond) {
+		if err = renameFile(contentDir, previousDir); err == nil {
+			break
+		}
+		if _, statErr := os.Lstat(previousDir); statErr == nil { // It was moved, though the error says that it wasn't
+			break
+		}
+		if !heldOpen(err) {
 			return "", err, nil
 		}
-	} else if err = place(stagingDir); err == nil {
-		return "", nil, nil
+		if !time.Now().Before(end) {
+			return "", publicDirHeld{err}, nil
+		}
+	}
+	if err == nil {
+		if err = place(stagingDir); err == nil {
+			return "", nil, nil
+		}
 	}
 	aside = contentDir + uploadFolderMark + newSessionToken()[:16]
 	if renameFile(contentDir, aside) != nil {

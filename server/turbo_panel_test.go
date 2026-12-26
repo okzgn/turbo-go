@@ -347,6 +347,9 @@ func TestP_HardUploadUndeletable(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
+		previousWait := publicDirWait // It is waited for, and here it doesn't end
+		defer func() { publicDirWait = previousWait }()
+		publicDirWait = 100 * time.Millisecond
 	} else {
 		os.Chmod(locked, 0500) // no write permission: its entries can't be deleted
 		defer os.Chmod(locked, 0755)

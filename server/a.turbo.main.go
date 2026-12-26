@@ -1926,7 +1926,11 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 			siteErrorMsg(responseWriter, 500)
 			return
 		}
-		opened.close() // The CGI opens the script itself
+		// The script opens its file itself. Neither the file nor @ stays open here while it waits for its slot and runs, and
+		// while its client reads the answer: on Windows a folder can't be moved while something of it is open, and every
+		// upload of the site was refused meanwhile (swapPublicDir), also with a script that had nothing of @ open.
+		opened.close()
+		_ = contentRoot.Close()
 		dynamic(mode, plan.root, rewrittenPath, plan.queryString, executable, vary, responseWriter, request)
 		return
 	}
