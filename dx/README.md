@@ -131,8 +131,8 @@ program, or it is in the `PATH`; from the root of the repository:
 TURBO_DX_LUA="$PWD/dx/target/release/dx-lua" go test -count=1 -run 'TestDXLua' ./server
 ```
 
-The continuous integration of Turbo does both, on Linux, Windows and macOS (without blocking), and builds with Rust
-1.88 too; every week it checks `Cargo.lock` against RustSec's advisories (`cargo deny check advisories`).
+The continuous integration of Turbo does both, on Linux, Windows and macOS (there, in a workflow of its own), and
+builds with Rust 1.88 too; every week it checks `Cargo.lock` against RustSec's advisories (`cargo deny check advisories`).
 
 ## License
 

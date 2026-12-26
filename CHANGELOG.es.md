@@ -277,6 +277,7 @@ Aún no publicada: la versión siguiente a v2.5.5, con lo que encontró una revi
 
 ### En el repositorio
 - **`customNetHttp`, parche P16:** un CGI cuyo cuerpo no se puede leer entero termina antes que su entrada.
+- **La integración continua** fallaba en GitHub por motivos ajenos a Turbo. Tres pruebas contaban con algo que su Windows no hace: negarse a leer un archivo que otro programa tiene abierto solo para sí, y no aceptar nada más de una respuesta que nadie lee. En algunas de sus máquinas de Linux, un programa de GitHub ocupa el puerto 443, que necesitan las pruebas de los puertos reales y de la unidad de systemd: ahora se ejecutan en una red propia, y las primeras líneas de `deploy/real-ports-test.sh` y `deploy/systemd-test.sh` dicen cómo hacerlo en cualquier máquina con los puertos ocupados. (El segundo también quita lo que instaló cuando Turbo no arranca: antes se mataba a sí mismo.) Y GitHub cancela los trabajos de macOS para los que no tiene máquina, lo que daba por fallida toda la ejecución: van en un flujo propio, `macos.yml`.
 
 ## v2.5.5
 

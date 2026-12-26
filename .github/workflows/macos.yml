@@ -1,0 +1,82 @@
+# Turbo's tests on macOS, and those of the workers of the mode dx (dx/), on every push and pull request: apart from
+# ci.yml, which runs every other check. Since November 2026, GitHub has fewer macOS machines than jobs that ask for one
+# (github.com/orgs/community/discussions/211885): it cancels a job that gets none in 15 minutes, before its first step,
+# and gives its whole run as failed, which continue-on-error doesn't avoid. In ci.yml, that hid what the other jobs
+# said. A run of this workflow with a job cancelled like that says nothing of Turbo: run it again at another time.
+# The actions are pinned by commit and nothing is cached, as in ci.yml.
+name: macOS
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  # As ci.yml: a run of main always ends
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  tests:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        run: echo "version=$(sed -n '1s/^go//p' customNetHttp/UPSTREAM)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: go test
+        run: go test -count=1 -timeout 30m ./...
+
+  dx:
+    # The steps of the job dx of ci.yml, which says why each one is as it is, without the format and clippy (Linux's)
+    name: dx (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The Rust of dx/rust-toolchain.toml
+        working-directory: dx
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          rustc --version
+      - name: cargo test
+        working-directory: dx
+        run: cargo test --locked
+      - name: cargo build --release
+        working-directory: dx
+        run: cargo build --locked --release
+      - id: go
+        run: echo "version=$(sed -n '1s/^go//p' customNetHttp/UPSTREAM)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: Turbo's tests with dx-lua
+        run: |
+          program="$PWD/dx/target/release/dx-lua"
+          "$program" --version
+          status=0
+          TURBO_DX_LUA="$program" go test -count=1 -run 'TestDXLua' -v ./server 2>&1 | tee dx.log || status=$?
+          if grep -q -- '--- SKIP' dx.log; then echo "A test was skipped: dx-lua wasn't found"; exit 1; fi
+          expected="$(go test -list '^TestDXLua' ./server | grep -c '^TestDXLua' || true)"
+          passed="$(grep -c '^--- PASS: TestDXLua' dx.log || true)"
+          if [ "$expected" = 0 ] || [ "$passed" != "$expected" ]; then
+            echo "$passed of the $expected tests TestDXLua passed"; exit 1
+          fi
+          exit "$status"

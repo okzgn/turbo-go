@@ -278,6 +278,7 @@ Not published yet: the next version after v2.5.5, with what a review of v2.5.5 f
 
 ### In the repository
 - **`customNetHttp`, patch P16:** a CGI whose body can't be read whole ends before its input does.
+- **The continuous integration** failed on GitHub for reasons that weren't Turbo's. Three tests relied on what its Windows doesn't do: refuse to read a file that another program has open only for itself, and take nothing more of an answer that no one reads. On some of its Linux machines, a program of GitHub's has the port 443, which the tests of the real ports and of the systemd unit need: they run in a network of their own now, and the first lines of `deploy/real-ports-test.sh` and `deploy/systemd-test.sh` say how to do it on any machine whose ports are in use. (The second one also removes what it installed when Turbo doesn't start: it killed itself first.) And GitHub cancels the macOS jobs that it has no machine for, which failed the whole run: they are in a workflow of their own, `macos.yml`.
 
 ## v2.5.5
 

@@ -7,7 +7,9 @@
 #
 # It needs Go (except with TURBO_BIN), curl, openssl, ss and being able to give
 # the binary CAP_NET_BIND_SERVICE with "sudo -n setcap" (without a password).
-# Ports 80 and 443 must be free.
+# Ports 80 and 443 must be free. Where they aren't, it can run in a network of
+# its own, which has only localhost:
+#   sudo unshare --net bash -c 'ip link set lo up && exec sudo -u "$SUDO_USER" env TURBO_BIN=<binary> bash deploy/real-ports-test.sh'
 # It builds the code, starts it in a temporary directory with a site and a
 # self-signed certificate, checks what is seen from outside and deletes it all
 # at the end. It exits with code 1 if a check fails. The checks this system
@@ -48,7 +50,8 @@ for tool in $([ -z "${TURBO_BIN:-}" ] && echo go) curl openssl ss; do
 	command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
 if ss -ltn | grep -qE ':(80|443) '; then
-	echo "Ports 80 or 443 are in use" >&2
+	echo "Ports 80 or 443 are in use:" >&2
+	ss -ltnp | grep -E ':(80|443) ' >&2
 	exit 2
 fi
 

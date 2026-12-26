@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -19,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -922,7 +922,8 @@ func (unread r255Unread) rest() (int64, error) {
 
 // B28: without temporary files, a client that doesn't read can't keep every slot: a request that waits for one gets that
 // of the answer that has waited the longest, of a client with more of them than its share, which is cut. The log says why
-// in both modes: it blamed the client, and said nothing of a worker's answer.
+// in both modes: it blamed the client, and said nothing of a worker's answer. That answer isn't always the first one: some
+// systems (the CI's Windows) take a bit more of one that no one reads, now and then, and it waits since then.
 func TestR255_B28_ARequestGetsItsSlot(t *testing.T) {
 	_, servers := r255ScriptsSite(t)
 	r255Slots(t, 4) // One CGI of each client may wait for it, whoever needs its slot
@@ -948,12 +949,37 @@ func TestR255_B28_ARequestGetsItsSlot(t *testing.T) {
 			}
 		}
 		var answers []r255Unread
-		large := func() { // One after the other: each has waited longer than the next ones
+		// Which answer is each one, and those that were cut
+		number, cut := map[*cgiOutput]int{}, map[int]bool{}
+		// One after the other: each has waited longer than the next ones, unless its system takes more of it
+		large := func() {
 			t.Helper()
-			before := shareOf("127.0.0.1").waiting
+			before := r255Waits()
 			answers = append(answers, r255AskUnread(t, base, r255Large(mode)))
-			if !r255Stalled(int(before) + 1) {
+			if !r255Stalled(len(before) + 1) {
 				t.Fatalf("%s: a large answer that its client doesn't read doesn't wait for it", mode)
+			}
+			for output := range r255Waits() {
+				if _, there := before[output]; !there {
+					number[output] = len(answers)
+				}
+			}
+		}
+		needsOne := func(when string, base string) { // A request while every slot is taken
+			t.Helper()
+			before := r255Waits()
+			page(when, base)
+			after := r255Waits()
+			for output, since := range before {
+				if _, there := after[output]; there {
+					continue
+				}
+				cut[number[output]] = true
+				for other, longer := range after {
+					if longer != 0 && longer < since { // 0: its client takes some of it right now
+						t.Errorf("%s, %s: the answer %d is cut, and the %d has waited %v longer", mode, when, number[output], number[other], time.Duration(since-longer))
+					}
+				}
 			}
 		}
 		for range 4 {
@@ -961,18 +987,21 @@ func TestR255_B28_ARequestGetsItsSlot(t *testing.T) {
 		}
 		time.Sleep(2 * cgiSlotPatience)
 		expect("every slot taken, and no one needs one", 4, 0)
-		page("another client", other)
+		needsOne("another client", other)
 		expect("after its request", 3, 1)
 		page("another client, with a slot free", other)
 		expect("after its second request", 3, 1)
 		large()
-		page("the same client, as those behind a proxy", base)
+		needsOne("the same client, as those behind a proxy", base)
 		expect("after its request", 3, 2)
+		if len(number) != 5 || len(cut) != 2 {
+			t.Errorf("%s: %d answers waited, and %v were cut; expected 5, and 2 of them", mode, len(number), cut)
+		}
 		for i, answer := range answers {
 			got, err := answer.rest()
-			if i < 2 && (err == nil || got >= 16<<20) {
+			if cut[i+1] && (err == nil || got >= 16<<20) {
 				t.Errorf("%s, the answer %d: %d bytes, %v; expected that it was seen cut", mode, i+1, got, err)
-			} else if i >= 2 && (err != nil || got != 16<<20) {
+			} else if !cut[i+1] && (err != nil || got != 16<<20) {
 				t.Errorf("%s, the answer %d: %d bytes, %v; expected its 16 MiB", mode, i+1, got, err)
 			}
 		}
@@ -1030,22 +1059,29 @@ func TestR255_B28_TheLogOfAWorkersAnswerThatWasCut(t *testing.T) {
 	checkCGIOutputsEnded(t)
 }
 
+// r255Waits is since when each answer without a temporary file waits for its client to take some of it: 0, it doesn't.
+func r255Waits() map[*cgiOutput]int64 {
+	cgiOutputSharesMutex.Lock()
+	defer cgiOutputSharesMutex.Unlock()
+	waits := map[*cgiOutput]int64{}
+	for output := range cgiOutputsWithoutFile {
+		waits[output] = output.waitsSince.Load()
+	}
+	return waits
+}
+
 // r255Stalled waits until n CGIs without a temporary file wait for their clients, which take nothing more: the buffers of
 // their connections, which take the first part of an answer that no one reads, are full.
 func r255Stalled(n int) bool {
-	since := func() (all []int64) {
-		cgiOutputSharesMutex.Lock()
-		defer cgiOutputSharesMutex.Unlock()
-		for output := range cgiOutputsWithoutFile {
-			all = append(all, output.waitsSince.Load())
-		}
-		slices.Sort(all)
-		return all
-	}
 	return eventually(10*time.Second, func() bool {
-		before := since()
+		before := r255Waits()
 		time.Sleep(100 * time.Millisecond)
-		return len(before) == n && before[0] != 0 && slices.Equal(before, since())
+		for _, since := range before {
+			if since == 0 {
+				return false
+			}
+		}
+		return len(before) == n && maps.Equal(before, r255Waits())
 	})
 }
 

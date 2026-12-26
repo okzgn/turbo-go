@@ -1,6 +1,7 @@
 # Turbo's continuous integration: the checks of "Checks Before Publishing" in the README, on every push and
 # pull request. Fuzzing runs 15 s per target in three parallel shards (about four minutes); the full fuzzing
-# (1 min per target) and the upgrade test are run by hand before a release, as the README says.
+# (1 min per target) and the upgrade test are run by hand before a release, as the README says. The jobs of macOS
+# are in macos.yml, which says why.
 # The actions are pinned by commit, with their tag in a comment, and setup-go caches nothing: a tag can be
 # moved, and a cache filled by another branch's run could change what a run builds.
 name: CI
@@ -174,26 +175,6 @@ jobs:
         shell: bash
         run: go test -count=1 -timeout 30m ./...
 
-  tests-macos:
-    name: Tests (macOS)
-    runs-on: macos-latest
-    timeout-minutes: 40
-    # Not required yet: 0.turbo.cgi_unix_other.go (macOS and the BSDs) was only built until now. Once it has passed for
-    # two weeks, the line goes and the job counts as the others do.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: go
-        run: echo "version=$(sed -n '1s/^go//p' customNetHttp/UPSTREAM)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ steps.go.outputs.version }}
-          cache: false
-      - name: go test
-        run: go test -count=1 -timeout 30m ./...
-
   dx:
     # The workers of the mode dx (dx/, in Rust): format and clippy, their tests, and Turbo's tests with the dx-lua just
     # built (server/turbo_dx_lua_test.go, which the other jobs skip: they have no dx-lua). Rust comes from the rustup
@@ -202,11 +183,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest] # That of macOS is in macos.yml
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    # As the job tests-macos: the Unix code of macOS isn't required yet
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     defaults:
       run:
         shell: bash
@@ -290,9 +269,16 @@ jobs:
         with:
           go-version: ${{ steps.go.outputs.version }}
           cache: false
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -o "$RUNNER_TEMP/turbo" .
       - name: deploy/real-ports-test.sh
-        # Hosted runners have sudo without a password (for setcap) and the ports 80 and 443 free.
-        run: bash deploy/real-ports-test.sh
+        # Hosted runners have sudo without a password (for unshare and setcap). The test has a network of its own, with
+        # only localhost: some runners have a program of GitHub's on 127.0.0.2:443 (actions/runner-images#15496), and
+        # nothing else can listen on the port 443 of every address there.
+        run: |
+          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u "$SUDO_USER" env TURBO_BIN="$1" bash deploy/real-ports-test.sh' _ "$RUNNER_TEMP/turbo"
 
   systemd:
     name: Reference systemd unit (Linux)
@@ -315,10 +301,11 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/turbo" .
           go build -trimpath -o "$RUNNER_TEMP/dxecho" ./internal/testtools/dxecho
       - name: deploy/systemd-test.sh
-        # Hosted runners have systemd as PID 1, sudo without a password and the ports 80 and 443 free: the script
-        # installs the unit as its comments say, checks it and removes it all. With DXECHO, a worker of the mode dx
-        # too.
-        run: sudo DXECHO="$RUNNER_TEMP/dxecho" bash deploy/systemd-test.sh "$RUNNER_TEMP/turbo"
+        # Hosted runners have systemd as PID 1 and sudo without a password: the script installs the unit as its comments
+        # say, checks it and removes it all. With DXECHO, a worker of the mode dx too. In a network of its own, as the
+        # job real-ports.
+        run: |
+          sudo DXECHO="$RUNNER_TEMP/dxecho" unshare --net bash -c 'ip link set lo up && exec bash deploy/systemd-test.sh "$1"' _ "$RUNNER_TEMP/turbo"
       - name: Journal of the unit
         if: failure()
         run: sudo journalctl -u turbo --no-pager -n 200 || true

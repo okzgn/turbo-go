@@ -18,7 +18,9 @@
 # user, /usr/local/bin/turbo, /home/server, /etc/turbo, a turbo.service unit
 # or its drop-ins in any systemd folder already exist, or drop-ins for every
 # service (service.d), which would change what is tested. It needs curl,
-# openssl and ss. Ports 80 and 443 must be free.
+# openssl and ss. Ports 80 and 443 must be free. Where they aren't, it can run
+# in a network of its own, which has only localhost, and puts the unit in it:
+#   sudo unshare --net bash -c 'ip link set lo up && exec bash deploy/systemd-test.sh <Turbo binary>'
 #
 # With DXECHO=<dxecho binary> (internal/testtools/dxecho, built for Linux), it
 # also installs it as a worker of the mode dx, owned by root outside /home, as
@@ -97,7 +99,8 @@ for dir in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system
 	done
 done
 if ss -ltn | grep -qE ':(80|443) '; then
-	echo "Ports 80 or 443 are in use" >&2
+	echo "Ports 80 or 443 are in use:" >&2
+	ss -ltnp | grep -E ':(80|443) ' >&2
 	exit 2
 fi
 SRC_UNIT="$(cd "$(dirname "$0")" && pwd)/turbo.service"
@@ -161,6 +164,11 @@ PANEL_USER=tester
 PANEL_PASSWORD="$(openssl rand -hex 8)"
 printf 'TURBO_USER=%s\nTURBO_PASSWORD=%s\n' "$PANEL_USER" "$PANEL_PASSWORD" >/etc/turbo/credentials
 cp "$SRC_UNIT" "$UNIT"
+if [ "$(readlink /proc/self/ns/net)" != "$(readlink /proc/1/ns/net)" ]; then
+	echo "== The unit goes to the network of this test, which isn't that of the system"
+	mkdir -p /etc/systemd/system/turbo.service.d
+	printf '[Service]\nNetworkNamespacePath=/proc/%s/ns/net\n' "$$" >/etc/systemd/system/turbo.service.d/network-test.conf
+fi
 systemctl daemon-reload && systemctl enable --now turbo >/dev/null 2>&1
 
 for _ in $(seq 100); do curl -s -o /dev/null http://localhost/ && break; sleep 0.1; done
@@ -231,7 +239,7 @@ EXPOSURE="$(echo "$EXPOSURE_LINE" | grep -oE '[0-9]+\.[0-9]+' | head -1)"
 check "exposure level at most 3.0" "$(awk -v e="${EXPOSURE:-99}" 'BEGIN { print (e + 0 <= 3.0) ? "ok" : e }')" "ok"
 
 echo "== Restart after a crash"
-kill -9 "$PID"
+[ "${PID:-0}" = 0 ] || kill -9 "$PID" # 0, the PID of a Turbo that isn't running, is every process of this test for kill
 if [ -n "$WORKER_PID" ]; then # Its group goes with the cgroup of the unit when systemd restarts it
 	for _ in $(seq 50); do kill -0 "$WORKER_PID" 2>/dev/null || break; sleep 0.1; done
 	check "the worker after the crash of Turbo" "$(kill -0 "$WORKER_PID" 2>/dev/null && echo running || echo ended)" "ended"
