@@ -1,16 +1,64 @@
 diff --git a/1.net.http.server.go b/1.net.http.server.go
-index f79a02f..75e415f 100644
+index f79a02f..501658f 100644
 --- a/1.net.http.server.go
 +++ b/1.net.http.server.go
-@@ -1063,7 +1063,7 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
+@@ -713,6 +713,8 @@ type connReader struct {
+ 	inRead  bool
+ 	aborted bool  // set true before conn.rwc deadline is set to past
+ 	remain  int64 // bytes remaining
++
++	turboCut bool // a read was refused because nothing remained: more was needed. turbo:P14
+ }
+ 
+ func (cr *connReader) lock() {
+@@ -798,7 +800,7 @@ func (cr *connReader) abortPendingRead() {
+ 	cr.rwc.SetReadDeadline(time.Time{})
+ }
+ 
+-func (cr *connReader) setReadLimit(remain int64) { cr.remain = remain }
++func (cr *connReader) setReadLimit(remain int64) { cr.remain, cr.turboCut = remain, false } // turbo:P14
+ func (cr *connReader) setInfiniteReadLimit()     { cr.remain = maxInt64 }
+ func (cr *connReader) hitReadLimit() bool        { return cr.remain <= 0 }
+ 
+@@ -837,6 +839,7 @@ func (cr *connReader) Read(p []byte) (n int, err error) {
+ 		panic("invalid concurrent Body.Read call")
+ 	}
+ 	if cr.hitReadLimit() {
++		cr.turboCut = true // turbo:P14
+ 		cr.unlock()
+ 		return 0, io.EOF
+ 	}
+@@ -1063,7 +1066,7 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
  	}
  	req, err := readRequestLimit(c.bufr, int64(c.server.maxHeaderValueCount()))
  	if err != nil {
 -		if c.r.hitReadLimit() {
-+		if err != errTurboURITooLong && c.r.hitReadLimit() { // turbo:P14: a URI over MUB is 414 however much of the request was read with it
++		if err != errTurboURITooLong && c.r.turboCut { // turbo:P14: only if the limit cut the headers: it may just have been reached, with what comes behind them, and the error is another. A URI over MUB is 414 also when cut
  			return nil, errTooLarge
  		}
  		return nil, err
+@@ -2128,7 +2131,7 @@ func (c *conn) serve(ctx context.Context) {
+ 
+ 				// We purposefully aren't echoing back the transfer-encoding's value,
+ 				// so as to mitigate the risk of cross side scripting by an attacker.
+-				turboConnError(c.rwc, "Unsupported transfer encoding", code) // turbo:P1
++				c.turboRefuse("Unsupported transfer encoding", code) // turbo:P1 turbo:P14
+ 				return
+ 
+ 			case isCommonNetReadError(err):
+@@ -2136,10 +2139,10 @@ func (c *conn) serve(ctx context.Context) {
+ 
+ 			default:
+ 				if v, ok := err.(statusError); ok {
+-					turboConnError(c.rwc, "", v.code) // turbo:P1
++					c.turboRefuse("", v.code) // turbo:P1 turbo:P14
+ 					return
+ 				}
+-				turboConnError(c.rwc, "", StatusBadRequest) // turbo:P1
++				c.turboRefuse("", StatusBadRequest) // turbo:P1 turbo:P14
+ 				return
+ 			}
+ 		}
 diff --git a/a.server.cgi.host.go b/a.server.cgi.host.go
 index a9b2ca6..2fe74fb 100644
 --- a/a.server.cgi.host.go

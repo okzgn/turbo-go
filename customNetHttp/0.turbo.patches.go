@@ -174,6 +174,16 @@ func turboConnError(w io.Writer, detail string, code int) {
 	io.WriteString(w, "HTTP/1.1 "+strconv.Itoa(code)+" "+StatusText(code)+"\r\nContent-Type: "+contentType+"\r\nContent-Length: "+strconv.Itoa(len(body))+"\r\nDate: "+time.Now().UTC().Format(TimeFormat)+"\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: "+turboErrorCSP+"\r\nServer: "+TurboServerName+"\r\nConnection: close\r\n\r\n"+body)
 }
 
+// turboRefuse answers a request that can't be read with its error, and closes
+// the connection as after a 431 or a 414 (closeWriteAndWait) and not at once,
+// as Go does. The client may still be sending (the body, for one), and closing
+// a connection with something unread resets it: a client on Windows loses the
+// answer if it hadn't read it yet. turbo:P14
+func (c *conn) turboRefuse(detail string, code int) {
+	turboConnError(c.rwc, detail, code)
+	c.closeWriteAndWait()
+}
+
 // Limits of the headers a CGI writes: each line and the whole block.
 // turbo:P12
 const (
