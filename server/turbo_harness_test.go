@@ -237,6 +237,7 @@ func notedTestHooks() []testHook {
 		hookOf("beforeSessionRenewal", &beforeSessionRenewal), hookOf("beforeSitesScan", &beforeSitesScan),
 		hookOf("beforeUploadSwap", &beforeUploadSwap), hookOf("certificateFileRead", &certificateFileRead),
 		hookOf("afterUploadFolderMade", &afterUploadFolderMade), hookOf("uploadSessionRenewal", &uploadSessionRenewal),
+		hookOf("publicDirPatience", &publicDirPatience),
 		hookOf("foldNormalizes", &foldNormalizes),
 		hookOf("certificatePairLoad", &certificatePairLoad), hookOf("createTempFile", &createTempFile),
 		hookOf("derivePasswordKey", &derivePasswordKey), hookOf("keptViewCheck", &keptViewCheck),

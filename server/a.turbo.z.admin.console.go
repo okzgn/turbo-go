@@ -1972,8 +1972,9 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 }
 
 // The names of what hardUpload and the deletion of a site leave next to a site's folders while they work:
-// "@.upload-…" (the files of an upload, before they take the place of @), "@.previous-…" (the @ they replace, until
-// it is deleted) and ".turbo-deleted-…" (a site or subdomain being deleted).
+// "@.upload-…" (the files of an upload, before they take the place of @; or, if they can't, what was made there
+// meanwhile), "@.previous-…" (the @ they replace, until it is deleted) and ".turbo-deleted-…" (a site or subdomain being
+// deleted).
 const (
 	uploadFolderMark   = ".upload-"
 	previousFolderMark = ".previous-"
@@ -2068,7 +2069,7 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 			continue
 		}
 		if _, err := os.Lstat(folder + publicDirName); err == nil {
-			slog.Warn("An upload stopped after replacing @ left the previous one aside: delete it once checked", "folder", folder, "previous", strings.Join(previous, ", "))
+			slog.Warn("What was in @ before an upload is still aside: delete it once checked that the site isn't missing any of it", "folder", folder, "previous", strings.Join(previous, ", "))
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -2089,7 +2090,7 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 
 // hardUpload replaces the public folder (@) of a site with the uploaded files, all at once: every name is
 // checked first, the files are written to a folder of their own next to @, and that folder takes the place of @
-// with a rename, holding the global lock and only if the site still exists, so a site deleted meanwhile doesn't
+// (swapPublicDir), holding the global lock and only if the site still exists, so a site deleted meanwhile doesn't
 // come back, and baseDir, the sites directory that siteDir is in, is still the one in use: after a setM meanwhile,
 // the @ replaced was of the directory left, and the answer said "Data uploaded". Until then, @ is left as it was. It
 // returns the status and the message of the response (msgSessionEnded: its session was closed meanwhile).
@@ -2171,6 +2172,8 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	contentDir := siteDir + publicDirName
 	previousDir := contentDir + previousFolderMark + newSessionToken()[:16]
 	siteGone, dirChanged, sessionEnded := false, false, false
+	var aside string
+	var backErr error
 	withGlobalLock(func() {
 		if sessionEnded = !sessionOpenLocked(action.session); sessionEnded {
 			return
@@ -2181,15 +2184,8 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 		if siteGone = !siteExists(domain, subdomain); siteGone {
 			return
 		}
-		defer publicSwaps.Add(1) // With @ back in place: a look of checkSites made meanwhile says nothing
-		if err = os.Rename(contentDir, previousDir); err != nil {
-			return
-		}
-		if err = os.Rename(stagingDir, contentDir); err != nil {
-			if os.Rename(previousDir, contentDir) != nil {
-				slog.Error("hardUpload: can't restore the public directory", "directory", contentDir, "backup", previousDir)
-			}
-		}
+		defer publicSwaps.Add(1) // Once it ends: a look of checkSites made meanwhile says nothing
+		aside, err, backErr = swapPublicDir(contentDir, strings.TrimSuffix(stagingDir, "/"), previousDir, publicMode)
 	})
 	if sessionEnded { // The folder of the upload is removed when it returns, as in the two that follow
 		return 400, msgSessionEnded
@@ -2199,6 +2195,13 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	}
 	if siteGone {
 		return 400, "Site not found"
+	}
+	if aside != "" {
+		slog.Warn("hardUpload: what was made in the public directory while it was being replaced is left aside, until a start of Turbo deletes it", "folder", aside)
+	}
+	if backErr != nil {
+		slog.Error("hardUpload: can't replace the public directory, nor leave it as it was: put back in it what is in the backup", "directory", contentDir, "backup", previousDir, "error", err, "backError", backErr)
+		return 500, "The public directory could not be replaced, nor left as it was: what the site is missing is in " + previousDir + ". Put it back in " + publicDirName
 	}
 	if err != nil { // On Windows, for one, a file of @ that is open
 		slog.Error("hardUpload: can't replace the public directory", "directory", contentDir, "error", err)
@@ -2211,6 +2214,77 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 		return 200, "Data uploaded. Discarded: " + strings.Join(discarded, ", ")
 	}
 	return 200, "Data uploaded"
+}
+
+// publicDirPatience is how long swapPublicDir insists on putting an upload at @ and then, if it can't, on leaving @ as it
+// was: the global lock is held, and every request waits for it (a variable for tests).
+var publicDirPatience = 300 * time.Millisecond
+
+// swapPublicDir puts stagingDir, the folder of an upload, in the place of contentDir, the @ of its site, which goes to
+// previousDir. They are two renames, and between them (some 20 µs on Linux, and 3 ms on Windows) there is no @: a script
+// that is running can make it again ("mkdir -p @/cache"), and a folder doesn't take the name of another one that is
+// there. Neither the upload could then, nor the @ that it was to replace: the site was left with what the script had made,
+// and the answer said that nothing had changed. Now what either has goes into that folder (pourInto). It insists on each
+// for publicDirPatience: on Windows, a folder can't be moved while someone, an antivirus for one, has a file of it open.
+// With err, the upload isn't in place, and @ is as it was; with backErr too, it isn't, and what it lacks is in
+// previousDir. What was at @ when the upload was given up, if there was something, is left in aside. Callers hold the
+// global lock.
+func swapPublicDir(contentDir string, stagingDir string, previousDir string, mode fs.FileMode) (aside string, err error, backErr error) {
+	place := func(folder string) (err error) {
+		for end := time.Now().Add(publicDirPatience); ; time.Sleep(5 * time.Millisecond) {
+			err = renameFile(folder, contentDir)
+			if err != nil && isFolder(folder) && isFolder(contentDir) {
+				if err = pourInto(folder, contentDir); err == nil {
+					os.Chmod(contentDir, mode) // #nosec G104 G302 -- best effort: the public folder of a site, as its previous one
+				}
+			}
+			if err == nil || time.Now().After(end) {
+				return err
+			}
+		}
+	}
+	if err = renameFile(contentDir, previousDir); err != nil {
+		if _, statErr := os.Lstat(previousDir); statErr != nil { // Otherwise it was moved, though the error says that it wasn't
+			return "", err, nil
+		}
+	} else if err = place(stagingDir); err == nil {
+		return "", nil, nil
+	}
+	aside = contentDir + uploadFolderMark + newSessionToken()[:16]
+	if renameFile(contentDir, aside) != nil {
+		aside = ""
+	}
+	backErr = place(previousDir)
+	return aside, err, backErr
+}
+
+// pourInto moves what the folder from has into the folder to, where it replaces what has the same name, except the
+// folders that both have: what is in them goes the same way. With an error, what couldn't be moved is still in from.
+func pourInto(from string, to string) error {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		source, target := from+"/"+entry.Name(), to+"/"+entry.Name()
+		moveErr := renameFile(source, target)
+		if moveErr != nil && isFolder(source) && isFolder(target) {
+			moveErr = pourInto(source, target)
+		}
+		if err == nil { // The others are moved all the same: the more a site has of what it had, the better
+			err = moveErr
+		}
+	}
+	if err == nil {
+		os.Remove(from) // #nosec G104 -- best effort: it has nothing left
+	}
+	return err
+}
+
+// isFolder reports whether path is a folder itself, and not a link to one, whose content isn't to be touched.
+func isFolder(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir()
 }
 
 // writeUploadedFile writes an uploaded file to base+rel, making the folders of rel under base (mkdirUnder).

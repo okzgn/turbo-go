@@ -518,7 +518,7 @@ Turbo does not compress its responses. A site, or a subdomain, with `cfgZ` at `"
 
 ## 9. Physical File Management API (`hardUpload`)
 
-Used to bulk-replace all public files associated with a subdomain/domain. The server writes the new files to a folder of its own next to `@` (`@.upload-<random>`) and then puts it in place of `@` all at once (the previous `@` is `@.previous-<random>` for an instant, and is then removed), so the existing content (subfolders included) is replaced as a whole: until then, `@` is left as it was, and if anything fails, nothing changes.
+Used to bulk-replace all public files associated with a subdomain/domain. The server writes the new files to a folder of its own next to `@` (`@.upload-<random>`) and then puts it in place of `@` all at once (the previous `@` is `@.previous-<random>` for an instant, and is then removed), so the existing content (subfolders included) is replaced as a whole: until then, `@` is left as it was, and if anything fails nothing changes, except in the one case that has its own answer (`"…nor left as it was"`, below).
 
 * **Endpoint:** `POST /admin:inside:hardUpload`
 * **Body Format:** `multipart/form-data`
@@ -539,8 +539,10 @@ Used to bulk-replace all public files associated with a subdomain/domain. The se
   * If `b` comes after a file, HTTP 400 `"The current password (b) must come before the files"`; if it is missing, or the fields before the first file take more than 64 KiB or are malformed, HTTP 400 too (`"Missing data: the current password (b), before the files"`; a body malformed further on still gets `"Invalid parameters"`). A wrong password is answered before the files are read, and the connection is closed.
   * If every name is discarded, HTTP 400 `"No valid file; nothing was changed. Discarded: …"`, and `@` is left as it was.
   * If the site's folder can't take the upload (the folder `@.upload-<random>` can't be created there), HTTP 500 `"Directory inaccessible"`, logged.
-  * If Turbo stops between the two renames, the site is left without `@`: at the next start, before serving, Turbo puts back the `@.previous-<random>` if it is the only one there. A `@.previous-<random>` next to an `@` in place is only warned about.
+  * If Turbo stops between the two renames, the site is left without `@`: at the next start, before serving, Turbo puts back the `@.previous-<random>` if it is the only one there. A `@.previous-<random>` next to an `@` in place is only warned about: before deleting it, see that the site isn't missing any of it.
   * If `@` can't be replaced (on Windows, for example, while a file in it is open), HTTP 400 `"The public directory could not be replaced (open files?); nothing was changed"`; a file that can't be written gives HTTP 500. In both cases `@` is left as it was.
+  * If a script makes `@` again between the two renames (`mkdir -p @/cache`), the uploaded files go into that `@`, and what the script made stays there, unless the upload has a file with that name.
+  * If neither the upload can take the place of `@` nor `@` go back as it was (the disk fails halfway, or another program has a file open), HTTP 500 `"The public directory could not be replaced, nor left as it was: what the site is missing is in <folder>. Put it back in @"`, logged with both reasons. `<folder>` is the `@.previous-<random>`, with everything that the site had or with what couldn't be put back.
   * If the site is deleted during the upload, HTTP 400 `"Site not found"`, and the site does not come back.
   * If no file comes in `f`, HTTP 400 `"No data"`.
 

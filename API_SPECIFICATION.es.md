@@ -518,7 +518,7 @@ Turbo no comprime sus respuestas. Un sitio, o un subdominio, con `cfgZ` en `"1"`
 
 ## 9. API de Gestión Física de Archivos (`hardUpload`)
 
-Utilizado para sustituir masivamente todos los archivos públicos asociados a un subdominio/dominio. El servidor escribe los archivos nuevos en una carpeta propia junto a `@` (`@.upload-<aleatorio>`) y después la pone en lugar de `@` de una vez (la `@` anterior es `@.previous-<aleatorio>` un instante, y después se borra), así que el contenido existente (subcarpetas incluidas) se sustituye entero: hasta entonces, `@` queda como estaba, y si algo falla, no cambia nada.
+Utilizado para sustituir masivamente todos los archivos públicos asociados a un subdominio/dominio. El servidor escribe los archivos nuevos en una carpeta propia junto a `@` (`@.upload-<aleatorio>`) y después la pone en lugar de `@` de una vez (la `@` anterior es `@.previous-<aleatorio>` un instante, y después se borra), así que el contenido existente (subcarpetas incluidas) se sustituye entero: hasta entonces, `@` queda como estaba, y si algo falla no cambia nada, salvo en el único caso que tiene su propia respuesta (`"…nor left as it was"`, más abajo).
 
 * **Endpoint:** `POST /admin:inside:hardUpload`
 * **Formato del Cuerpo:** `multipart/form-data`
@@ -539,8 +539,10 @@ Utilizado para sustituir masivamente todos los archivos públicos asociados a un
   * Si `b` va después de un archivo, HTTP 400 `"The current password (b) must come before the files"`; si falta, o los campos anteriores al primer archivo ocupan más de 64 KiB o están mal formados, HTTP 400 también (`"Missing data: the current password (b), before the files"`; un cuerpo mal formado más adelante sigue recibiendo `"Invalid parameters"`). Una contraseña errónea se responde antes de leer los archivos, y la conexión se cierra.
   * Si se descartan todos los nombres, HTTP 400 `"No valid file; nothing was changed. Discarded: …"`, y `@` queda como estaba.
   * Si la carpeta del sitio no admite la subida (no se puede crear en ella la carpeta `@.upload-<aleatorio>`), HTTP 500 `"Directory inaccessible"`, que se registra.
-  * Si Turbo se para entre los dos renombrados, el sitio queda sin `@`: en el arranque siguiente, antes de servir, Turbo vuelve a poner la `@.previous-<aleatorio>` si es la única que hay. De una `@.previous-<aleatorio>` junto a una `@` en su sitio solo se avisa.
+  * Si Turbo se para entre los dos renombrados, el sitio queda sin `@`: en el arranque siguiente, antes de servir, Turbo vuelve a poner la `@.previous-<aleatorio>` si es la única que hay. De una `@.previous-<aleatorio>` junto a una `@` en su sitio solo se avisa: antes de borrarla, compruebe que al sitio no le falta nada de ella.
   * Si no se puede sustituir `@` (en Windows, por ejemplo, mientras un archivo suyo está abierto), HTTP 400 `"The public directory could not be replaced (open files?); nothing was changed"`; un archivo que no se puede escribir da HTTP 500. En los dos casos `@` queda como estaba.
+  * Si un script vuelve a crear `@` entre los dos renombrados (`mkdir -p @/cache`), los archivos subidos van a esa `@`, y lo que creó el script se queda en ella, salvo que la subida traiga un archivo con ese nombre.
+  * Si ni la subida puede ocupar el lugar de `@` ni `@` volver a quedar como estaba (el disco falla a medias, u otro programa tiene abierto un archivo), HTTP 500 `"The public directory could not be replaced, nor left as it was: what the site is missing is in <carpeta>. Put it back in @"`, que se registra con los dos motivos. `<carpeta>` es la `@.previous-<aleatorio>`, con todo lo que tenía el sitio o con lo que no se pudo devolver.
   * Si el sitio se borra durante la subida, HTTP 400 `"Site not found"`, y el sitio no vuelve a aparecer.
   * Si no llega ningún archivo en `f`, HTTP 400 `"No data"`.
 
