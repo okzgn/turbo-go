@@ -87,8 +87,8 @@ var defaultSettingErrorExceptions = map[string]map[string]map[string]bool{ // Re
 
 var defaultSettingValidators = map[string]map[string]func(...string) (bool, string){ // Default settings check
 	".": {
-		"C": func(args ...string) (bool, string) {
-			if len(args) != 2 {
+		"C": func(args ...string) (bool, string) { // args[2], if given, is the session that asks for it (saveDefaultConfig)
+			if len(args) != 2 && len(args) != 3 {
 				return false, msgMissingData + " for C"
 			}
 			if !passwordMatches(args[1]) {
@@ -99,7 +99,7 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			if schemaRead > configSchema && args[0] != "overwrite" {
 				return false, "turbo.config is from a later version of Turbo (schema " + strconv.Itoa(schemaRead) + "): saving would lose its new settings. To overwrite it, confirm (in the API, a=overwrite)"
 			}
-			if !saveDefaultConfig() {
+			if !saveDefaultConfig(args[2:]...) {
 				return false, "Error saving"
 			}
 			return true, "Configuration saved"

@@ -179,6 +179,30 @@ func initForTest(t testing.TB) string {
 	return dir
 }
 
+// ownAction is an action of the panel from a session opened for it, for the tests that call what applies an action
+// without sending its request.
+func ownAction() *panelAction {
+	const client = "203.0.113.254"
+	var token string
+	withGlobalLock(func() { token = openSessionLocked(client) })
+	return &panelAction{responseWriter: &responseRecorder{}, request: newPanelRequest("/admin:inside:", client+":40000"), session: sessionKey(client, token), renewed: time.Now()}
+}
+
+// What the actions of the panel with the same names apply, each one from a session of its own.
+func setSitesDir(value string, _ string) (bool, string) { return ownAction().setSitesDir(value) }
+
+func addSiteFromPanel(domain string, subdomain string) (bool, string) {
+	return ownAction().addSiteFromPanel(domain, subdomain)
+}
+
+func deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
+	return ownAction().deleteSiteFromPanel(domain, subdomain)
+}
+
+func hardUpload(domain string, subdomain string, baseDir string, siteDir string, files []*customNetHttp.FileHeader) (int, string) {
+	return ownAction().hardUpload(domain, subdomain, baseDir, siteDir, files)
+}
+
 // testHook is a variable of Turbo that the tests change (a function that they replace, a limit or a wait that they
 // move), with how to know that it isn't as it was at the start of the run, and how to leave it so.
 type testHook struct {
@@ -208,7 +232,7 @@ var testHooks []testHook
 
 func notedTestHooks() []testHook {
 	return []testHook{
-		hookOf("beforeConfigRead", &beforeConfigRead),
+		hookOf("beforeActionApplied", &beforeActionApplied), hookOf("beforeConfigRead", &beforeConfigRead),
 		hookOf("beforeFollowing", &beforeFollowing), hookOf("beforeMissingSitesDeleted", &beforeMissingSitesDeleted),
 		hookOf("beforeSessionRenewal", &beforeSessionRenewal), hookOf("beforeSitesScan", &beforeSitesScan),
 		hookOf("beforeUploadSwap", &beforeUploadSwap), hookOf("certificateFileRead", &certificateFileRead),

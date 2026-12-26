@@ -140,7 +140,7 @@ var beforeFollowing = func(target string) {}
 type reloadOptions struct {
 	keepWithoutConfig bool          // Without a turbo.config there, the settings in use stay instead of the defaults
 	ignorePointer     bool          // The start directory chosen with setM: its turbo.config's "M" isn't followed, and a pointer counts as none
-	keepSession       string        // If the credentials change, the session that stays (the one of setM); the others end
+	action            *panelAction  // The setM: it applies only while its session is open, and if the credentials change its client gets a new one
 	carried           *parsedConfig // A whole turbo.config whose "M" names that directory, without turbo.config: applied there
 	// The sites directory to read instead of the one in use, as "M" (or setM) writes it: it becomes the one in use only
 	// when its configuration applies, all at once, and nothing changes otherwise.
@@ -284,7 +284,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 				_, statErr := os.Lstat(resolved + configFileName)
 				pointer, without := isSitesDirPointerMap(config.raw), os.IsNotExist(statErr)
 				next := reloadOptions{
-					target: resolved, targetValue: value, keepSession: options.keepSession, inherited: options.inherited,
+					target: resolved, targetValue: value, action: options.action, inherited: options.inherited,
 					// Without a turbo.config there, the settings just read stay, as setM keeps them, to be written there
 					// with the next save; the defaults would open the panel. A pointer has none: the turbo.config that
 					// its chain was checked with has gone since (errConfigGone).
@@ -359,7 +359,11 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	// answering meanwhile. What the validators look at on the disk was looked at before taking the lock. Moving to
 	// another directory empties what belonged to the one left in the same section.
 	beforeSitesScan()
+	sessionEnded := false
 	withDiskLook(look, func() {
+		if sessionEnded = options.action != nil && !sessionOpenLocked(options.action.session); sessionEnded {
+			return // As every action of the panel (panelAction)
+		}
 		// A panic while the file is applied (a bug of a validator) is recovered by whoever runs the reload, with what
 		// came from the file already emptied: the file isn't noted as read, so the next reload applies it again, whole.
 		// Noted, the sites stayed with the defaults, without their preprocessors, until the file changed.
@@ -418,7 +422,11 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			}
 		}
 		if credentialsInUse() != credentials { // As with setU and setP
-			closeOtherSessions(options.keepSession)
+			if options.action != nil {
+				options.action.renewCredentialsSessionLocked()
+			} else {
+				closeSessionsLocked()
+			}
 		}
 		if sitesDir.Get() == baseDir { // Not the folders of a directory that "M" leaves: they aren't its sites
 			// Where it couldn't be looked at (no site with letters in its name was found: a share that didn't answer),
@@ -446,6 +454,9 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			publishCertificates()
 		}
 	})
+	if sessionEnded {
+		return errSessionEnded
+	}
 	if following {
 		refreshLogFiles(baseDir)
 		slog.Info("Sites directory", "directory", baseDir)

@@ -478,19 +478,27 @@ func indexOrder(configBytes []byte) map[string][]string {
 // first copied to turbo.config.invalid.<date>.bak, and the first time a migrated file is saved, the original
 // is copied to turbo.config.v<schema>.bak. The configuration is read with the global read lock and the files are
 // written without it, holding settingsUpdateMutex instead: two saves don't mix, and no reload runs in between.
-// Callers don't hold the global lock.
-func saveDefaultConfig() bool {
+// session is the one of the setC that asks for it, if any: nothing is saved if it is no longer open once its turn comes
+// (panelAction). Callers don't hold the global lock.
+func saveDefaultConfig(session ...string) bool {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
 	baseDir, pointerValue := sitesDir.Get(), sitesDirValue.Get()
 	var schemaRead int
 	var config string
 	var knownDigest [sha256.Size]byte
+	open := true
 	withReadLock(func() {
+		if open = len(session) == 0 || sessionOpenLocked(session[0]); !open {
+			return
+		}
 		schemaRead = configSchemaRead
 		config = createDefaultConfig(true, false, true)
 		knownDigest = configFileDigest
 	})
+	if !open {
+		return false
+	}
 
 	configPath := baseDir + configFileName
 	editedByHand := false

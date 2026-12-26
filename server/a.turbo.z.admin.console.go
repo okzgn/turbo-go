@@ -406,15 +406,16 @@ func loginRequired(responseWriter customNetHttp.ResponseWriter, request *customN
 
 // sessionStillOpen reports whether the session key is still open. A panel action checks it again once its body has
 // arrived: a session closed meanwhile (Close every session, new credentials, an expiry) applies nothing, however
-// slowly the body came.
-func sessionStillOpen(key string) bool {
-	now := time.Now().Unix()
-	open := false
-	withReadLock(func() {
-		expiry, found := signedInTokens[key]
-		open = found && expiry > now
-	})
+// slowly the body came. And once more when it is applied (panelAction).
+func sessionStillOpen(key string) (open bool) {
+	withReadLock(func() { open = sessionOpenLocked(key) })
 	return open
+}
+
+// sessionOpenLocked is sessionStillOpen for callers that hold the global lock.
+func sessionOpenLocked(key string) bool {
+	expiry, found := signedInTokens[key]
+	return found && expiry > time.Now().Unix()
 }
 
 // renewSession extends a session by sessionLifetime from now, if it is still open: a request that found it
@@ -437,15 +438,11 @@ func renewSession(key string, request *customNetHttp.Request) {
 	})
 }
 
-// closeOtherSessions closes every session but keep (all with ""), after the credentials change. Callers hold the
-// global lock.
-func closeOtherSessions(keep string) {
-	for key := range signedInTokens {
-		if key != keep {
-			delete(signedInTokens, key)
-			delete(sessionDeadlines, key)
-		}
-	}
+// closeSessionsLocked closes every session, with the lock that changes the credentials: an action applied while its
+// session is open was checked against those in use (panelAction). Callers hold the global lock.
+func closeSessionsLocked() {
+	clear(signedInTokens)
+	clear(sessionDeadlines)
 }
 
 // openSessionLocked opens a session for clientIP and returns its token. Callers hold the global lock.
@@ -458,18 +455,73 @@ func openSessionLocked(clientIP string) string {
 	return token
 }
 
-// renewCredentialsSessionLocked closes every session, the one of request too, after the panel's credentials change,
-// and opens a new one for its client, whose token goes in the answer: in the cookie, which the browser replaces, and,
-// for an API client (a request whose session didn't come in the cookie), in the "ok" header. A browser's page
-// doesn't get it there: its scripts can read a header, never the cookie (HttpOnly). A copy of the old token (a cookie
-// stolen from the same IP, which the session of setU or setP kept until now) is then worth nothing. Callers hold the
-// global lock.
-func renewCredentialsSessionLocked(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, viaCookie bool) {
-	closeOtherSessions("")
-	token := openSessionLocked(ipAddr(request.RemoteAddr))
-	responseWriter.Header().Add("Set-Cookie", sessionCookie(token, false, request))
-	if !viaCookie {
-		responseWriter.Header().Set(sessionHeaderName, token)
+// panelAction is an action of the panel on its way to be applied. Its session is looked at when the request comes and
+// once its body has arrived, but before it is applied come its current password (a PBKDF2, and the wait for its turn),
+// what it looks at or writes on the disk, and the wait for the lock. An action whose session was closed in that time was
+// applied all the same: its setP replaced the password that the administrator had just set, and its closeSessions closed
+// the administrator's session and opened one for whoever had been thrown out. So each one is applied with the lock that
+// closes the sessions, and only if its own is still open. That says as much of its password: whatever changes the
+// credentials closes every session with that same lock (closeSessionsLocked).
+type panelAction struct {
+	responseWriter customNetHttp.ResponseWriter
+	request        *customNetHttp.Request
+	session        string    // Its key in signedInTokens
+	viaCookie      bool      // It came in the cookie, not in the "ok" header
+	renewed        time.Time // When it was last renewed: by the request, and then by an upload (keepSession)
+}
+
+// msgSessionEnded is why an action isn't applied when its session is no longer open. Its client gets the answer of a
+// request without a session instead (refused).
+const msgSessionEnded = "The session has ended"
+
+// errSessionEnded is msgSessionEnded for the reload of a setM (setSitesDir).
+var errSessionEnded = errors.New(msgSessionEnded)
+
+// beforeActionApplied runs right before an action takes the global lock to be applied (a hook for tests).
+var beforeActionApplied = func() {}
+
+// whileOpen is check, for the section of the global lock where the action is applied, only if its session is open.
+func (action *panelAction) whileOpen(check func() (bool, string)) func() (bool, string) {
+	beforeActionApplied()
+	return func() (bool, string) {
+		if !sessionOpenLocked(action.session) {
+			return false, msgSessionEnded
+		}
+		return check()
+	}
+}
+
+// lockedCheck is the lockedCheck of what the action applies, while its session is open.
+func (action *panelAction) lockedCheck(check func() (bool, string)) (bool, string) {
+	return lockedCheck(action.whileOpen(check))
+}
+
+// lockedCheckLooking is the lockedCheckLooking of what the action applies, while its session is open.
+func (action *panelAction) lockedCheckLooking(look *diskLook, check func() (bool, string)) (bool, string) {
+	return lockedCheckLooking(look, action.whileOpen(check))
+}
+
+// refused answers an action that wasn't applied: with why (message) or, if its session is no longer open, as a request
+// without one.
+func (action *panelAction) refused(message string) {
+	if !sessionStillOpen(action.session) {
+		loginRequired(action.responseWriter, action.request)
+		return
+	}
+	badReq(action.responseWriter, action.request, message)
+}
+
+// renewCredentialsSessionLocked closes every session, the action's own too, after the panel's credentials change, and
+// opens a new one for its client, whose token goes in the answer: in the cookie, which the browser replaces, and, for
+// an API client (a request whose session didn't come in the cookie), in the "ok" header. A browser's page doesn't get it
+// there: its scripts can read a header, never the cookie (HttpOnly). A copy of the old token (a cookie stolen from the
+// same IP, which the session of setU or setP kept until now) is then worth nothing. Callers hold the global lock.
+func (action *panelAction) renewCredentialsSessionLocked() {
+	closeSessionsLocked()
+	token := openSessionLocked(ipAddr(action.request.RemoteAddr))
+	action.responseWriter.Header().Add("Set-Cookie", sessionCookie(token, false, action.request))
+	if !action.viaCookie {
+		action.responseWriter.Header().Set(sessionHeaderName, token)
 	}
 }
 
@@ -1601,7 +1653,7 @@ func formTextProblem(request *customNetHttp.Request, spanLines func(name string,
 // as delSite and the reloads do, so no reload looks at the disk between the folder and the site (it would take the
 // folder for a site found on disk, with the defaults); making the folder held every request on a slow disk. A site
 // refused at the second check (an alias of its host added meanwhile) has the folders made for it removed.
-func addSiteFromPanel(domain string, subdomain string) (bool, string) {
+func (action *panelAction) addSiteFromPanel(domain string, subdomain string) (bool, string) {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
 	add := func(folderMade bool) (bool, string) {
@@ -1610,7 +1662,7 @@ func addSiteFromPanel(domain string, subdomain string) (bool, string) {
 		}
 		return addSubdomain(domain, subdomain, folderMade)
 	}
-	if applied, message := lockedCheck(func() (bool, string) { return add(false) }); !applied {
+	if applied, message := action.lockedCheck(func() (bool, string) { return add(false) }); !applied {
 		return false, message
 	}
 	folder := sitesDir.Get() + changeWildcards(domain) + "/"
@@ -1622,7 +1674,7 @@ func addSiteFromPanel(domain string, subdomain string) (bool, string) {
 	if siteDirMake(folder+publicDirName+"/", 0755) != nil { // #nosec G301 -- public web content of a site, served by Turbo
 		return false, "Error creating"
 	}
-	applied, message := lockedCheck(func() (bool, string) { return add(true) })
+	applied, message := action.lockedCheck(func() (bool, string) { return add(true) })
 	if !applied {
 		if errors.Is(publicErr, fs.ErrNotExist) {
 			os.Remove(folder + publicDirName) // #nosec G104 -- best effort: empty, made just now
@@ -1674,19 +1726,23 @@ var siteFolderRemove = os.RemoveAll
 // served as text. A subdomain is served while the @ of its site is missing: deleting it deletes it, with its folder. It
 // holds settingsUpdateMutex, as the reloads do (before the global lock): one that had looked at the disk before the
 // folder went brought the site back afterwards, with the defaults.
-func deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
+func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
 	what, name := "Site", domain
 	if subdomain != "" {
 		what, name = "Subdomain", subdomain+"."+domain
 	}
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
-	var exists, kept, configSeen bool
+	var open, exists, kept, configSeen bool
 	withReadLock(func() {
+		open = sessionOpenLocked(action.session)
 		exists = siteExists(domain, subdomain)
 		_, kept = dormantSites[domain][subdomain]
 		configSeen = configFileSeen
 	})
+	if !open { // Its folder is moved without the global lock: from here on, it is being deleted
+		return false, msgSessionEnded, ""
+	}
 	if !exists && !kept {
 		return false, what + " not found", ""
 	}
@@ -1718,7 +1774,13 @@ func deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message
 	default:
 		return false, name + " still has its folder, without its @: its settings stay until the folder is gone. Delete that folder, or put its @ back and delete the site with its files", ""
 	}
-	deleteSite(domain, subdomain) // A site, with its subdomains, active or kept: their folders went with its own
+	if applied, message := action.lockedCheck(func() (bool, string) {
+		deleteSiteLocked(domain, subdomain) // A site, with its subdomains, active or kept: their folders went with its own
+		forgetDormantLocked(domain, subdomain)
+		return true, ""
+	}); !applied {
+		return false, message, ""
+	}
 	if !exists {
 		return true, what + " deleted: Turbo forgets the settings it kept for it (no folder is deleted)", ""
 	}
@@ -1809,6 +1871,8 @@ func currentPasswordOK(responseWriter customNetHttp.ResponseWriter, request *cus
 		serverWriteLogs(denialsLogName, nil, 0, ipAddr(request.RemoteAddr)+" session closed after "+strconv.Itoa(loginMaxFailures)+" wrong current passwords")
 		responseWriter.Header().Set("X-Turbo-Login", "required")
 		badReq(responseWriter, request, "Wrong current password: "+strconv.Itoa(loginMaxFailures)+" in this session, which is closed. Sign in again")
+	case !sessionStillOpen(session): // Closed meanwhile: it may have been compared with the password that replaced it
+		loginRequired(responseWriter, request)
 	default:
 		badReq(responseWriter, request, "Wrong current password")
 	}
@@ -2028,8 +2092,8 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 // with a rename, holding the global lock and only if the site still exists, so a site deleted meanwhile doesn't
 // come back, and baseDir, the sites directory that siteDir is in, is still the one in use: after a setM meanwhile,
 // the @ replaced was of the directory left, and the answer said "Data uploaded". Until then, @ is left as it was. It
-// returns the status and the message of the response.
-func hardUpload(domain string, subdomain string, baseDir string, siteDir string, files []*customNetHttp.FileHeader) (int, string) {
+// returns the status and the message of the response (msgSessionEnded: its session was closed meanwhile).
+func (action *panelAction) hardUpload(domain string, subdomain string, baseDir string, siteDir string, files []*customNetHttp.FileHeader) (int, string) {
 	type upload struct {
 		file *customNetHttp.FileHeader
 		path string
@@ -2089,6 +2153,7 @@ func hardUpload(domain string, subdomain string, baseDir string, siteDir string,
 	}
 	afterUploadFolderMade()
 	for _, file := range uploads {
+		action.keepSession()
 		if err = writeUploadedFile(file.file, stagingDir, file.path); err != nil {
 			// The site deleted meanwhile, its folder moved aside with the upload's in it: the answer of a site that isn't
 			// there, as when it is deleted once the files are written (below), and no error of the server
@@ -2105,8 +2170,11 @@ func hardUpload(domain string, subdomain string, baseDir string, siteDir string,
 	beforeUploadSwap()
 	contentDir := siteDir + publicDirName
 	previousDir := contentDir + previousFolderMark + newSessionToken()[:16]
-	siteGone, dirChanged := false, false
+	siteGone, dirChanged, sessionEnded := false, false, false
 	withGlobalLock(func() {
+		if sessionEnded = !sessionOpenLocked(action.session); sessionEnded {
+			return
+		}
 		if dirChanged = sitesDir.Get() != baseDir; dirChanged { // setM changes it with this lock held
 			return
 		}
@@ -2123,7 +2191,10 @@ func hardUpload(domain string, subdomain string, baseDir string, siteDir string,
 			}
 		}
 	})
-	if dirChanged { // The folder of the upload is removed when it returns, as with a site deleted meanwhile
+	if sessionEnded { // The folder of the upload is removed when it returns, as in the two that follow
+		return 400, msgSessionEnded
+	}
+	if dirChanged { // As with a site deleted meanwhile
 		return 400, "The sites directory changed during the upload: nothing was replaced"
 	}
 	if siteGone {
@@ -2191,25 +2262,29 @@ var beforeUploadSwap = func() {}
 // tests).
 var afterUploadFolderMade = func() {}
 
-// uploadSessionRenewal is how often an upload renews its session while its body arrives.
+// uploadSessionRenewal is how often an upload renews its session while its body arrives and its files are written.
 var uploadSessionRenewal = time.Minute
 
-// sessionKeptBody is the body of an upload whose current password was already checked. While it arrives, its session
-// is renewed as a request renews it (renewSession: one closed meanwhile stays closed, and none lasts beyond
-// sessionMaxLifetime): an upload isn't a session idle, and one that took longer than sessionLifetime to arrive was
-// dropped, once whole, for a session that had expired while it came (sessionStillOpen).
+// keepSession renews the session of an upload, every uploadSessionRenewal, as a request renews it (renewSession: one
+// closed meanwhile stays closed, and none lasts beyond sessionMaxLifetime): an upload isn't a session idle, and one
+// that took longer than sessionLifetime to arrive, or to be written on a slow disk, would be dropped, once whole, for a
+// session that had expired meanwhile.
+func (action *panelAction) keepSession() {
+	if time.Since(action.renewed) >= uploadSessionRenewal {
+		action.renewed = time.Now()
+		renewSession(action.session, action.request)
+	}
+}
+
+// sessionKeptBody is the body of an upload whose current password was already checked: it keeps its session while it
+// arrives.
 type sessionKeptBody struct {
 	io.ReadCloser
-	session string
-	request *customNetHttp.Request
-	renewed time.Time
+	action *panelAction
 }
 
 func (body *sessionKeptBody) Read(p []byte) (int, error) {
-	if time.Since(body.renewed) >= uploadSessionRenewal {
-		body.renewed = time.Now()
-		renewSession(body.session, body.request)
-	}
+	body.action.keepSession()
 	return body.ReadCloser.Read(p)
 }
 
@@ -2241,8 +2316,9 @@ func lockedCheckLooking(look *diskLook, check func() (bool, string)) (bool, stri
 // the global settings, the credentials and the lists in use stay, to be written there with the next save; a
 // pointer in the start directory counts as none, so going back there stays there. With one, it applies whole and
 // the answer says what it changed of where the panel answers and of its credentials. If its "M" leads to another
-// directory, that one is set, and the answer names it.
-func setSitesDir(value string, currentSession string) (bool, string) {
+// directory, that one is set, and the answer names it. If its credentials change, the client of the action gets its new
+// session with them.
+func (action *panelAction) setSitesDir(value string) (bool, string) {
 	resolved, err := resolveSitesDir(value)
 	if err != nil {
 		return false, "Sites directory not found"
@@ -2284,11 +2360,14 @@ func setSitesDir(value string, currentSession string) (bool, string) {
 	}
 	before := current()
 	message := "Sites directory set"
-	options := reloadOptions{target: resolved, targetValue: value, keepWithoutConfig: true, ignorePointer: start, keepSession: currentSession}
+	options := reloadOptions{target: resolved, targetValue: value, keepWithoutConfig: true, ignorePointer: start, action: action}
 	configBytes, readErr := os.ReadFile(resolved + configFileName) // #nosec G304 -- turbo.config of the sites directory chosen by the administrator
 	kept := readErr != nil || start && isSitesDirPointer(configBytes)
 	// The directory is put in use with its configuration, at once (updateSettingsFollowing), or nothing changes.
 	if err = updateSettingsFollowing(true, hops, options); err != nil {
+		if errors.Is(err, errSessionEnded) {
+			return false, msgSessionEnded
+		}
 		slog.Error(configErrorMessage(err, false))
 		return false, "The sites directory is not changed. " + configErrorMessage(err, false)
 	}
@@ -2395,6 +2474,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 	if len(apiPath) < 4 {
 		return false
 	}
+	action := &panelAction{responseWriter: responseWriter, request: request, session: currentSession, viaCookie: viaCookie, renewed: time.Now()}
 	// No saved value may have control characters; a response template may span lines, and so may the expression of a
 	// header or a rewrite. hardUpload reads its multipart body itself.
 	if apiPath != "hardUpload" {
@@ -2446,15 +2526,11 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					return true
 				}
 				if apiPath == "M" { // Nothing of the new directory is read before the password matched
-					credentials := credentialsInUse()
-					if applied, message := setSitesDir(argumentList[0], currentSession); applied {
-						if credentialsInUse() != credentials { // Those of the new directory: as with setU and setP
-							withGlobalLock(func() { renewCredentialsSessionLocked(responseWriter, request, viaCookie) })
-						}
+					if applied, message := action.setSitesDir(argumentList[0]); applied {
 						panelHSTS(responseWriter, request) // The panel's certificate is the one of the new directory, or none
 						respond(responseWriter, message)
 					} else {
-						badReq(responseWriter, request, message)
+						action.refused(message)
 					}
 					return true
 				}
@@ -2479,14 +2555,14 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				}
 
 				if apiPath == "C" { // Saving writes files: it takes the locks itself, without holding the global one meanwhile
-					if applied, message := defaultSettingValidators["."]["C"](argumentList...); applied {
+					if applied, message := defaultSettingValidators["."]["C"](append(argumentList, currentSession)...); applied {
 						respond(responseWriter, message)
 					} else {
-						badReq(responseWriter, request, message)
+						action.refused(message)
 					}
 					return true
 				}
-				applied, message := lockedCheck(func() (bool, string) {
+				applied, message := action.lockedCheck(func() (bool, string) {
 					if problem := panelLimitProblem(apiPath, argumentList[0], request); problem != "" {
 						return false, problem
 					}
@@ -2502,7 +2578,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					}
 					ok, msg := defaultSettingValidators["."][apiPath](argumentList...)
 					if ok && (apiPath == "U" || apiPath == "P") { // New credentials: every session ends, and this client gets a new one
-						renewCredentialsSessionLocked(responseWriter, request, viaCookie)
+						action.renewCredentialsSessionLocked()
 					}
 					if ok && apiPath == "PA" { // Where the panel shares its origin with the sites now, as when turbo.config is read
 						warnPanelOrigin()
@@ -2510,7 +2586,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					return ok, msg
 				})
 				if !applied {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 				} else {
 					respond(responseWriter, message)
 				}
@@ -2568,7 +2644,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					kind = "?"
 				}
 				entries := map[string]interface{}{request.Form["a"][0]: request.Form["b"][0]}
-				applied, message := lockedCheckLooking(look, func() (bool, string) {
+				applied, message := action.lockedCheckLooking(look, func() (bool, string) {
 					// The character replacements may have changed since the password was asked for: the target is
 					// judged again as its validator will read it.
 					if !passwordChecked && externalRewriteTarget(request.Form["b"][0]) {
@@ -2577,7 +2653,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					return subdomainContentCheckers[kind](true, entries, false, request.Form["s"][0], request.Form["d"][0])
 				})
 				if !applied {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 				} else {
 					respond(responseWriter, message)
 				}
@@ -2596,14 +2672,14 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					kind = "&"
 				}
 				argumentValues := map[string]interface{}{request.Form["a"][0]: false}
-				applied, message := lockedCheck(func() (bool, string) {
+				applied, message := action.lockedCheck(func() (bool, string) {
 					if kind == "&" && panelAnswersOn(strings.ToLower(request.Form["a"][0])) { // The panel's host is never a site's
 						return false, "The panel answers on " + request.Form["a"][0] + ": use another host for the panel (PA) or for the alias"
 					}
 					return subdomainContentCheckers[kind](true, argumentValues, false, request.Form["s"][0], request.Form["d"][0])
 				})
 				if !applied {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 				} else {
 					respond(responseWriter, message)
 				}
@@ -2619,9 +2695,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				badReq(responseWriter, request, msgMissingData)
 				return true
 			}
-			applied, message := addSiteFromPanel(request.Form["s"][0], request.Form["d"][0])
+			applied, message := action.addSiteFromPanel(request.Form["s"][0], request.Form["d"][0])
 			if !applied {
-				badReq(responseWriter, request, message)
+				action.refused(message)
 				return true
 			}
 			respond(responseWriter, message)
@@ -2632,9 +2708,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				badReq(responseWriter, request, msgMissingData)
 				return true
 			}
-			applied, message := addSiteFromPanel(request.Form["s"][0], "")
+			applied, message := action.addSiteFromPanel(request.Form["s"][0], "")
 			if !applied {
-				badReq(responseWriter, request, message)
+				action.refused(message)
 				return true
 			}
 			respond(responseWriter, message)
@@ -2660,9 +2736,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 						return true
 					}
 				}
-				applied, message := lockedCheck(func() (bool, string) { return adminAddHandlers[kind](request.Form["s"][0], request.Form["d"][0]) })
+				applied, message := action.lockedCheck(func() (bool, string) { return adminAddHandlers[kind](request.Form["s"][0], request.Form["d"][0]) })
 				if !applied {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 					return true
 				}
 				respond(responseWriter, message)
@@ -2701,11 +2777,11 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					kind = "$"
 				}
 				argumentValues := map[string]interface{}{request.Form["a"][0]: false}
-				applied, message := lockedCheck(func() (bool, string) {
+				applied, message := action.lockedCheck(func() (bool, string) {
 					return subdomainContentDeleters[kind](true, argumentValues, request.Form["s"][0], request.Form["d"][0])
 				})
 				if !applied {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 				} else {
 					respond(responseWriter, message)
 				}
@@ -2721,7 +2797,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				if !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
 					return true
 				}
-				deleted, message, moved := deleteSiteFromPanel(request.Form["s"][0], request.Form["d"][0])
+				deleted, message, moved := action.deleteSiteFromPanel(request.Form["s"][0], request.Form["d"][0])
 				if moved != "" { // Its folder, put aside: deleted without holding the reloads
 					if err := siteFolderRemove(moved); err != nil {
 						slog.Warn("The folder of a deleted site couldn't be removed: delete it by hand", "folder", moved, "error", err)
@@ -2729,7 +2805,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					}
 				}
 				if !deleted {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 					return true
 				}
 				respond(responseWriter, message)
@@ -2751,9 +2827,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				case 'D':
 					kind = "@"
 				}
-				applied, message := lockedCheck(func() (bool, string) { return adminDeleteHandlers[kind](request.Form["s"][0]) })
+				applied, message := action.lockedCheck(func() (bool, string) { return adminDeleteHandlers[kind](request.Form["s"][0]) })
 				if !applied {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 					return true
 				}
 				respond(responseWriter, message)
@@ -2851,7 +2927,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 							}
 						}
 					}
-					applied, message = lockedCheckLooking(look, func() (bool, string) {
+					applied, message = action.lockedCheckLooking(look, func() (bool, string) {
 						// What is saved may have changed since the password was asked for, or not (the look at the disk and
 						// the wait for the lock are in between): judged again as it is applied, as addRewrite does. A
 						// request that needed no password when it came put back the adapter that another had just changed.
@@ -2879,7 +2955,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					return true
 				}
 				if !applied {
-					badReq(responseWriter, request, message)
+					action.refused(message)
 					return true
 				}
 				respond(responseWriter, message)
@@ -2904,7 +2980,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				return true
 			}
 			if passwordChecked {
-				request.Body = &sessionKeptBody{ReadCloser: request.Body, session: currentSession, request: request, renewed: time.Now()}
+				request.Body = &sessionKeptBody{ReadCloser: request.Body, action: action}
 			}
 			// s and d may come in the URL or in the multipart body, which is read only into memory and up to MBB.
 			// A whole site is uploaded at once: up to 10 000 files, each with two headers.
@@ -2956,7 +3032,11 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			if request.Form["d"][0] != "" {
 				siteDir += changeWildcards(request.Form["d"][0]) + "/"
 			}
-			status, message := hardUpload(request.Form["s"][0], request.Form["d"][0], baseDir, siteDir, request.MultipartForm.File["f"])
+			status, message := action.hardUpload(request.Form["s"][0], request.Form["d"][0], baseDir, siteDir, request.MultipartForm.File["f"])
+			if message == msgSessionEnded {
+				action.refused(message)
+				return true
+			}
 			respondStatus(responseWriter, status, message)
 			return true
 
@@ -2967,9 +3047,16 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			if !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
 				return true
 			}
-			withGlobalLock(func() { renewCredentialsSessionLocked(responseWriter, request, viaCookie) })
+			applied, message := action.lockedCheck(func() (bool, string) {
+				action.renewCredentialsSessionLocked()
+				return true, "Every session closed: this one goes on with a new token"
+			})
+			if !applied {
+				action.refused(message)
+				return true
+			}
 			slog.Info("Every session of the panel closed from the panel", "ip", ipAddr(request.RemoteAddr))
-			respond(responseWriter, "Every session closed: this one goes on with a new token")
+			respond(responseWriter, message)
 			return true
 
 		case "sites":

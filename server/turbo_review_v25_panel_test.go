@@ -98,7 +98,7 @@ func TestV25R_S3_ASessionClosedWhileTheBodyCameAppliesNothing(t *testing.T) {
 	base := startServer(t)
 	tok := login(t, base)
 	previous := beforeSessionRenewal
-	beforeSessionRenewal = func() { withGlobalLock(func() { closeOtherSessions("") }) } // After the session was found, before the body is read
+	beforeSessionRenewal = func() { withGlobalLock(func() { closeSessionsLocked() }) } // After the session was found, before the body is read
 	t.Cleanup(func() { beforeSessionRenewal = previous })
 	code, body, _ := reviewPanelPost(t, base, "/admin:inside:addAlias?s=localhost&d=&a=closed.test", tok, nil)
 	beforeSessionRenewal = previous
@@ -337,7 +337,7 @@ func TestV25R_S3_AnUploadWhoseSessionClosedAppliesNothing(t *testing.T) {
 	base := startServer(t)
 	tok := login(t, base)
 	previous := beforeSessionRenewal
-	beforeSessionRenewal = func() { withGlobalLock(func() { closeOtherSessions("") }) } // After the session was found, before the body is read
+	beforeSessionRenewal = func() { withGlobalLock(func() { closeSessionsLocked() }) } // After the session was found, before the body is read
 	t.Cleanup(func() { beforeSessionRenewal = previous })
 	code, body := reviewUpload(t, base, tok, func(form *multipart.Writer) {
 		file, _ := form.CreateFormFile("f", "site/index.html")
