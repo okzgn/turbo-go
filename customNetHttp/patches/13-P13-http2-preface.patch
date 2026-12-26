@@ -1,5 +1,5 @@
 diff --git a/1.net.http.internal.http2.server.go b/1.net.http.internal.http2.server.go
-index 7a498ef..ecaff0d 100644
+index e95a74e..c35318c 100644
 --- a/1.net.http.internal.http2.server.go
 +++ b/1.net.http.internal.http2.server.go
 @@ -52,8 +52,8 @@ import (

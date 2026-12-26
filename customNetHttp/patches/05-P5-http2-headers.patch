@@ -41,7 +41,7 @@ index 9c89294..2ef739b 100644
  		var size uint32
  		if hf.Name == "trailer" {
 diff --git a/1.net.http.internal.http2.server.go b/1.net.http.internal.http2.server.go
-index 6a400a5..543cb4d 100644
+index 6a400a5..d6b157e 100644
 --- a/1.net.http.internal.http2.server.go
 +++ b/1.net.http.internal.http2.server.go
 @@ -487,11 +487,7 @@ func (sc *serverConn) writeSchedIgnoresRFC7540() bool {
@@ -57,3 +57,13 @@ index 6a400a5..543cb4d 100644
  }
  
  func (sc *serverConn) curOpenStreams() uint32 {
+@@ -2123,6 +2119,9 @@ func (sc *serverConn) newWriterAndRequest(st *stream, f *MetaHeadersFrame) (*res
+ 		Path:      f.PseudoValue("path"),
+ 		Protocol:  f.PseudoValue("protocol"),
+ 	}
++	if f.Truncated { // turbo:P5: what the list lacks may be what didn't fit in MHB: 431 (processHeaders), not RST_STREAM
++		turboFillTruncated(&rp)
++	}
+ 
+ 	// extended connect is disabled, so we should not see :protocol
+ 	if disableExtendedConnectProtocol && rp.Protocol != "" {

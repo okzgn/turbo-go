@@ -270,7 +270,7 @@ func TestR255_B18_TheHeadersAreCountedAsOverHTTP2(t *testing.T) {
 	answer := setMHB(5000)
 	_, taken, _ := strings.Cut(answer, "of this very request take ")
 	size, _ := strconv.ParseInt(strings.Split(taken, ",")[0], 10, 64)
-	if answer := setMHB(size); answer != "Maximum header length saved" { // It is raised
+	if answer := setMHB(size); !strings.HasPrefix(answer, "Maximum header length saved") { // It is raised
 		t.Errorf("setMHB, which said that its headers take %d, with a limit of that size: %q", size, answer)
 	}
 	if answer := setMHB(size - 1); answer != expectedTemplate(431, "") {

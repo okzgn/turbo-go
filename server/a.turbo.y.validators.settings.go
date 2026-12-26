@@ -214,7 +214,7 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 				return false, "More than 10240 bytes"
 			}
 			maxURILength.Store(int64(value))
-			return true, "Maximum URI length saved"
+			return true, "Maximum URI length saved" + longURINote()
 		},
 		"MHB": func(args ...string) (bool, string) {
 			if len(args) != 2 {
@@ -237,7 +237,7 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 				return false, "More than 20480 bytes"
 			}
 			maxHeaderBytes.Store(int64(value))
-			return true, "Maximum header length saved"
+			return true, "Maximum header length saved" + longURINote()
 		},
 		"MBB": func(args ...string) (bool, string) {
 			if len(args) != 2 {
@@ -547,6 +547,30 @@ func rateLimitProblem(cisMillis int64, cii int64) string {
 	return ""
 }
 
+// browserHeadersRoom is what the headers of a browser take for MHB besides the URI, as HTTP/2 counts them: some 1,200
+// bytes, and the cookies of the site.
+const browserHeadersRoom = 2048
+
+// headersForLongURIs is the MHB that the longest URIs that MUB allows need, as they count for it too, or 0 if the one in
+// use is enough. With 10240 for MUB and the MHB by default, a browser couldn't use a URI of more than some 4,000 bytes,
+// and nothing said that MHB was the one to raise.
+func headersForLongURIs() int64 {
+	if enough := maxURILength.Load() + browserHeadersRoom; enough > maxHeaderBytes.Load() {
+		return enough
+	}
+	return 0
+}
+
+// longURINote is what the panel adds to its answer when the MUB and the MHB in use don't go together, or "". Neither is
+// refused: they are changed one at a time, and a turbo.config may have had them so for long.
+func longURINote() string {
+	enough := headersForLongURIs()
+	if enough == 0 {
+		return ""
+	}
+	return ". A URI counts for the max. size of headers too (MHB, " + strconv.FormatInt(maxHeaderBytes.Load(), 10) + " bytes): the longest ones allowed (MUB, " + strconv.FormatInt(maxURILength.Load(), 10) + ") may get 431 while it is under " + strconv.FormatInt(enough, 10)
+}
+
 // readTimeProblem reports whether RHT is more than half of RT. RHT at 0 uses RT, and RT at 0 has no limit to be
 // half of.
 func readTimeProblem(rt time.Duration, rht time.Duration) bool {
@@ -574,7 +598,8 @@ func warnUnlimitedTimeouts() {
 
 // enforceSettingInvariants puts back the defaults of the settings that don't meet their conditions with the ones
 // they depend on, once turbo.config is applied: CII (and CIS, if the default CII still doesn't fit it) and RHT
-// (or 0, which uses RT, if the default doesn't fit RT either). Callers hold the global lock.
+// (or 0, which uses RT, if the default doesn't fit RT either). An MUB that leaves too little room in MHB stays: only the
+// log says so. Callers hold the global lock.
 func enforceSettingInvariants() {
 	cisMillis := func() int64 { return serverRequestLimits.CIS.Load() / int64(time.Millisecond) }
 	if problem := rateLimitProblem(cisMillis(), serverRequestLimits.CII.Load()); problem != "" {
@@ -591,5 +616,8 @@ func enforceSettingInvariants() {
 		if limits = serverTimeLimits.Load(); readTimeProblem(limits.RT, limits.RHT) {
 			setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.RHT = 0 }) // Uses RT
 		}
+	}
+	if enough := headersForLongURIs(); enough != 0 {
+		slog.Warn("MHB is little for MUB: the longest URIs, which count for it too, may get 431", "MUB", maxURILength.Load(), "MHB", maxHeaderBytes.Load(), "enough", enough)
 	}
 }

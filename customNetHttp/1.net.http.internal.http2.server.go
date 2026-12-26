@@ -2134,6 +2134,9 @@ func (sc *serverConn) newWriterAndRequest(st *stream, f *MetaHeadersFrame) (*res
 		Path:      f.PseudoValue("path"),
 		Protocol:  f.PseudoValue("protocol"),
 	}
+	if f.Truncated { // turbo:P5: what the list lacks may be what didn't fit in MHB: 431 (processHeaders), not RST_STREAM
+		turboFillTruncated(&rp)
+	}
 
 	// extended connect is disabled, so we should not see :protocol
 	if disableExtendedConnectProtocol && rp.Protocol != "" {

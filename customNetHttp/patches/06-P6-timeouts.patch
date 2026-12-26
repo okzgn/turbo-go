@@ -24,7 +24,7 @@ index 91c60b6..12fbd36 100644
  
  func (s http2ServerConfig) HTTP2Config() http2_Config {
 diff --git a/1.net.http.internal.http2.server.go b/1.net.http.internal.http2.server.go
-index 543cb4d..2015ff1 100644
+index d6b157e..61f6ad7 100644
 --- a/1.net.http.internal.http2.server.go
 +++ b/1.net.http.internal.http2.server.go
 @@ -796,8 +796,12 @@ func (sc *serverConn) serve(conf http2_Config) {

@@ -216,6 +216,31 @@ func turboHTTP2MaxHeaderBytes() uint32 {
 	return uint32(n)
 }
 
+// turboFillTruncated gives a request whose header list was cut, because it
+// doesn't fit in MHB, what every request must have and this one lacks: it may
+// be what was cut (the :path, for one), as nothing is read from there on.
+// Without it, the request was taken for a malformed one, and its stream reset
+// without an answer. Nobody reads what is filled in: such a request only
+// reaches the handler that answers 431 (processHeaders). What did arrive stays
+// as it came, and is still refused if it is wrong. turbo:P5
+func turboFillTruncated(rp *ServerRequestParam) {
+	if rp.Method == "" {
+		rp.Method = "GET"
+	}
+	if rp.Method == "CONNECT" && rp.Protocol == "" { // It has a host, and neither of the other two
+		if rp.Authority == "" {
+			rp.Authority = "truncated"
+		}
+		return
+	}
+	if rp.Scheme == "" {
+		rp.Scheme = "https"
+	}
+	if rp.Path == "" {
+		rp.Path = "/"
+	}
+}
+
 // turboHeadersInBuffer reports whether the header block of the request that
 // starts in the buffer ends within its first limit bytes. With more bytes in
 // the buffer than the limit, the request can only be read if it does. The
