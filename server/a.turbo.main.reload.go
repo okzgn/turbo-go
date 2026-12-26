@@ -370,7 +370,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 				panic(failure)
 			}
 		}()
-		credentials := panelUser.Get() + "\x00" + panelPasswordHash.Get()
+		credentials := credentialsInUse()
 		if following {
 			certificatePublishPaused = true
 			resetSitesLocked()
@@ -417,7 +417,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 				applySiteConfig(*options.carried) // Its "M" names this directory: unchanged
 			}
 		}
-		if panelUser.Get()+"\x00"+panelPasswordHash.Get() != credentials { // As with setU and setP
+		if credentialsInUse() != credentials { // As with setU and setP
 			closeOtherSessions(options.keepSession)
 		}
 		if sitesDir.Get() == baseDir { // Not the folders of a directory that "M" leaves: they aren't its sites

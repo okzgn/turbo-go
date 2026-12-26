@@ -81,6 +81,16 @@ type passwordCheck struct {
 	sum  [32]byte // SHA-256 of hash and password
 }
 
+// panelCredentials are the panel's username and the hash of its password. What changes them does it with the global
+// lock, and closes every session with it.
+type panelCredentials struct{ user, hash string }
+
+// credentialsInUse returns the panel's credentials. Without the global lock they may change right after, and even be
+// one of the old ones and one of the new.
+func credentialsInUse() panelCredentials {
+	return panelCredentials{panelUser.Get(), panelPasswordHash.Get()}
+}
+
 func console(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) bool {
 	prefixLen := len(adminPathPrefix) + 2
 	if len(request.RequestURI) < prefixLen || request.RequestURI[:prefixLen] != "/"+adminPathPrefix+":" {
@@ -597,17 +607,18 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 				reqMsg(responseWriter, 429)
 				return true
 			}
-			loginOK, busy := checkLogin(request.PostForm["u"][0], request.PostForm["p"][0], passwordSlotWait, trustedClient(clientIP))
+			// The default password opens a session only from this machine (O4): a Turbo just installed, or whose unit
+			// lost the file with its credentials, would let anyone who reaches it in.
+			opens := request.PostForm["p"][0] != defaultPanelPassword || localUnproxied(request, clientIP)
+			token, loginOK, busy := signIn(request.PostForm["u"][0], request.PostForm["p"][0], clientIP, opens)
 			if busy {
 				finishLoginAttempt(attempt, false)
 				responseWriter.Header().Set("Retry-After", "2")
 				reqMsg(responseWriter, 503)
 				return true
 			}
-			if loginOK && request.PostForm["p"][0] == defaultPanelPassword && !localUnproxied(request, clientIP) {
-				// The default password opens a session only from this machine (O4): a Turbo just installed, or whose
-				// unit lost the file with its credentials, would let anyone who reaches it in. Not a failure.
-				finishLoginAttempt(attempt, false)
+			if loginOK && !opens {
+				finishLoginAttempt(attempt, false) // Not a failure
 				responseWriter.Header().Set("X-Turbo-Login", "local-only")
 				responseWriter.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				responseWriter.WriteHeader(403)
@@ -617,8 +628,6 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 			if loginOK {
 				finishLoginAttempt(attempt, false)
 				forgetLoginFailures(clientIP)
-				var token string
-				withGlobalLock(func() { token = openSessionLocked(clientIP) })
 				// The browser panel uses the cookie; API clients send the token in the "ok" header, and get it in the
 				// body. A browser's page gets "ok" alone, as renewCredentialsSessionLocked gives it: its scripts can read
 				// the body, never the cookie (HttpOnly). It is known by Sec-Fetch-Site or, where the browser doesn't send
@@ -1297,32 +1306,52 @@ func checkPassword(password string, wait time.Duration, priority bool) (matches 
 	if subtle.ConstantTimeCompare([]byte(password), []byte(internalAuth)) == 1 {
 		return true, false
 	}
-	return derivePasswordCheck(password, wait, true, priority)
+	return passwordMatchesHash(panelPasswordHash.Get(), password, wait, true, priority)
 }
 
-// checkLogin is checkPassword for a login: both the username and the password must match. Only a pair that
-// already matched skips the PBKDF2, so a wrong username costs the same as a wrong password.
-func checkLogin(user string, password string, wait time.Duration, priority bool) (matches bool, busy bool) {
-	userMatches := subtle.ConstantTimeCompare([]byte(user), []byte(panelUser.Get())) == 1
-	hash := panelPasswordHash.Get()
+// signIn checks the credentials of a login of clientIP and, if they match, opens its session and returns its token
+// (not if opens is false: the default password, from elsewhere than this machine). busy is checkPassword's.
+//
+// They must still match when the session opens. A change of the credentials (setU, setP, setM or a reload) closes every
+// session, and a login that had been checked against the old ones opened its own right after: whoever the change was to
+// throw out went on in the panel for up to 12 hours. The session opens with the lock that changes them: if they changed
+// since they were looked at, the login is checked again, as one that comes after the change.
+func signIn(user string, password string, clientIP string, opens bool) (token string, matches bool, busy bool) {
+	for {
+		credentials := credentialsInUse()
+		matches, busy = checkLogin(user, password, credentials, passwordSlotWait, trustedClient(clientIP))
+		if !matches || !opens {
+			return "", matches, busy
+		}
+		withGlobalLock(func() {
+			if credentialsInUse() == credentials {
+				token = openSessionLocked(clientIP)
+			}
+		})
+		if token != "" {
+			return token, true, false
+		}
+	}
+}
+
+// checkLogin is checkPassword for a login, against credentials: both the username and the password must match. Only
+// a pair that already matched skips the PBKDF2, so a wrong username costs the same as a wrong password.
+func checkLogin(user string, password string, credentials panelCredentials, wait time.Duration, priority bool) (matches bool, busy bool) {
+	userMatches := subtle.ConstantTimeCompare([]byte(user), []byte(credentials.user)) == 1
+	hash := credentials.hash
 	sum := sha256.Sum256([]byte(hash + "\x00" + user + "\x00" + password))
 	if last := verifiedLogin.Load(); userMatches && last != nil && last.hash == hash && subtle.ConstantTimeCompare(last.sum[:], sum[:]) == 1 {
 		return true, false
 	}
-	passwordOK, busy := derivePasswordCheck(password, wait, false, priority)
+	passwordOK, busy := passwordMatchesHash(hash, password, wait, false, priority)
 	if passwordOK && userMatches {
 		verifiedLogin.Store(&passwordCheck{hash, sum})
 	}
 	return passwordOK && userMatches, busy
 }
 
-// derivePasswordCheck compares password with panelPasswordHash. With useCache, the last password that matched is
-// accepted without a PBKDF2; with priority, the reserved PBKDF2 slot may be used.
-func derivePasswordCheck(password string, wait time.Duration, useCache bool, priority bool) (matches bool, busy bool) {
-	return passwordMatchesHash(panelPasswordHash.Get(), password, wait, useCache, priority)
-}
-
-// passwordMatchesHash is derivePasswordCheck against hash rather than the hash in use.
+// passwordMatchesHash compares password with hash. With useCache, the last password that matched is accepted without a
+// PBKDF2; with priority, the reserved PBKDF2 slot may be used.
 func passwordMatchesHash(hash string, password string, wait time.Duration, useCache bool, priority bool) (matches bool, busy bool) {
 	// PBKDF2 uses the password as an HMAC key, padded with zeros: "x" and "x\x00" would match the same hash. No
 	// password can have a NUL (the panel rejects control characters, and an environment variable can't hold one).
@@ -2417,9 +2446,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					return true
 				}
 				if apiPath == "M" { // Nothing of the new directory is read before the password matched
-					credentials := panelUser.Get() + "\x00" + panelPasswordHash.Get()
+					credentials := credentialsInUse()
 					if applied, message := setSitesDir(argumentList[0], currentSession); applied {
-						if panelUser.Get()+"\x00"+panelPasswordHash.Get() != credentials { // Those of the new directory: as with setU and setP
+						if credentialsInUse() != credentials { // Those of the new directory: as with setU and setP
 							withGlobalLock(func() { renewCredentialsSessionLocked(responseWriter, request, viaCookie) })
 						}
 						panelHSTS(responseWriter, request) // The panel's certificate is the one of the new directory, or none
