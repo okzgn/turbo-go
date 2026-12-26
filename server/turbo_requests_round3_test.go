@@ -123,7 +123,7 @@ func TestRP3_I1_RewriteQueryWins(t *testing.T) {
 	for query, want := range map[string]string{
 		"role=admin&z=3&%72ole=a;role=b": "z=3&role=user",
 		"z=3;role=admin&y=%41":           "z=3&y=%41&role=user", // ";" separates too, as some CGI libraries take it
-		"role=admin;z=3":                 "z=3&role=user",
+		"role=admin;z=3":                 ";z=3&role=user",      // Not "z=3": who separates by "&" alone, as QUERY(), saw no z (M9)
 		"":                               "role=user",
 		"z=1":                            "z=1&role=user",
 		"rolex=1&ROLE=2&role":            "rolex=1&ROLE=2&role=user",

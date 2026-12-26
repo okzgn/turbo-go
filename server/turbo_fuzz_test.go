@@ -150,14 +150,15 @@ func FuzzRequestHostName(f *testing.F) {
 	})
 }
 
-// R6 D-09: a query without the parameters of another keeps what it doesn't drop, as it was, and drops all of them.
+// R6 D-09: a query without the parameters of another keeps what it doesn't drop, as it was, and drops all of them; and,
+// for who separates them by "&" alone, it has none that wasn't there (review of v2.5.5, M9), but by a name with a ";".
 func FuzzWithoutParametersOf(f *testing.F) {
-	for _, s := range [][2]string{{"a=1&b=2", "b=3"}, {"a=1;b=2&a=3", "a"}, {"%61=1&a=2", "a=0"}, {"", "a"}, {"a=1", ""}, {"&&;", "&"}} {
+	for _, s := range [][2]string{{"a=1&b=2", "b=3"}, {"a=1;b=2&a=3", "a"}, {"%61=1&a=2", "a=0"}, {"", "a"}, {"a=1", ""}, {"&&;", "&"}, {"a=1&b;c", "b"}, {"b[;]=1", "b=2"}} {
 		f.Add(s[0], s[1])
 	}
 	f.Fuzz(func(t *testing.T, query, other string) {
 		kept := withoutParametersOf(query, other)
-		if other == "" && kept != query || len(kept) > len(query) {
+		if other == "" && kept != query || len(kept) > len(query)+strings.Count(query, ";") {
 			t.Fatalf("withoutParametersOf(%q, %q) = %q", query, other, kept)
 		}
 		names := map[string]bool{}
@@ -167,6 +168,15 @@ func FuzzWithoutParametersOf(f *testing.F) {
 		for _, parameter := range strings.FieldsFunc(kept, func(r rune) bool { return r == '&' || r == ';' }) {
 			if names[queryParameterName(parameter)] {
 				t.Fatalf("withoutParametersOf(%q, %q) = %q keeps %q", query, other, kept, parameter)
+			}
+		}
+		sent := map[string]bool{"": true}
+		for _, parameter := range strings.Split(query, "&") {
+			sent[queryParameterName(parameter)] = true
+		}
+		for _, parameter := range strings.Split(kept, "&") {
+			if !sent[queryParameterName(parameter)] && !strings.HasPrefix(parameter, ";") {
+				t.Fatalf("withoutParametersOf(%q, %q) = %q has %q, which the query hadn't", query, other, kept, parameter)
 			}
 		}
 	})

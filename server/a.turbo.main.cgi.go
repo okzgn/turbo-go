@@ -34,6 +34,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,36 +44,85 @@ import (
 	"turbo/customNetHttp"
 )
 
-// withoutParametersOf is query without the parameters that other sets, by their decoded names; "&" and ";" both
-// separate them, as some CGI libraries take ";" too. What is left keeps its bytes, separators and order.
+// clientParameters is query, the client's, as a script gets it through a rewrite whose target has the query set, which
+// goes after it: without the parameters that a script could take for one of set's, and with no more of them than leave
+// set's among the first maxQueryParameters, those that a preprocessor reads. After 1000 of the client's, the rewrite's
+// weren't there for the script (review of v2.5.5, B3). What the client sends after its first maxQueryParameters doesn't
+// take the place of those dropped before it: QUERY() doesn't read it, and the guard of an expression let through one
+// value of a parameter and PHP got another.
+func clientParameters(query string, set string) string {
+	if set == "" {
+		return query
+	}
+	query = withoutParametersOf(firstParameters(query, maxQueryParameters), set)
+	return firstParameters(query, maxQueryParameters-1-strings.Count(set, "&"))
+}
+
+// firstParameters is query with no more than its first most parameters, which "&" separates for the preprocessors. One
+// with no more than that stays as it came, with its empty ones, which are counted here (Node's qs does) and read by none.
+func firstParameters(query string, most int) string {
+	if strings.Count(query, "&") < most {
+		return query
+	}
+	var kept []string
+	for parameter := range strings.SplitSeq(query, "&") {
+		if parameter != "" && len(kept) < most {
+			kept = append(kept, parameter)
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
+// withoutParametersOf is query without the parameters that a script could take for one that other sets, by their
+// decoded names: the same one, or one that PHP keeps in the same place (phpSamePlace), as "user.role" for "user_role" and
+// "role[]" for "role". "&" separates them, and for some CGI libraries ";" too. For the others, and for QUERY(), what
+// comes after a ";" is part of the parameter before it, and stays so: when what is left of a parameter has another name
+// for them, or one that other sets ("role[;]"), it goes after a ";", which makes it a name that no script reads. It was
+// joined to the parameter before it, or became one that the client hadn't sent, and no guard of an expression had seen
+// it: of "id=1&role;x", QUERY('id') was "1", and the script got "1;x". The rest keeps its bytes and its order.
 func withoutParametersOf(query string, other string) string {
 	if query == "" || other == "" {
 		return query
 	}
-	names := make(map[string]bool)
-	for _, parameter := range strings.FieldsFunc(other, func(r rune) bool { return r == '&' || r == ';' }) {
-		names[queryParameterName(parameter)] = true
-	}
-	var kept strings.Builder
-	dropped, start := false, 0
-	for i := 0; i <= len(query); i++ {
-		if i < len(query) && query[i] != '&' && query[i] != ';' {
-			continue
-		}
-		if parameter := query[start:i]; parameter != "" && names[queryParameterName(parameter)] {
-			dropped = true
-		} else if parameter != "" {
-			if kept.Len() > 0 {
-				kept.WriteByte(query[start-1]) // The separator before it
+	names, variables := make(map[string]bool), make(map[string][][]string)
+	for parameter := range strings.SplitSeq(other, "&") {
+		for _, part := range append(strings.Split(parameter, ";"), parameter) { // For who separates by ";" and who doesn't
+			if part == "" {
+				continue
 			}
-			kept.WriteString(parameter)
+			name := queryParameterName(part)
+			names[name] = true
+			if variable, _ := phpParameterName(name); variable != "" { // PHP ignores the others
+				variables[variable] = append(variables[variable], phpArrayKeys(name))
+			}
 		}
-		start = i + 1
 	}
-	if !dropped {
+	isSet := func(parameter string) bool {
+		if parameter == "" {
+			return false
+		}
+		name := queryParameterName(parameter)
+		variable, _ := phpParameterName(name)
+		return names[name] || slices.ContainsFunc(variables[variable], func(keys []string) bool {
+			return phpSamePlace(keys, phpArrayKeys(name))
+		})
+	}
+	var kept []string
+	changed := false
+	for parameter := range strings.SplitSeq(query, "&") {
+		left := strings.Join(slices.DeleteFunc(strings.Split(parameter, ";"), isSet), ";")
+		if left != "" && (isSet(left) || queryParameterName(left) != queryParameterName(parameter)) {
+			left = ";" + left
+		}
+		if left != "" {
+			kept = append(kept, left)
+		}
+		changed = changed || left != parameter
+	}
+	if !changed {
 		return query
 	}
-	return kept.String()
+	return strings.Join(kept, "&")
 }
 
 // queryParameterName is the name of a parameter of a query ("name=value", or the name alone), decoded as a script reads
@@ -247,7 +297,7 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 	// The client's query goes first, without the parameters that the rewrite's query sets, and the rewrite's after it:
 	// an application gets the rewrite's value whether it reads the first of a repeated parameter (Python's parse_qs,
 	// Perl's CGI.pm) or the last (PHP). Only the last was the rewrite's.
-	clientQuery := withoutParametersOf(request.URL.RawQuery, queryString)
+	clientQuery := clientParameters(request.URL.RawQuery, queryString)
 	switch {
 	case clientQuery != "" && queryString != "":
 		queryString = clientQuery + "&" + queryString

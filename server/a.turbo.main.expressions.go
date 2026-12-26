@@ -29,6 +29,7 @@ package server
 
 import (
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -260,6 +261,43 @@ func phpParameterName(name string) (variable string, array bool) {
 		name, array = name[:open], true
 	}
 	return phpNameCharacters.Replace(name), array
+}
+
+// phpArrayKeys are the keys with which PHP keeps a parameter in the array phpParameterName says, by its (decoded) name:
+// "b" and "c" for "a[b][c]", "" where it is added at the end ("a[]", "a[ ]"), and none when it's no array. What follows a
+// "]" and isn't another key ("a[b]x", "a[b][x") is ignored.
+func phpArrayKeys(name string) (keys []string) {
+	name, _, _ = strings.Cut(name, "\x00")
+	_, rest, more := strings.Cut(name, "[")
+	for more {
+		key, after, closed := strings.Cut(rest, "]")
+		if !closed {
+			break
+		}
+		if len(key) == 1 && strings.Contains(cSpace, key) {
+			key = ""
+		}
+		keys = append(keys, key)
+		rest, more = strings.CutPrefix(after, "[")
+	}
+	return keys
+}
+
+// phpSamePlace tells whether two parameters of one variable of PHP, with these keys (phpArrayKeys), are in one place of
+// $_GET, or one inside the other, where the last to come replaces the first: "a" and "a[b]" are, "a[b]" and "a[c]"
+// aren't. What "a[]" adds is taken to be at any number, as the parameters before it decide which.
+func phpSamePlace(keys, others []string) bool {
+	for i := range min(len(keys), len(others)) {
+		key, other := keys[i], others[i]
+		if key == "" || other == "" {
+			_, err := strconv.Atoi(key + other)
+			return key == other || err == nil
+		}
+		if key != other {
+			return false
+		}
+	}
+	return true
 }
 
 // Cookie is the value of the cookie name as the preprocessors read the header Cookie, which reaches them as it came

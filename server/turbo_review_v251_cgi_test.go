@@ -92,6 +92,7 @@ func TestR251_CP1_RequestURIIsWhatTheClientAskedFor(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	t.Cleanup(func() { os.Remove(program) })
+	exec.Command(program).Run() // The first run of a program just built can take longer than get waits (an antivirus)
 	os.WriteFile(dir+"localhost/@/app.gocgi", []byte("x"), 0644)
 	globalMutex.Lock()
 	ok, message := subdomainContentCheckers["?"](true, map[string]interface{}{"gocgi": program}, false, "localhost", "")
