@@ -214,12 +214,12 @@ func TestR255_M1_ThePageReadsTheSiteAgainAfterAnError(t *testing.T) {
 		t.Fatal("the page doesn't read the site again after an error")
 	}
 	readAgain := string(page[start:min(start+900, len(page))])
-	for _, expected := range []string{"'/admin:inside:subdomainData' + context.request", "decodeURIComponent(r['E'] || '')", "decodeURIComponent(r['A'] || '')", "['C'] = def.value = (r['C'] || '0'), def.setting(def.value)"} {
+	for _, expected := range []string{"'/admin:inside:subdomainData' + context.request", "decodeURIComponent(r['E'] || '')", "decodeURIComponent(r['A'] || '')", "noteSetting(context, 'C', (r['C'] || '0'))"} {
 		if !strings.Contains(readAgain, expected) {
 			t.Errorf("what the page reads again after an error doesn't have %q:\n%s", expected, readAgain)
 		}
 	}
-	for _, after := range []string{"this.wait.setFalse(), this.readAgain(", "def.wait.setFalse(), def.readAgain("} { // Refused at once, or known by asking for it
+	for _, after := range []string{"this.wait.setFalse(context), this.readAgain(", "def.wait.setFalse(context), def.readAgain("} { // Refused at once, or known by asking for it
 		if !bytes.Contains(page, []byte(after)) {
 			t.Errorf("the page no longer has %q", after)
 		}

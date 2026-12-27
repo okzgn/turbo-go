@@ -279,7 +279,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		HEADERS: '.'
 	});
 	const EXPRESSION_MARK = '=', EXPRESSIONS_HELP = 'https://turbo-server.github.io/#expressions', PREPROCESSOR_MODES_HELP = 'https://turbo-server.github.io/#preprocessor-modes';
-	let tempEditValues = [], charReplacementMap = {}, ambiguousValues = [],
+	let opening = 0, charReplacementMap = {}, ambiguousValues = [],
 		charsReplaceSection, deniedIpsSection, httpCodeResponsesSection, dormantSitesSection,
 		requestLimitsFieldset, siteActionButtonsList, generalSettingsFieldset,
 		addIndexLink, addPreprocessorLink, siteActionButtonsListMoveRef,
@@ -287,7 +287,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		statusMessageEl, mainPanel, siteBreadcrumbLink, deleteSiteOrSubdomainLink,
 		uploadFilesLink, uploadFileInput, addSubdomainLink, addRewriteLink,
 		addMimeLink, addHeaderLink, requestTimingFieldset, requestRateFieldset,
-		addAliasLink, reservedKeysMap, newEntryHandlersByContainer,
+		addAliasLink, reservedKeysMap, entryLists, newEntryHandlersByContainer,
 		generalSettingsDefs, siteSettingsDefs, fieldsetLegendsList, signOutLink, closeSessionsLink, siteEmailLink;
 	function $q(selector, single, root){ return (root || document)[!single ? 'querySelectorAll' : 'querySelector'](selector); }
 	function apiRequest(url, bodyOrOnSuccess, onSuccess, onError, xhr, isSuccessInSecondArg, responseTextOrHandler, handleError, context, requestBody){
@@ -361,10 +361,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		}
 	}
 	function renderKeyValueList(container, dataMap, propertyName, extraArgs, entryKey){
-		for(entryKey in dataMap){
-			if(isReservedKey(entryKey)){ continue; }
-			createKeyValueEntry(container, entryKey, propertyName, dataMap[entryKey], extraArgs);
-		}
+		for(entryKey in dataMap){ createKeyValueEntry(container, entryKey, propertyName, dataMap[entryKey], extraArgs); }
 	}
 	function observeMutations(targetEl, mutationType, callback, observeOptionsOrSubtreeFlag, observerOptions){
 		observerOptions = ((observeOptionsOrSubtreeFlag && typeof observeOptionsOrSubtreeFlag == 'object') ? observeOptionsOrSubtreeFlag : { subtree: (!observeOptionsOrSubtreeFlag ? true : false) }), observerOptions[mutationType] = true,
@@ -395,6 +392,10 @@ document.addEventListener('DOMContentLoaded', function(){
 			if(!clickTarget || clickTarget.nodeName != 'A' || !(hrefValue = clickTarget.href) || (basePathIndex = hrefValue.indexOf(basePath)) == -1){ return; }
 			if((settingKey = hrefValue.slice(basePathIndex + basePath.length)) && settingsDefs[settingKey] && typeof settingsDefs[settingKey] == 'object'){
 				settingsDefs[settingKey].element = clickTarget, dialogQueue = [];
+				// A setting of a site is asked for what is open now, and changes the value that it has now: once the dialogs
+				// are answered, or when the answer comes, something else may be open. What is typed for its extra fields goes
+				// with it (typed, by their param).
+				var context = (settingsDefs[settingKey].siteInfo ? getCurrentContext() : {}), typed = context.typed = {}, currentValue = settingsDefs[settingKey].value;
 
 				if(settingsDefs[settingKey].extra){
 					settingsDefs[settingKey].extra = (settingsDefs[settingKey].extra && typeof settingsDefs[settingKey].extra == 'object' ? settingsDefs[settingKey].extra : {});
@@ -402,7 +403,7 @@ document.addEventListener('DOMContentLoaded', function(){
 						extraQueryString = '', emptyActions = [], emptyPassword = '';
 						for(extraFieldKey in settingsDefs[settingKey].extra){
 							extraFieldDef = settingsDefs[settingKey].extra[extraFieldKey];
-							extraFieldDef.tmpValue = (extraFieldDef.value || ''); // What this site has now, not what was typed for another one
+							typed[extraFieldDef.param] = (extraFieldDef.value || ''); // What it has now, if it isn't asked
 							if(!(settingsDefs[settingKey].extra && typeof settingsDefs[settingKey].extra == 'object') || !extraFieldDef.param || (typeof extraFieldDef.stateFn == 'function' && extraFieldDef.stateFn.call(settingsDefs, settingsDefs[settingKey], settingsDefs[settingKey].value, extraFieldDef.value))){ continue; }
 							(function(extraFieldDef){
 								if(extraFieldDef.choice){
@@ -429,9 +430,9 @@ document.addEventListener('DOMContentLoaded', function(){
 											if(!extraFieldDef.passwordOnChange || promptValue == (extraFieldDef.value || '')){ return; }
 											step.next = { type: 'prompt', secret: true, required: true, abortOnCancel: true, text: extraFieldDef.passwordOnChange, okFn: function(z, password){ (emptied ? (emptyPassword = password) : (extraQueryString += '&b=' + encodeURIComponent(password))); }, next: step.next };
 										};
-										if(promptValue){ return (extraFieldDef.tmpValue = (extraFieldDef.secret ? '' : promptValue), extraQueryString += '&' + extraFieldDef.param + '=' + encodeURIComponent(extraFieldDef.literal ? promptValue : applyCharReplacements(promptValue)), askPassword(o)); }
+										if(promptValue){ return (typed[extraFieldDef.param] = (extraFieldDef.secret ? '' : promptValue), extraQueryString += '&' + extraFieldDef.param + '=' + encodeURIComponent(extraFieldDef.literal ? promptValue : applyCharReplacements(promptValue)), askPassword(o)); }
 										if(extraFieldDef.value && extraFieldDef.emptyConfirm){ // Emptied: ask before dropping the saved value
-											o.next = { type: 'confirm', text: extraFieldDef.emptyConfirm, abortOnCancel: true, okFn: function(c){ extraFieldDef.tmpValue = '', emptyActions.push(extraFieldDef.emptyAction), askPassword(c, true); }, next: o.next };
+											o.next = { type: 'confirm', text: extraFieldDef.emptyConfirm, abortOnCancel: true, okFn: function(c){ typed[extraFieldDef.param] = '', emptyActions.push(extraFieldDef.emptyAction), askPassword(c, true); }, next: o.next };
 										}
 									}
 								});
@@ -455,30 +456,22 @@ document.addEventListener('DOMContentLoaded', function(){
 					text: ((typeof settingsDefs[settingKey].text == 'function' ? settingsDefs[settingKey].text.call(settingsDefs[settingKey], settingsDefs[settingKey].value) : settingsDefs[settingKey].text) || settingsDefs[settingKey].element.dataset.text || (clickTarget.innerText + ((!settingsDefs[settingKey].element.dataset.postfix && !settingsDefs[settingKey].postfix) ? '' : (' ' + (settingsDefs[settingKey].element.dataset.postfix || settingsDefs[settingKey].postfix))) + ':')),
 					value: (settingsDefs[settingKey].value || ''),
 					okFn: function(o, dialogSteps, send){
-						if(dialogSteps = (typeof settingsDefs[settingKey].valueFn != 'function' ? (!isConfirmType ? (settingsDefs[settingKey].literal ? dialogSteps : applyCharReplacements(dialogSteps)) : '1') : settingsDefs[settingKey].valueFn.call(settingsDefs[settingKey], settingsDefs[settingKey].value, dialogSteps))){
+						if(dialogSteps = (typeof settingsDefs[settingKey].valueFn != 'function' ? (!isConfirmType ? (settingsDefs[settingKey].literal ? dialogSteps : applyCharReplacements(dialogSteps)) : '1') : settingsDefs[settingKey].valueFn.call(settingsDefs[settingKey], currentValue, dialogSteps))){
 							send = function(){
-								// The answer of a site's setting is noted in that site: if another one is open by then, only the
-								// message is shown, and that site is read again when it is opened (elsewhereNow)
-								var sentContext = getCurrentContext(), elsewhereNow = function(){
-									if(!settingsDefs[settingKey].siteInfo || getCurrentContext().request == sentContext.request){ return false; }
-									if(mainPanel.loaded){ (delete mainPanel.loaded[sentContext.domain]), (delete mainPanel.loaded[sentContext.subdomain + '.' + sentContext.domain]); }
-									return true;
-								};
-								apiRequest((hrefValue + (!settingsDefs[settingKey].siteInfo ? '?' : (sentContext.request + '&')) + 'a=' + encodeURIComponent(dialogSteps) + (!extraQueryString ? '' : extraQueryString)),
+								apiRequest((hrefValue + (!settingsDefs[settingKey].siteInfo ? '?' : (context.request + '&')) + 'a=' + encodeURIComponent(dialogSteps) + (!extraQueryString ? '' : extraQueryString)),
 								function(r){
-									statusMessageEl.dataset.ok = r;
-									if(elsewhereNow()){ return; }
-									settingsDefs[settingKey].value = (!settingsDefs[settingKey].emptyValue ? dialogSteps : ''),
-									(typeof settingsDefs[settingKey].ok != 'function' ? void(0) : settingsDefs[settingKey].ok.call(settingsDefs[settingKey], clickTarget, hrefValue));
+									sayFor(context, 'ok', r);
+									if(!settingsDefs[settingKey].siteInfo){ settingsDefs[settingKey].value = (!settingsDefs[settingKey].emptyValue ? dialogSteps : ''); } // That of a site is noted by its ok, in the site it was asked for
+									(typeof settingsDefs[settingKey].ok != 'function' ? void(0) : settingsDefs[settingKey].ok.call(settingsDefs[settingKey], context, dialogSteps));
 								},
-								function(hrefValue, httpStatus){ statusMessageEl.dataset[httpStatus === 'WAIT' ? 'ok' : 'error'] = hrefValue /* WAIT (202): in progress, not an error */, (typeof settingsDefs[settingKey].bad != 'function' || elsewhereNow() ? void(0) : settingsDefs[settingKey].bad.call(settingsDefs[settingKey], clickTarget, hrefValue, httpStatus)); });
+								function(e, httpStatus){ sayFor(context, (httpStatus === 'WAIT' ? 'ok' : 'error') /* WAIT (202): in progress, not an error */, e), (typeof settingsDefs[settingKey].bad != 'function' ? void(0) : settingsDefs[settingKey].bad.call(settingsDefs[settingKey], context, e, httpStatus)); });
 							};
 							if(settingsDefs[settingKey].repeat){ // Typed twice: a slip in a hidden field left the panel with a password that nobody knew
 								o.next = { type: 'prompt', secret: true, required: true, abortOnCancel: true, text: settingsDefs[settingKey].repeat, okFn: function(y, again){ if(again !== dialogSteps){ return (statusMessageEl.dataset.error = 'The two passwords are different: nothing was changed'); } send(); } };
 								return;
 							}
 							if(!emptyActions || !emptyActions.length){ return send(); }
-							apiRequest(emptyActions[0] + getCurrentContext().request + '&a=' + (!emptyPassword ? '' : '&b=' + encodeURIComponent(emptyPassword)), send, function(e){ statusMessageEl.dataset.error = e; }); // A saved value emptied first (back to webroot: cfgA with an empty value, which needs the current password)
+							apiRequest(emptyActions[0] + context.request + '&a=' + (!emptyPassword ? '' : '&b=' + encodeURIComponent(emptyPassword)), send, function(e){ sayFor(context, 'error', e); }); // A saved value emptied first (back to webroot: cfgA with an empty value, which needs the current password)
 						}
 					}
 				});
@@ -521,7 +514,6 @@ document.addEventListener('DOMContentLoaded', function(){
 		for(charKey in charReplacementMap){ tokens.push(charReplacementMap[charKey].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), chars[charReplacementMap[charKey]] = charKey; }
 		return (!tokens.length ? inputValue : inputValue.replace(new RegExp(tokens.join('|'), 'g'), function(token){ return chars[token]; }));
 	}
-	function resetTempEditValues(){ tempEditValues = []; }
 	function showRootActions(site){ // The actions and aliases of a site's root: none while the root is kept without its @, and its subdomains are listed alone. In a subdomain's view (no site given), those of the subdomain
 		if(!site || site['']){ (delete siteActionButtonsList.dataset.isHidden), (delete addAliasLink.parentNode.dataset.isHidden); }
 		else { siteActionButtonsList.dataset.isHidden = '', addAliasLink.parentNode.dataset.isHidden = ''; }
@@ -532,6 +524,44 @@ document.addEventListener('DOMContentLoaded', function(){
 		if(mainPanel.dataset.activeSite){ context.site = mainPanel.dataset.activeSite, context.domain = mainPanel.dataset.activeSite, context.subdomain = '', context.request = ('?s=' + encodeURIComponent(context.domain) + '&d='); }
 		if(subdomainPanel.dataset.activeSubdomain){ context.site = (subdomainPanel.dataset.activeSubdomain + '.' + context.site), context.subdomain = subdomainPanel.dataset.activeSubdomain, context.request += encodeURIComponent(context.subdomain); }
 		return context;
+	}
+	// What is asked for a site, or a subdomain, is noted there when the answer comes: context is what was open when it was
+	// asked for, and by then another one may be open. The entries were added to the lists of the one open by then, and
+	// one deleted took away the one of its name there.
+	// isOpen says whether it is still the one open, siteOf and subdomainOf are what the panel has read of it (nothing if
+	// it was deleted since), and sayFor shows the message, with its name if it isn't the one open.
+	function isOpen(context){ return getCurrentContext().request == context.request; }
+	function siteOf(context, site){
+		$q('a', 0, sitesListSection).forEach(function(a){ if(a.site && a.site._.name == context.domain){ site = a.site; } });
+		return site;
+	}
+	function subdomainOf(context, site){ return ((site = siteOf(context)) ? site[context.subdomain] : void(0)); }
+	function sayFor(context, kind, message){ statusMessageEl.dataset[kind] = (!context.site || isOpen(context) ? '' : context.site + ': ') + message; }
+	// renderEntries draws a list of a subdomain (entryLists) from what the panel has of it.
+	function renderEntries(kind, subdomain){ kind = entryLists[kind], clearAndRender(kind.addLink.nextElementSibling, (subdomain || {})[kind.key], kind.render, kind.args, 1); }
+	// noteEntry notes what the server has done with an entry of a subdomain: its new value or, without one, that it is
+	// gone. The list on the screen is drawn again if that subdomain is the one open. edited is the entry that was
+	// changed, if it isn't a new one: with another name, the old one is still there, and it is offered to delete it.
+	function noteEntry(context, kind, name, value, edited, subdomain, entries, key){
+		if(!(subdomain = subdomainOf(context)) || !(entries = subdomain[entryLists[kind].key])){ return; }
+		if(value == null){ delete entries[name]; }
+		else {
+			// The server replaced the header of that name in any capitals: so does the list. With the name compared as
+			// written, editing cache-control into Cache-Control offered to delete cache-control, which the server took for
+			// Cache-Control, still shown here
+			if(kind == 'header' && (key = sameNameIgnoringCase(entries, name)) != null && key != name){ delete entries[key]; }
+			entries[name] = value;
+		}
+		if(!isOpen(context)){ return; }
+		renderEntries(kind, subdomain);
+		if(edited && edited.name != name && Object.prototype.hasOwnProperty.call(entries, edited.name)){ edited.deleteBtn.click(); }
+	}
+	// noteSetting notes a setting of a subdomain (escaped, as the server sends them), and shows it if it is the one open.
+	// It returns the subdomain.
+	function noteSetting(context, settingKey, value, subdomain){
+		if((subdomain = subdomainOf(context)) && subdomain[CONFIG_KEYS.SITE_CONFIG]){ subdomain[CONFIG_KEYS.SITE_CONFIG][settingKey] = encodeURIComponent(value); }
+		if(isOpen(context)){ siteSettingsDefs[settingKey].value = value, (typeof siteSettingsDefs[settingKey].setting != 'function' ? 0 : siteSettingsDefs[settingKey].setting(value)); }
+		return subdomain;
 	}
 	function toggleSiteSubdomainView(subdomainEl, isSiteMode){
 		if(!isSiteMode){
@@ -615,19 +645,24 @@ document.addEventListener('DOMContentLoaded', function(){
 			}
 		}, function(){ (isRetry ? statusMessageEl.dataset.error = 'Reload the page' : loadInitialData(1)); });
 	}
-	function loadSiteSubdomains(siteEntry, isRetry){
-		apiRequest.call(parseProxyResponse, ('/admin:inside:subdomains?s=' + encodeURIComponent(siteEntry.site._.name)), function(a, b){
+	// What is read opens if nothing else has been opened, closed or asked about what is open since it was clicked (opening
+	// counts them). A slower answer opened its site over the one that was open by then, also under a dialog, which then
+	// acted on the other site; and a subdomain, inside another site.
+	function loadSiteSubdomains(siteEntry, isRetry, asked){
+		asked = opening, apiRequest.call(parseProxyResponse, ('/admin:inside:subdomains?s=' + encodeURIComponent(siteEntry.site._.name)), function(a, b){
+			if(asked != opening){ return; }
 			if(typeof (a = parseJsonResponse(a)) == 'string'){ return (statusMessageEl.dataset.error = a); }
 			siteEntry.site = Object.assign(siteEntry.site, a), mainPanel.loaded[siteEntry.site._.name] = 1,
 			mainPanel.dataset.activeSite = siteEntry.site._.name, mainPanel.site = siteEntry.site;
-		}, function(a){ (isRetry ? statusMessageEl.dataset.error = a : loadSiteSubdomains(siteEntry, 1)); });
+		}, function(a){ (asked != opening ? 0 : (isRetry ? statusMessageEl.dataset.error = a : loadSiteSubdomains(siteEntry, 1))); });
 	}
-	function loadSubdomainData(subdomainEntry, isRetry){
-		apiRequest.call(parseProxyResponse, ('/admin:inside:subdomainData?s=' + encodeURIComponent(mainPanel.dataset.activeSite) + '&d=' + encodeURIComponent(subdomainEntry.site._.name)), function(a, b){
+	function loadSubdomainData(subdomainEntry, isRetry, asked){
+		asked = opening, apiRequest.call(parseProxyResponse, ('/admin:inside:subdomainData?s=' + encodeURIComponent(mainPanel.dataset.activeSite) + '&d=' + encodeURIComponent(subdomainEntry.site._.name)), function(a, b){
+			if(asked != opening){ return; }
 			if(typeof (a = parseJsonResponse(a)) == 'string'){ return (statusMessageEl.dataset.error = a); }
 			subdomainEntry.site = Object.assign(subdomainEntry.site, a), mainPanel.loaded[subdomainEntry.site._.name + '.' + mainPanel.dataset.activeSite] = 1,
 			subdomainPanel.subdomain = subdomainEntry.site, subdomainPanel.dataset.activeSubdomain = subdomainEntry.site._.name;
-		}, function(a){ (isRetry ? statusMessageEl.dataset.error = a : loadSubdomainData(subdomainEntry, 1)); });
+		}, function(a){ (asked != opening ? 0 : (isRetry ? statusMessageEl.dataset.error = a : loadSubdomainData(subdomainEntry, 1))); });
 	}
 	function detectAuthError(responseText){ return (!responseText ? 'Try again' : null); } // The missing session comes in X-Turbo-Login, never in the content
 	function parseResponse(text, status){
@@ -659,7 +694,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			siteInfo: true,
 			text: getToggleLabel,
 			valueFn: toggleValue,
-			ok: function(a, b){ a = getCurrentContext(), b = mainPanel.site[a.subdomain], b[CONFIG_KEYS.SITE_CONFIG][settingKey] = this.value, this.setting(this.value); },
+			ok: function(context, value){ noteSetting(context, settingKey, value); },
 			setting: function(a, b, c){
 				b = getCurrentContext(), c = b.subdomain && b.subdomain != 'www', updateToggleButtonText.call(this, a);
 				if(a != '0' || c){ siteSettingsDefs[pairedSettingKey].element.parentNode.dataset.isHidden = '' }
@@ -706,7 +741,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		return (unixTimestamp <= nowMs ? 0 : unixTimestamp - nowMs);
 	}
 	function showDialog(dialogType, dialogConfig, buttonsWrapperSpan, cancelButton, okButton, messageParagraph, textInput, articleEl, contentDiv, assignKey, isPromptType){
-		isPromptType = dialogType == 'prompt',
+		(!mainPanel.dataset.activeSite ? 0 : opening++), isPromptType = dialogType == 'prompt',
 		articleEl = document.createElement('article'), articleEl.setAttribute('role', 'dialog'), articleEl.setAttribute('aria-modal', 'true'), document.body.appendChild(articleEl),
 		contentDiv = document.createElement('div'), articleEl.appendChild(contentDiv),
 		buttonsWrapperSpan = document.createElement('span'), contentDiv.appendChild(buttonsWrapperSpan),
@@ -863,10 +898,20 @@ document.addEventListener('DOMContentLoaded', function(){
 		[CONFIG_KEYS.INDEXES]: {},
 		[CONFIG_KEYS.REWRITES]: {}
 	}),
+	// The lists of entries of a subdomain: the link that adds one, right before its list, the key of its data, and how its
+	// entries are drawn
+	entryLists = {
+		alias: { addLink: addAliasLink, key: CONFIG_KEYS.ALIASES, render: renderSimpleEntries },
+		rewrite: { addLink: addRewriteLink, key: CONFIG_KEYS.REWRITES, render: renderKeyValueList, args: ['rewrite'] },
+		mime: { addLink: addMimeLink, key: CONFIG_KEYS.MIME_TYPES, render: renderKeyValueList, args: ['mime'] },
+		header: { addLink: addHeaderLink, key: CONFIG_KEYS.HEADERS, render: renderKeyValueList, args: ['header', function(a, b){ return { name: b, content: a } }] },
+		preprocessor: { addLink: addPreprocessorLink, key: CONFIG_KEYS.PREPROCESSORS, render: renderKeyValueList, args: ['preprocessor'] },
+		index: { addLink: addIndexLink, key: CONFIG_KEYS.INDEXES, render: renderSimpleEntries, args: ['index', '#'] }
+	},
 	newEntryHandlersByContainer = {
 		'sec-subdomains': function handleNewSubdomainEntry(container, newLinkEl){
 			mainPanel.site[newLinkEl.site._.name] = newLinkEl.site, newLinkEl.onclick = function(event){
-				event.preventDefault();
+				event.preventDefault(), opening++;
 				if(!mainPanel.loaded[this.site._.name + '.' + mainPanel.dataset.activeSite]){ return loadSubdomainData(this); }
 				subdomainPanel.subdomain = this.site, subdomainPanel.dataset.activeSubdomain = this.site._.name;
 			};
@@ -876,49 +921,49 @@ document.addEventListener('DOMContentLoaded', function(){
 				event.preventDefault(), context = getCurrentContext(), triggerEl = this, aliasValue = triggerEl.alias;
 				showDialog('confirm', {
 					text: 'Delete the alias "' + aliasValue + '" of "' + context.site + '"?',
-					okFn: function(){ nameAsSent(aliasValue), apiRequest((triggerEl.href + '&s=' + encodeURIComponent(context.domain) + '&d=' + encodeURIComponent(context.subdomain)), function(r){ statusMessageEl.dataset.ok = r, container.removeChild(newLinkEl), (delete mainPanel.site[context.subdomain][CONFIG_KEYS.ALIASES][aliasValue]); }, function(e){ statusMessageEl.dataset.error = e; }); }
+					okFn: function(){ nameAsSent(aliasValue), apiRequest((triggerEl.href + '&s=' + encodeURIComponent(context.domain) + '&d=' + encodeURIComponent(context.subdomain)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'alias', aliasValue); }, function(e){ sayFor(context, 'error', e); }); }
 				});
 			};
 		},
 		'box-rewrites': function handleNewRewriteEntry(container, newLinkEl, deleteBtn, fromOrName, toOrContent){
 			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delRewrite'), fromOrName = newLinkEl.rewrite.from, toOrContent = newLinkEl.rewrite.to,
-			deleteBtn.onclick = function(event){
-				event.preventDefault();
-			showDialog('confirm', { text: 'Delete the rewrite "' + fromOrName + '" to "' + shortValue(toOrContent) + '"?', okFn: function(){ apiRequest((deleteBtn.href + getCurrentContext().request + '&a=' + encodeURIComponent(applyCharReplacements(fromOrName))), function(r){ statusMessageEl.dataset.ok = r, (delete subdomainPanel.subdomain[CONFIG_KEYS.REWRITES][fromOrName]), container.removeChild(newLinkEl), container.removeChild(deleteBtn), resetTempEditValues(); }, function(e){ statusMessageEl.dataset.error = e, resetTempEditValues(); }); }});
-			}, newLinkEl.onclick = function(event){ event.preventDefault(), tempEditValues[0] = fromOrName, tempEditValues[1] = toOrContent, addRewriteLink.onclick.call(this); };
+			deleteBtn.onclick = function(event, context){
+				event.preventDefault(), context = getCurrentContext();
+				showDialog('confirm', { text: 'Delete the rewrite "' + fromOrName + '" to "' + shortValue(toOrContent) + '"?', okFn: function(){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(fromOrName))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'rewrite', fromOrName); }, function(e){ sayFor(context, 'error', e); }); }});
+			}, newLinkEl.onclick = function(event){ event.preventDefault(), addRewriteLink.onclick(null, { name: fromOrName, value: toOrContent, deleteBtn: deleteBtn }); };
 		},
 		'box-mime': function handleNewMimeEntry(container, newLinkEl, deleteBtn, fromOrName, toOrContent){
 			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delMIME'), fromOrName = newLinkEl.mime.from, toOrContent = newLinkEl.mime.to,
-			deleteBtn.onclick = function(event){
-				event.preventDefault();
-				showDialogSequence({ type: 'confirm', text: 'Delete the MIME "' + fromOrName + '" with "' + toOrContent + '"?', abortOnCancel: true }, { text: 'Current password:', secret: true, required: true, okFn: function(z, password){ apiRequest((deleteBtn.href + getCurrentContext().request + '&a=' + encodeURIComponent(nameAsSent(fromOrName)) + '&b=' + encodeURIComponent(password)), function(r){ statusMessageEl.dataset.ok = r, (delete subdomainPanel.subdomain[CONFIG_KEYS.MIME_TYPES][fromOrName]), container.removeChild(newLinkEl), container.removeChild(deleteBtn), resetTempEditValues(); }, function(e){ statusMessageEl.dataset.error = e, resetTempEditValues(); }); }});
-			}, newLinkEl.onclick = function(event){ event.preventDefault(), tempEditValues[0] = fromOrName, tempEditValues[1] = toOrContent, addMimeLink.onclick.call(this); };
+			deleteBtn.onclick = function(event, context){
+				event.preventDefault(), context = getCurrentContext();
+				showDialogSequence({ type: 'confirm', text: 'Delete the MIME "' + fromOrName + '" with "' + toOrContent + '"?', abortOnCancel: true }, { text: 'Current password:', secret: true, required: true, okFn: function(z, password){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(nameAsSent(fromOrName)) + '&b=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'mime', fromOrName); }, function(e){ sayFor(context, 'error', e); }); }});
+			}, newLinkEl.onclick = function(event){ event.preventDefault(), addMimeLink.onclick(null, { name: fromOrName, value: toOrContent, deleteBtn: deleteBtn }); };
 		},
 		'box-headers': function handleNewHeaderEntry(container, newLinkEl, deleteBtn, fromOrName, toOrContent){
 			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delHeader'), fromOrName = newLinkEl.header.name, toOrContent = newLinkEl.header.content,
-			deleteBtn.onclick = function(event){
-				event.preventDefault();
-				showDialogSequence({ type: 'confirm', text: 'Delete the header "' + fromOrName + '" with "' + shortValue(toOrContent) + '"?', abortOnCancel: true }, { text: 'Current password:', secret: true, required: true, okFn: function(z, password){ apiRequest((deleteBtn.href + getCurrentContext().request + '&a=' + encodeURIComponent(nameAsSent(fromOrName)) + '&b=' + encodeURIComponent(password)), function(r){ statusMessageEl.dataset.ok = r, (delete subdomainPanel.subdomain[CONFIG_KEYS.HEADERS][fromOrName]), container.removeChild(newLinkEl), container.removeChild(deleteBtn), resetTempEditValues(); }, function(e){ statusMessageEl.dataset.error = e, resetTempEditValues(); }); }});
-			}, newLinkEl.onclick = function(event){ event.preventDefault(), tempEditValues[0] = fromOrName, tempEditValues[1] = toOrContent, addHeaderLink.onclick.call(this); };
+			deleteBtn.onclick = function(event, context){
+				event.preventDefault(), context = getCurrentContext();
+				showDialogSequence({ type: 'confirm', text: 'Delete the header "' + fromOrName + '" with "' + shortValue(toOrContent) + '"?', abortOnCancel: true }, { text: 'Current password:', secret: true, required: true, okFn: function(z, password){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(nameAsSent(fromOrName)) + '&b=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'header', fromOrName); }, function(e){ sayFor(context, 'error', e); }); }});
+			}, newLinkEl.onclick = function(event){ event.preventDefault(), addHeaderLink.onclick(null, { name: fromOrName, value: toOrContent, deleteBtn: deleteBtn }); };
 		},
 		'box-preprocessors': function handleNewPreprocessorEntry(container, newLinkEl, deleteBtn, fromOrName, toOrContent){
 			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delPreprocessor'), fromOrName = newLinkEl.preprocessor.from, toOrContent = newLinkEl.preprocessor.to,
-			deleteBtn.onclick = function(event){
-				event.preventDefault();
+			deleteBtn.onclick = function(event, context){
+				event.preventDefault(), context = getCurrentContext();
 				// Without its preprocessor, the extension's files would be served as text, their source included: the
 				// current password is asked, as to add one
-				showDialogSequence({ type: 'confirm', text: 'Delete the preprocessor for "' + fromOrName + '" with "' + toOrContent + '"? Its files would be served as text, their source code included.', abortOnCancel: true }, { text: 'Current password:', secret: true, required: true, okFn: function(z, password){ apiRequest((deleteBtn.href + getCurrentContext().request + '&a=' + encodeURIComponent(fromOrName) /* Read as sent: the server doesn't undo the replacements of a preprocessor's extension */ + '&b=' + encodeURIComponent(password)), function(r){ statusMessageEl.dataset.ok = r, (delete subdomainPanel.subdomain[CONFIG_KEYS.PREPROCESSORS][fromOrName]), container.removeChild(newLinkEl), container.removeChild(deleteBtn), resetTempEditValues(); }, function(e){ statusMessageEl.dataset.error = e, resetTempEditValues(); }); }});
-			}, newLinkEl.onclick = function(event){ event.preventDefault(), tempEditValues[0] = fromOrName, tempEditValues[1] = toOrContent, addPreprocessorLink.onclick.call(this); };
+				showDialogSequence({ type: 'confirm', text: 'Delete the preprocessor for "' + fromOrName + '" with "' + toOrContent + '"? Its files would be served as text, their source code included.', abortOnCancel: true }, { text: 'Current password:', secret: true, required: true, okFn: function(z, password){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(fromOrName) /* Read as sent: the server doesn't undo the replacements of a preprocessor's extension */ + '&b=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'preprocessor', fromOrName); }, function(e){ sayFor(context, 'error', e); }); }});
+			}, newLinkEl.onclick = function(event){ event.preventDefault(), addPreprocessorLink.onclick(null, { name: fromOrName, value: toOrContent, deleteBtn: deleteBtn }); };
 		},
-		'box-indexes': function handleNewIndexEntry(container, newLinkEl, deleteBtn, indexValue, context){
-			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delIndex'), indexValue = newLinkEl.index, context = getCurrentContext(),
-			deleteBtn.onclick = function(event){
-				event.preventDefault();
-				showDialog('confirm', { text: 'Delete the index "' + indexValue + '" of "' + context.site + '"?', okFn: function(){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(indexValue))), function(r){ statusMessageEl.dataset.ok = r, (delete subdomainPanel.subdomain[CONFIG_KEYS.INDEXES][indexValue]), container.removeChild(newLinkEl), container.removeChild(deleteBtn), resetTempEditValues(); }, function(e){ statusMessageEl.dataset.error = e, resetTempEditValues(); }); }});
-			}, newLinkEl.onclick = function(event){ event.preventDefault(), tempEditValues[0] = indexValue, addIndexLink.onclick.call(this); };
+		'box-indexes': function handleNewIndexEntry(container, newLinkEl, deleteBtn, indexValue){
+			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delIndex'), indexValue = newLinkEl.index,
+			deleteBtn.onclick = function(event, context){
+				event.preventDefault(), context = getCurrentContext();
+				showDialog('confirm', { text: 'Delete the index "' + indexValue + '" of "' + context.site + '"?', okFn: function(){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(indexValue))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'index', indexValue); }, function(e){ sayFor(context, 'error', e); }); }});
+			}, newLinkEl.onclick = function(event){ event.preventDefault(), addIndexLink.onclick(null, { name: indexValue, value: '', deleteBtn: deleteBtn }); };
 		}
 	},
-	generalSettingsDefs = { 'U': { literal: true }, 'P': { literal: true, secret: true, emptyValue: true, repeat: 'Repeat the new password:' }, 'C': { cfm: true, emptyValue: true, bad: function(el, message){ // A newer turbo.config is only overwritten after confirming it
+	generalSettingsDefs = { 'U': { literal: true }, 'P': { literal: true, secret: true, emptyValue: true, repeat: 'Repeat the new password:' }, 'C': { cfm: true, emptyValue: true, bad: function(context, message){ // A newer turbo.config is only overwritten after confirming it
 		if(String(message).indexOf('a=overwrite') == -1){ return; }
 		showDialog('prompt', { text: message + '. Current password to overwrite it:', required: true, secret: true, okFn: function(z, password){ apiRequest('/admin:inside:setC?a=overwrite&b=' + encodeURIComponent(password), function(r){ statusMessageEl.dataset.ok = r; }, function(e){ statusMessageEl.dataset.error = e; }); } });
 	} }, 'PA': {}, 'RHT': {}, 'RT': {}, 'WT': {}, 'WFT': {}, 'IT': {}, 'CII': {}, 'MUB': {}, 'MHB': {}, 'MBB': {}, 'CIS': {}, 'CIL': {}, 'CGL': {}, 'CGP': {} },
@@ -942,16 +987,12 @@ document.addEventListener('DOMContentLoaded', function(){
 			siteInfo: true,
 			text: getToggleLabel,
 			valueFn: toggleValue,
-			ok: function(a, b){
-				a = getCurrentContext(), b = mainPanel.site[a.subdomain], b[CONFIG_KEYS.SITE_CONFIG]['S'] = this.value, this.setting(this.value);
-				if(this.value != '0'){
-					if(!a.subdomain){ mainPanel.site._.element.dataset.hasHttps = ''; }
-					b._.element.dataset.hasHttps = '';
-				}
-				else {
-					if(!a.subdomain){ (delete mainPanel.site._.element.dataset.hasHttps); }
-					(delete b._.element.dataset.hasHttps);
-				}
+			ok: function(context, value, subdomain){
+				if(!(subdomain = noteSetting(context, 'S', value))){ return; }
+				(context.subdomain ? [subdomain] : [subdomain, siteOf(context)]).forEach(function(marked){
+					if(value != '0'){ marked._.element.dataset.hasHttps = ''; }
+					else { (delete marked._.element.dataset.hasHttps); }
+				});
 			},
 			setting: updateToggleButtonText
 		},
@@ -962,7 +1003,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			siteInfo: true,
 			text: getToggleLabel,
 			valueFn: toggleValue,
-			ok: function(a){ a = getCurrentContext(), mainPanel.site[a.subdomain][CONFIG_KEYS.SITE_CONFIG]['Z'] = this.value, this.setting(this.value); },
+			ok: function(context, value){ noteSetting(context, 'Z', value); },
 			setting: updateToggleButtonText
 		},
 		'E': {
@@ -971,7 +1012,6 @@ document.addEventListener('DOMContentLoaded', function(){
 			param: 'z',
 			text: 'E-mail:',
 			stateFn: function(a, b, c){ if(((c = a.wait.list[getCurrentContext().site]) && c.status) || a.wait.filter(b) != '0'){ return true; } },
-			tmpValue: '',
 			required: 1
 		},
 		'A': {
@@ -981,8 +1021,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			text: 'Adapter (optional [dns-route53, etc.]):',
 			emptyConfirm: 'Back to webroot (no adapter)?',
 			emptyAction: '/admin:inside:cfgA',
-			passwordOnChange: 'Current password (another adapter changes how the certificate is renewed):',
-			tmpValue: ''
+			passwordOnChange: 'Current password (another adapter changes how the certificate is renewed):'
 		},
 		'C': {
 			cfm: true,
@@ -992,65 +1031,47 @@ document.addEventListener('DOMContentLoaded', function(){
 				return getToggleLabel.call(this, this.wait.filter(a));
 			},
 			valueFn: function(a){ return toggleValue.call(this, this.wait.filter(a)); },
-			// The answer of the dialog: the e-mail and the adapter it sent were saved with it (and with a WAIT). From
-			// polling (fromPoll), only the certificate: what was typed since may be another site's.
-			ok: function(a, b, fromPoll){
-				a = getCurrentContext().subdomain, mainPanel.site[a][CONFIG_KEYS.SITE_CONFIG]['C'] = this.value;
-				if(!fromPoll){ this.keepFields(siteSettingsDefs['E'].tmpValue, siteSettingsDefs['A'].tmpValue); }
-				this.wait.setFalse();
+			// The answer of the dialog: the e-mail and the adapter it sent (typed) were saved with it, and with a WAIT.
+			// From polling (fromPoll), only the certificate.
+			ok: function(context, value, fromPoll){
+				if(!fromPoll){ this.keepFields(context, context.typed['z'], context.typed['y']); }
+				noteSetting(context, 'C', value), this.wait.setFalse(context);
 			},
-			bad: function(a, b, c){
-				if(c === 'WAIT'){ return this.keepFields(siteSettingsDefs['E'].tmpValue, siteSettingsDefs['A'].tmpValue), this.poll(getCurrentContext(), 0), this.wait.setTrue(); }
-				return this.wait.setFalse(), this.readAgain(getCurrentContext());
+			bad: function(context, message, status){
+				if(status === 'WAIT'){ return this.keepFields(context, context.typed['z'], context.typed['y']), this.poll(context, 0), this.wait.setTrue(context); }
+				return this.wait.setFalse(context), this.readAgain(context);
 			},
 			// readAgain takes from the server, after a refusal or an attempt that failed, what it kept of the site of
-			// context, if it is still open. The e-mail and the adapter typed were taken as saved, also an invalid
-			// e-mail, which the next dialog then offered (the server sends them escaped, as in applySettingsFromQuery:
-			// it offered admin%40...). And the server says whether the site has a certificate in its time: "Create SSL"
-			// was shown after any error, also for one that couldn't be deleted.
+			// context. The e-mail and the adapter typed were taken as saved, also an invalid e-mail, which the next
+			// dialog then offered (the server sends them escaped, as in applySettingsFromQuery: it offered admin%40...).
+			// And the server says whether the site has a certificate in its time: "Create SSL" was shown after any
+			// error, also for one that couldn't be deleted.
 			readAgain: function(context, def){
 				def = this;
 				apiRequest.call(parseProxyResponse, '/admin:inside:subdomainData' + context.request, function(r){
-					if(typeof (r = parseJsonResponse(r)) == 'string' || !(r = r[CONFIG_KEYS.SITE_CONFIG]) || getCurrentContext().request != context.request){ return; }
-					def.keepFields(decodeURIComponent(r['E'] || ''), decodeURIComponent(r['A'] || ''));
-					mainPanel.site[context.subdomain][CONFIG_KEYS.SITE_CONFIG]['C'] = def.value = (r['C'] || '0'), def.setting(def.value);
+					if(typeof (r = parseJsonResponse(r)) == 'string' || !(r = r[CONFIG_KEYS.SITE_CONFIG])){ return; }
+					def.keepFields(context, decodeURIComponent(r['E'] || ''), decodeURIComponent(r['A'] || '')), noteSetting(context, 'C', (r['C'] || '0'));
 				}, function(){});
 			},
-			// keepFields notes the e-mail and the adapter of the site open, for this dialog and the next time it opens.
-			keepFields: function(email, adapter, a){
-				a = getCurrentContext().subdomain,
-				mainPanel.site[a][CONFIG_KEYS.SITE_CONFIG]['E'] = email, mainPanel.site[a][CONFIG_KEYS.SITE_CONFIG]['A'] = adapter,
-				siteSettingsDefs['E'].value = email, siteSettingsDefs['A'].value = adapter;
-			},
+			// keepFields notes the e-mail and the adapter of a site, for the next time that this dialog opens.
+			keepFields: function(context, email, adapter){ noteSetting(context, 'E', email), noteSetting(context, 'A', adapter); },
 			// poll asks for the certificate of context every 5 s while it is being issued, for 11 minutes at most (132
 			// times), each site with its own timer: there was one for all, so asking for a second certificate stopped
-			// asking for the first. Its answer updates the panel if the same site is still open; otherwise, that site
-			// is read again when it is opened, and the message says which site it is about.
+			// asking for the first. Its answer is noted in that site, also if another one is open by then.
 			poll: function(context, tries, def){
 				def = this, def.pollTimers = def.pollTimers || {}, clearTimeout(def.pollTimers[context.request]);
 				if(tries >= 132){ return (delete def.pollTimers[context.request]), (statusMessageEl.dataset.error = context.site + ': the certificate is still in process after 11 minutes: check again later'); }
 				def.pollTimers[context.request] = setTimeout(function(){
 					apiRequest('/admin:inside:cfgC' + context.request + '&a=1', function(r){
-						delete def.pollTimers[context.request];
-						if(getCurrentContext().request != context.request){ return def.settledElsewhere(context, 'ok', r); }
-						statusMessageEl.dataset.ok = r, def.value = '1', def.ok.call(def, null, null, true);
+						delete def.pollTimers[context.request], sayFor(context, 'ok', r), def.ok(context, '1', true);
 					}, function(e, s){
 						if(s === 'WAIT'){ return def.poll(context, tries + 1); }
 						delete def.pollTimers[context.request];
 						if(moveToHTTPS(s)){ return; }
-						if(getCurrentContext().request != context.request){ return def.settledElsewhere(context, 'error', e); }
-						statusMessageEl.dataset.error = e, def.wait.setFalse(), def.readAgain(context);
+						sayFor(context, 'error', e), def.wait.setFalse(context), def.readAgain(context);
 					});
 				}, 5000);
 			},
-			// settledElsewhere is the end of the polling of a site that isn't open: it no longer waits, and it is read
-			// again when it is opened.
-			settledElsewhere: function(context, kind, message, waited){
-				if(waited = this.wait.list[context.site]){ waited.startValue = false, waited.status = false; }
-				if(mainPanel.loaded){ (delete mainPanel.loaded[context.domain]), (delete mainPanel.loaded[context.subdomain + '.' + context.domain]); }
-				statusMessageEl.dataset[kind] = context.site + ': ' + message;
-			},
-
 			setting: function(a, b){
 				b = getCurrentContext().site, this.wait.list[b] = this.wait.list[b] || {};
 				if(typeof this.wait.list[b].startValue == 'undefined'){ this.wait.list[b].startValue = a; }
@@ -1064,11 +1085,11 @@ document.addEventListener('DOMContentLoaded', function(){
 
 			wait: {
 				list: {},
-				setFalse: function(a){ a = getCurrentContext().site, this.list[a].startValue = false, this.list[a].status = false, siteSettingsDefs.C.setting(siteSettingsDefs.C.value); },
-				setTrue: function(){
-					var a = getCurrentContext().site;
-					this.list[a].startValue = false, this.list[a].status = true, siteSettingsDefs.C.setting(siteSettingsDefs.C.value);
+				setFalse: function(context, waiting){
+					this.list[context.site] = { startValue: false, status: !!waiting };
+					if(isOpen(context)){ siteSettingsDefs.C.setting(siteSettingsDefs.C.value); }
 				},
+				setTrue: function(context){ this.setFalse(context, true); },
 				filter: function(a){ return (this.condition(a) ? '0' : a); },
 				condition: function(a){ return a != '0' && a != '1'; }
 			}
@@ -1098,7 +1119,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	siteActionButtonsList.onclick = createSettingsClickHandler.call({ box: siteActionButtonsList }, siteSettingsDefs, statusMessageEl, '/admin:inside:cfg');
 	subdomainBreadcrumbLink.onclick = function(a){
 		if(a){ a.preventDefault(); } // For trigger with no context
-		toggleSiteSubdomainView(0, 1), (delete subdomainPanel.dataset.activeSubdomain);
+		opening++, toggleSiteSubdomainView(0, 1), (delete subdomainPanel.dataset.activeSubdomain);
 	};
 	sitesListSection.firstElementChild.onclick = function(b, c, d){
 		b.preventDefault(), d = this;
@@ -1222,16 +1243,16 @@ document.addEventListener('DOMContentLoaded', function(){
 			okFn: function(z, password){
 				// What is deleted is what was open when it was asked (b), also if another site is open when the answer comes;
 				// and what was read of it is forgotten, so that a site made again with its name is read anew
-				var deleted = { site: mainPanel.site, siteName: mainPanel.dataset.activeSite, subdomain: (typeof subdomainPanel.dataset.activeSubdomain != 'undefined' && subdomainPanel.subdomain._.name ? subdomainPanel.subdomain : null) };
 				apiRequest((c.href + b.request + '&b=' + encodeURIComponent(password)), function(r, s, key){
-					statusMessageEl.dataset.ok = r;
-					for(key in (mainPanel.loaded || {})){ if(key == b.site || (!deleted.subdomain && key.slice(-(deleted.siteName.length + 1)) == '.' + deleted.siteName)){ (delete mainPanel.loaded[key]); } }
-					if(deleted.subdomain){
-						s = deleted.subdomain._.name, (delete deleted.site[s]), (deleted.subdomain._.element.parentNode ? deleted.subdomain._.element.parentNode.removeChild(deleted.subdomain._.element) : 0);
-						return (mainPanel.dataset.activeSite == deleted.siteName && subdomainPanel.dataset.activeSubdomain == s ? subdomainBreadcrumbLink.onclick() : 0);
+					var site = siteOf(b), deleted = (b.subdomain ? subdomainOf(b) : site), open = (b.subdomain ? isOpen(b) : mainPanel.dataset.activeSite == b.domain);
+					sayFor(b, 'ok', r);
+					for(key in (mainPanel.loaded || {})){ if(key == b.site || (!b.subdomain && key.slice(-(b.domain.length + 1)) == '.' + b.domain)){ (delete mainPanel.loaded[key]); } }
+					if(deleted){
+						s = deleted._.element, (s.parentNode ? s.parentNode.removeChild(s) : 0); // The link that it has now: its list may have been drawn again since
+						if(b.subdomain){ delete site[b.subdomain]; }
 					}
-					(deleted.site._.element.parentNode ? deleted.site._.element.parentNode.removeChild(deleted.site._.element) : 0), (mainPanel.dataset.activeSite == deleted.siteName ? siteBreadcrumbLink.onclick() : 0);
-				}, function(e){ statusMessageEl.dataset.error = e; });
+					return (!open ? 0 : (b.subdomain ? subdomainBreadcrumbLink.onclick() : siteBreadcrumbLink.onclick()));
+				}, function(e){ sayFor(b, 'error', e); });
 			}
 		});
 	};
@@ -1302,12 +1323,8 @@ document.addEventListener('DOMContentLoaded', function(){
 		context = getCurrentContext(), saved = siteSettingsDefs['E'].value || '',
 		send = function(email, password){
 			apiRequest(siteEmailLink.getAttribute('href') + context.request + '&a=' + encodeURIComponent(email) /* cfg<KEY> takes its values as sent */ + (password == null ? '' : '&b=' + encodeURIComponent(password)), function(r){
-				statusMessageEl.dataset.ok = r;
-				if(getCurrentContext().request != context.request){ // Another site is open by now: that one is read again when it is opened
-					return (mainPanel.loaded ? ((delete mainPanel.loaded[context.domain]), (delete mainPanel.loaded[context.subdomain + '.' + context.domain])) : 0);
-				}
-				siteSettingsDefs['C'].keepFields(email, siteSettingsDefs['A'].value || '');
-			}, function(e){ statusMessageEl.dataset.error = e; });
+				sayFor(context, 'ok', r), noteSetting(context, 'E', email);
+			}, function(e){ sayFor(context, 'error', e); });
 		};
 		showDialog('prompt', { text: 'E-mail of the certificate (empty: Turbo stops renewing it):', value: saved, okFn: function(o, email){
 			email = (email || '').trim();
@@ -1319,13 +1336,13 @@ document.addEventListener('DOMContentLoaded', function(){
 		} });
 	};
 	uploadFilesLink.onclick = function(a){
-		a.preventDefault(),
+		a.preventDefault(), opening++, uploadFileInput.context = getCurrentContext(), // The files that are chosen now are for what is open now
 		uploadFileInput['webkitdirectory'] = true,
 		uploadFileInput['mozdirectory'] = true,
 		uploadFileInput.click();
 	};
 	uploadFileInput.addEventListener('change', function(a, b){
-		a = getCurrentContext(), b = this;
+		a = this.context, b = this;
 		showDialogSequence({
 			type: 'confirm',
 			text: 'Delete and upload data to "' + a.site + '"?',
@@ -1342,48 +1359,54 @@ document.addEventListener('DOMContentLoaded', function(){
 				var bytes = 0;
 				data = new FormData(), data.append('b', password);
 				Array.prototype.forEach.call(b.files, function(file){ data.append('f', file, file.webkitRelativePath || file.name), bytes += file.size + 600; });
+				uploadFileInput.parentNode.reset(); // They are in data: when the answer comes, the files chosen may be those of another upload
 				statusMessageEl.onclick(); // That of the upload before, if it is still there, would look like the one of this
-				apiRequest((uploadFilesLink.href + a.request), data, function(r){ statusMessageEl.dataset.ok = r, uploadFileInput.parentNode.reset(); }, function(e, s){
+				apiRequest((uploadFilesLink.href + a.request), data, function(r){ sayFor(a, 'ok', r); }, function(e, s){
 					// Over HTTP/1, a browser that is still sending the files when the server answers that they are too large, or
 					// that they took too long, finds the connection cut and not the answer: which limit it may be is said here
 					if(s === 0 && bytes > generalSettingsDefs['MBB'].value){ s = 413; }
 					if(s === 0 && parseFloat(generalSettingsDefs['RT'].value)){ e += '. An upload that takes longer than "Total request read" (' + generalSettingsDefs['RT'].value + ') is cut: raise it for a larger one, or a slower connection'; }
 					// Each upload replaces the whole folder: the way out is a larger limit, not fewer files
-					statusMessageEl.dataset.error = (s == 413 ? 'The files exceed the "Max. body size", which also counts about 600 bytes per file: raise it to upload them. Nothing was changed' : e), uploadFileInput.parentNode.reset();
+					sayFor(a, 'error', (s == 413 ? 'The files exceed the "Max. body size", which also counts about 600 bytes per file: raise it to upload them. Nothing was changed' : e));
 				});
 			}
 		});
 	});
-	addSubdomainLink.onclick = function(a, b, c){
-		a.preventDefault();
+	addSubdomainLink.onclick = function(a, context){
+		a.preventDefault(), context = getCurrentContext();
 		showDialog('prompt', {
 			text: 'Subdomain:',
 			required: true,
 			okFn: function(z, c){
-			apiRequest((addSubdomainLink.href + '?s=' + encodeURIComponent(mainPanel.dataset.activeSite) + '&d=' + encodeURIComponent(c)), function(r){ statusMessageEl.dataset.ok = r, createSiteEntry(addSubdomainLink.parentNode, c, reservedKeysMap, 0); }, function(e){ statusMessageEl.dataset.error = e; });
+				apiRequest((addSubdomainLink.href + '?s=' + encodeURIComponent(context.domain) + '&d=' + encodeURIComponent(c)), function(r, site){
+					sayFor(context, 'ok', r);
+					if(!(site = siteOf(context)) || Object.prototype.hasOwnProperty.call(site, c)){ return; } // Deleted since, or read again with it
+					if(mainPanel.dataset.activeSite == context.domain){ createSiteEntry(addSubdomainLink.parentNode, c, reservedKeysMap, 0); } // Which notes it in its site too (handleNewSubdomainEntry)
+					else { site[c] = cloneSiteData(reservedKeysMap); }
+				}, function(e){ sayFor(context, 'error', e); });
 			}
 		});
 	};
-	addAliasLink.onclick = function(b, c, d, e, f){
-		b.preventDefault(), f = this;
+	addAliasLink.onclick = function(b, context){
+		b.preventDefault(), context = getCurrentContext();
 		showDialog('prompt', {
 			text: 'Alias:',
 			required: true,
 			okFn: function(z, c){
-				e = getCurrentContext(), apiRequest((f.href + e.request + '&a=' + encodeURIComponent(nameAsSent(c))), function(r){ statusMessageEl.dataset.ok = r, createSimpleEntryLink(addAliasLink.nextElementSibling, c), mainPanel.site[e.subdomain][CONFIG_KEYS.ALIASES][c] = ''; }, function(e){ statusMessageEl.dataset.error = e; });
+				apiRequest((addAliasLink.href + context.request + '&a=' + encodeURIComponent(nameAsSent(c))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'alias', c, ''); }, function(e){ sayFor(context, 'error', e); });
 			}
 		});
 	};
-	addRewriteLink.onclick = function(a, b, c, d, e){
+	// edited is the entry whose link was clicked, to change it (newEntryHandlersByContainer): none for the link that adds one
+	addRewriteLink.onclick = function(a, edited, b, c, context){
 		if(a){ a.preventDefault(); }
-		d = this, showDialogSequence({
+		context = getCurrentContext(), showDialogSequence({
 			text: 'Relative address (/...):',
-			value: tempEditValues[0] || '',
-			required: true,
-			cancelFn: resetTempEditValues
+			value: (edited ? edited.name : ''),
+			required: true
 		}, {
 			text: 'Rewrite (/...) or redirect (https://...) to:',
-			value: tempEditValues[1] || '',
+			value: (edited ? edited.value : ''),
 			required: true,
 			choices: EXPRESSION_CHOICES,
 			choiceLabel: 'Text or expression',
@@ -1392,164 +1415,100 @@ document.addEventListener('DOMContentLoaded', function(){
 				var isExpression = expressionOf(c) != null;
 				b = z.previous.finalValue,
 				b = ((b.charAt(0) != '/' ? '/' : '') + b),
-				c = (isExpression ? c : ((c.charAt(0) != '/' ? (!/^https?:\/\//i.test(c) ? '/' : '') : '') + c)), // An expression goes as written; a scheme, in any case, as the server takes it
-				e = 'rewrite';
+				c = (isExpression ? c : ((c.charAt(0) != '/' ? (!/^https?:\/\//i.test(c) ? '/' : '') : '') + c)); // An expression goes as written; a scheme, in any case, as the server takes it
 				var send = function(password){
-					apiRequest((addRewriteLink.href + getCurrentContext().request + '&a=' + encodeURIComponent(applyCharReplacements(b)) + '&b=' + encodeURIComponent(applyCharReplacements(c)) + (password == null ? '' : '&c=' + encodeURIComponent(password))), function(r, s, t, u){
-						if(b in subdomainPanel.subdomain[CONFIG_KEYS.REWRITES]){ t = findEntryByProperty(addRewriteLink.nextElementSibling, 'a', [e, 'from'], b); }
-						statusMessageEl.dataset.ok = r, subdomainPanel.subdomain[CONFIG_KEYS.REWRITES][b] = c, createKeyValueEntry(addRewriteLink.nextElementSibling, b, e, c);
-						if(tempEditValues[0]){
-							if(b != d[e].from){ resetTempEditValues(); return d.previousSibling.click(); }
-							addRewriteLink.nextElementSibling.removeChild(d.previousSibling), addRewriteLink.nextElementSibling.removeChild(d), u = 1;
-						}
-						if(!u && t){ addRewriteLink.nextElementSibling.removeChild(t.previousSibling), addRewriteLink.nextElementSibling.removeChild(t); }
-						resetTempEditValues();
-					}, function(g){ statusMessageEl.dataset.error = g, resetTempEditValues(); });
+					apiRequest((addRewriteLink.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(b)) + '&b=' + encodeURIComponent(applyCharReplacements(c)) + (password == null ? '' : '&c=' + encodeURIComponent(password))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'rewrite', b, c, edited); }, function(e){ sayFor(context, 'error', e); });
 				};
 				if(!isExpression && !/^https?:\/\//i.test(c)){ return send(); }
 				// A redirect to another address sends the visitors of the site away, and an expression may do it for some
 				// requests: they need the current password
-				z.next = { type: 'prompt', text: (isExpression ? 'Current password (the expression may lead to another address):' : 'Current password (the redirect leads to another address):'), required: true, secret: true, abortOnCancel: true, cancelFn: resetTempEditValues, okFn: function(y, password){ send(password); } };
-			},
-			cancelFn: resetTempEditValues
+				z.next = { type: 'prompt', text: (isExpression ? 'Current password (the expression may lead to another address):' : 'Current password (the redirect leads to another address):'), required: true, secret: true, abortOnCancel: true, okFn: function(y, password){ send(password); } };
+			}
 		});
 	};
-	addMimeLink.onclick = function(a, b, c, d, e){
+	addMimeLink.onclick = function(a, edited, b, c, context){
 		if(a){ a.preventDefault(); }
 
-		d = this, showDialogSequence({
+		context = getCurrentContext(), showDialogSequence({
 			text: 'Extension:',
-			value: tempEditValues[0] || '',
+			value: (edited ? edited.name : ''),
 			required: true,
-			strict: false,
-			cancelFn: resetTempEditValues
+			strict: false
 		},{
 			text: 'MIME type:',
-			value: tempEditValues[1] || '',
+			value: (edited ? edited.value : ''),
 			required: true,
-			okFn: function(z, c){ d.mimeType = c; },
-			cancelFn: resetTempEditValues
+			okFn: function(z, type){ c = type; }
 		},{
 			text: 'Current password (a MIME type decides how browsers take the files):',
 			secret: true,
 			required: true,
 			okFn: function(z, password){
-				b = z.previous.previous.finalValue, c = d.mimeType,
+				b = z.previous.previous.finalValue,
 				b = applyCharReplacements((b.charAt(0) != '.' ? b : b.slice(1)), 1).toLowerCase(), // As the server keeps it
-				e = 'mime',
-				apiRequest((addMimeLink.href + getCurrentContext().request + '&a=' + encodeURIComponent(nameAsSent(b)) + '&b=' + encodeURIComponent(applyCharReplacements(c)) + '&c=' + encodeURIComponent(password)), function(r, s, t, u){
-					if(b in subdomainPanel.subdomain[CONFIG_KEYS.MIME_TYPES]){ t = findEntryByProperty(addMimeLink.nextElementSibling, 'a', [e, 'from'], b); }
-					statusMessageEl.dataset.ok = r, subdomainPanel.subdomain[CONFIG_KEYS.MIME_TYPES][b] = c, createKeyValueEntry(addMimeLink.nextElementSibling, b, e, c);
-					if(tempEditValues[0] != null){
-						if(b != d[e].from){ resetTempEditValues(); return d.previousSibling.click(); }
-						addMimeLink.nextElementSibling.removeChild(d.previousSibling), addMimeLink.nextElementSibling.removeChild(d), u = 1;
-					}
-					if(!u && t){ addMimeLink.nextElementSibling.removeChild(t.previousSibling), addMimeLink.nextElementSibling.removeChild(t); }
-					resetTempEditValues();
-				}, function(g){ statusMessageEl.dataset.error = g, resetTempEditValues(); });
-			},
-			cancelFn: resetTempEditValues
+				apiRequest((addMimeLink.href + context.request + '&a=' + encodeURIComponent(nameAsSent(b)) + '&b=' + encodeURIComponent(applyCharReplacements(c)) + '&c=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'mime', b, c, edited); }, function(e){ sayFor(context, 'error', e); });
+			}
 		});
 	};
-	addHeaderLink.onclick = function(a, b, c, d, e){
+	addHeaderLink.onclick = function(a, edited, b, c, context){
 		if(a){ a.preventDefault(); }
 
-		d = this, showDialogSequence({
+		context = getCurrentContext(), showDialogSequence({
 			text: 'Header:',
-			value: tempEditValues[0] || '',
-			required: true,
-			cancelFn: resetTempEditValues
+			value: (edited ? edited.name : ''),
+			required: true
 		},{
 			text: 'Content:',
-			value: tempEditValues[1] || '',
+			value: (edited ? edited.value : ''),
 			required: true,
 			choices: EXPRESSION_CHOICES,
 			choiceLabel: 'Text or expression',
 			assign: { className: 'modal-wide' },
-			okFn: function(z, c){ d.headerContent = c; },
-			cancelFn: resetTempEditValues
+			okFn: function(z, content){ c = content; }
 		},{
 			text: 'Current password (a header can change how browsers take the pages):',
 			secret: true,
 			required: true,
 			okFn: function(z, password){
-				b = z.previous.previous.finalValue, c = d.headerContent,
-				b = applyCharReplacements(b, 1), e = 'header',
-				apiRequest((addHeaderLink.href + getCurrentContext().request + '&a=' + encodeURIComponent(nameAsSent(b)) + '&b=' + encodeURIComponent(applyCharReplacements(c)) + '&c=' + encodeURIComponent(password)), function(r, s, t, u, v){
-					// The server replaced the header of that name in any capitals: so does the list. With the name compared
-					// as written, editing cache-control into Cache-Control offered to delete cache-control, which the server
-					// took for Cache-Control, still shown here
-					if((v = sameNameIgnoringCase(subdomainPanel.subdomain[CONFIG_KEYS.HEADERS], b)) != null){ t = findEntryByProperty(addHeaderLink.nextElementSibling, 'a', [e, 'name'], v), (delete subdomainPanel.subdomain[CONFIG_KEYS.HEADERS][v]); }
-					statusMessageEl.dataset.ok = r, subdomainPanel.subdomain[CONFIG_KEYS.HEADERS][b] = c, createKeyValueEntry(addHeaderLink.nextElementSibling, b, e, c, function(a, b){ return { name: b, content: a } });
-					if(t && t != d){ addHeaderLink.nextElementSibling.removeChild(t.previousSibling), addHeaderLink.nextElementSibling.removeChild(t); }
-					if(tempEditValues[0] != null){
-						if(b.toLowerCase() != d[e].name.toLowerCase()){ resetTempEditValues(); return d.previousSibling.click(); } // Another name: the old one is deleted, after asking
-						addHeaderLink.nextElementSibling.removeChild(d.previousSibling), addHeaderLink.nextElementSibling.removeChild(d);
-					}
-					resetTempEditValues();
-				}, function(g){ statusMessageEl.dataset.error = g, resetTempEditValues(); });
-			},
-			cancelFn: resetTempEditValues
+				b = applyCharReplacements(z.previous.previous.finalValue, 1),
+				apiRequest((addHeaderLink.href + context.request + '&a=' + encodeURIComponent(nameAsSent(b)) + '&b=' + encodeURIComponent(applyCharReplacements(c)) + '&c=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'header', b, c, edited); }, function(e){ sayFor(context, 'error', e); });
+			}
 		});
 	};
-	addPreprocessorLink.onclick = function(a, b, c, d, e){
+	addPreprocessorLink.onclick = function(a, edited, b, c, context){
 		if(a){ a.preventDefault(); }
-		d = this, showDialogSequence({
+		context = getCurrentContext(), showDialogSequence({
 			text: 'Extension:',
-			value: tempEditValues[0] || '',
+			value: (edited ? edited.name : ''),
 			required: true,
-			strict: false,
-			cancelFn: resetTempEditValues
+			strict: false
 		},{
 			text: 'Preprocessor path:',
-			value: tempEditValues[1] || '',
+			value: (edited ? edited.value : ''),
 			required: true,
 			choices: PREPROCESSOR_MODES,
 			choiceLabel: 'Mode of the preprocessor',
-			okFn: function(z, c){ d.executable = c; },
-			cancelFn: resetTempEditValues
+			okFn: function(z, path){ c = path; }
 		},{
 			text: 'Current password (a preprocessor runs programs on the server):',
 			secret: true,
 			required: true,
 			okFn: function(z, password){
-				b = z.previous.previous.finalValue, c = d.executable,
+				b = z.previous.previous.finalValue,
 				b = applyCharReplacements((b.charAt(0) != '.' ? b : b.slice(1)), 1).toLowerCase(), // As the server keeps it: "PHP" was another row, and editing php into PHP offered to delete php, the one the server had just changed
-				e = 'preprocessor',
-				apiRequest((addPreprocessorLink.href + getCurrentContext().request + '&a=' + encodeURIComponent(b) /* Read as sent: the server doesn't undo the replacements of a preprocessor's extension */ + '&b=' + encodeURIComponent(c) /* The path as typed: no character replacements */ + '&c=' + encodeURIComponent(password)), function(r, s, t, u){
-					if(b in subdomainPanel.subdomain[CONFIG_KEYS.PREPROCESSORS]){ t = findEntryByProperty(addPreprocessorLink.nextElementSibling, 'a', [e, 'from'], b); }
-					statusMessageEl.dataset.ok = r, subdomainPanel.subdomain[CONFIG_KEYS.PREPROCESSORS][b] = c, createKeyValueEntry(addPreprocessorLink.nextElementSibling, b, e, c);
-					if(tempEditValues[0] != null){
-						if(b != d[e].from){ resetTempEditValues(); return d.previousSibling.click(); }
-						addPreprocessorLink.nextElementSibling.removeChild(d.previousSibling), addPreprocessorLink.nextElementSibling.removeChild(d), u = 1;
-					}
-					if(!u && t){ addPreprocessorLink.nextElementSibling.removeChild(t.previousSibling), addPreprocessorLink.nextElementSibling.removeChild(t); }
-					resetTempEditValues();
-				}, function(g){ statusMessageEl.dataset.error = g, resetTempEditValues(); });
-			},
-			cancelFn: resetTempEditValues
+				apiRequest((addPreprocessorLink.href + context.request + '&a=' + encodeURIComponent(b) /* Read as sent: the server doesn't undo the replacements of a preprocessor's extension */ + '&b=' + encodeURIComponent(c) /* The path as typed: no character replacements */ + '&c=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'preprocessor', b, c, edited); }, function(e){ sayFor(context, 'error', e); });
+			}
 		});
 	};
-	addIndexLink.onclick = function(a, b, c, d, e){
+	addIndexLink.onclick = function(a, edited, context){
 		if(a){ a.preventDefault(); }
-		d = this, showDialog('prompt', {
+		context = getCurrentContext(), showDialog('prompt', {
 			text: 'Index file:',
-			value: tempEditValues[0] || '',
+			value: (edited ? edited.name : ''),
 			required: true,
 			okFn: function(z, b){
-				e = 'index',
-				apiRequest((addIndexLink.href + getCurrentContext().request + '&a=' + encodeURIComponent(applyCharReplacements(b))), function(s, t, u){
-					t = (b in subdomainPanel.subdomain[CONFIG_KEYS.INDEXES] ? findEntryByProperty(addIndexLink.nextElementSibling, 'a', [e], b) : 0),
-					statusMessageEl.dataset.ok = s, subdomainPanel.subdomain[CONFIG_KEYS.INDEXES][b] = '', createSimpleEntryLink(addIndexLink.nextElementSibling, b, e, '#');
-					if(tempEditValues[0] != null){
-						if(b != d[e]){ resetTempEditValues(); return d.previousSibling.click(); }
-						addIndexLink.nextElementSibling.removeChild(d.previousSibling), addIndexLink.nextElementSibling.removeChild(d), u = 1;
-					}
-					if(!u && t){ addIndexLink.nextElementSibling.removeChild(t.previousSibling), addIndexLink.nextElementSibling.removeChild(t); }
-					resetTempEditValues();
-				}, function(g){ statusMessageEl.dataset.error = g, resetTempEditValues(); });
-			},
-			cancelFn: resetTempEditValues
+				apiRequest((addIndexLink.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(b))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'index', b, '', edited); }, function(e){ sayFor(context, 'error', e); });
+			}
 		});
 	};
 	fieldsetLegendsList.forEach(function(a, b){
@@ -1599,25 +1558,20 @@ document.addEventListener('DOMContentLoaded', function(){
 				sidebarAside.dataset.isHidden = '', siteBreadcrumbLink.innerText = a.site._.name,
 				clearAndRender(addSubdomainLink.parentNode, a.site, renderSitesList),
 				showRootActions(a.site),
-				clearAndRender(addAliasLink.nextElementSibling, (a.site[''] || {})[CONFIG_KEYS.ALIASES], renderSimpleEntries, 0, 1),
+				renderEntries('alias', a.site['']),
 				applySettingsFromQuery(siteActionButtonsList, (a.site[''] || {})[CONFIG_KEYS.SITE_CONFIG], siteSettingsDefs);
 			}
 			else { (delete sidebarAside.dataset.isHidden), (delete a.dataset.activeSite); }
 		}
 		if(a.id == 'panel-subdomain' && this.attributeName == 'data-active-subdomain'){
 			if(a.subdomain && a.dataset.activeSubdomain == a.subdomain._.name){
-				toggleSiteSubdomainView(a), showRootActions(), addSubdomainLink.parentNode.dataset.isHidden = '', subdomainBreadcrumbLink.innerText = (a.subdomain._.name || 'Root'),
-				clearAndRender(addAliasLink.nextElementSibling, a.subdomain[CONFIG_KEYS.ALIASES], renderSimpleEntries, 0, 1);
-				clearAndRender(addRewriteLink.nextElementSibling, a.subdomain[CONFIG_KEYS.REWRITES], renderKeyValueList, ['rewrite'], 1),
-				clearAndRender(addMimeLink.nextElementSibling, a.subdomain[CONFIG_KEYS.MIME_TYPES], renderKeyValueList, ['mime'], 1),
-				clearAndRender(addHeaderLink.nextElementSibling, a.subdomain[CONFIG_KEYS.HEADERS], renderKeyValueList, ['header', function(a, b){ return { name: b, content: a } }], 1),
-				clearAndRender(addPreprocessorLink.nextElementSibling, a.subdomain[CONFIG_KEYS.PREPROCESSORS], renderKeyValueList, ['preprocessor'], 1),
-				clearAndRender(addIndexLink.nextElementSibling, a.subdomain[CONFIG_KEYS.INDEXES], renderSimpleEntries, ['index', '#'], 1),
+				toggleSiteSubdomainView(a), showRootActions(), addSubdomainLink.parentNode.dataset.isHidden = '', subdomainBreadcrumbLink.innerText = (a.subdomain._.name || 'Root');
+				for(var kind in entryLists){ renderEntries(kind, a.subdomain); }
 				applySettingsFromQuery(siteActionButtonsList, a.subdomain[CONFIG_KEYS.SITE_CONFIG], siteSettingsDefs);
 			}
 			else {
 				toggleSiteSubdomainView(a, 1), showRootActions(mainPanel.site), (delete addSubdomainLink.parentNode.dataset.isHidden), (delete a.dataset.activeSubdomain),
-				clearAndRender(addAliasLink.nextElementSibling, (mainPanel.site[''] || {})[CONFIG_KEYS.ALIASES], renderSimpleEntries, 0, 1),
+				renderEntries('alias', mainPanel.site['']),
 				applySettingsFromQuery(siteActionButtonsList, (mainPanel.site[''] || {})[CONFIG_KEYS.SITE_CONFIG], siteSettingsDefs);
 			}
 		}
@@ -1640,7 +1594,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			this.addedNodes.forEach(function(i){
 				if(i.nodeName == 'A'){
 					i.onclick = function(a){
-						a.preventDefault();
+						a.preventDefault(), opening++;
 						if(!mainPanel.loaded){ mainPanel.loaded = {}; }
 						if(!mainPanel.loaded[this.site._.name]){ return loadSiteSubdomains(this); }
 						mainPanel.dataset.activeSite = this.site._.name, mainPanel.site = this.site;
@@ -1652,7 +1606,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	attachDeleteConfirmation(charsReplaceSection, { key: 'chars', value: 'replacement', text: 'Delete the character replacement "{REFERENCE}"?', password: true, okFn: function(chars){ (delete charReplacementMap[chars]), charsReplaceSection.removeChild(this); } }); // Forgotten here too: the server no longer undoes it
 	attachDeleteConfirmation(deniedIpsSection, { key: 'ip', value: 'unblockingDate', text: 'Delete the denied IP "{REFERENCE}"?' });
 	attachDeleteConfirmation(httpCodeResponsesSection, { key: 'httpCode', value: 'response', text: 'Delete the HTTP code response "{REFERENCE}"?', password: true });
-	loadInitialData(), resetTempEditValues();
+	loadInitialData();
 });
 </script>
 </head>
