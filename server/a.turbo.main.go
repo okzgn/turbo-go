@@ -2327,7 +2327,7 @@ const redirectHostStarters = `/\?#`
 
 // rewriteRedirect answers a rewrite to "http(s)://" with a 302: to the exact target when it has a path, a query or a
 // fragment, or to the target domain followed by the original URI when it is only a domain. target is the host and the
-// path, query the query without its "?", and fragment the fragment with its "#". site and source name the rewrite, for
+// path, query the query with its "?", and fragment the fragment with its "#". site and source name the rewrite, for
 // the log.
 func rewriteRedirect(secure bool, target string, query string, fragment string, site string, source string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
 	scheme := "http://"
@@ -2355,12 +2355,15 @@ func rewriteRedirect(secure bool, target string, query string, fragment string, 
 		reqMsg(responseWriter, 500)
 		return
 	}
+	// Only a domain as it is written, whatever its values give for this request: they are encoded, so a "/", a "?" or a
+	// "#" is of a text. A "?" with nothing after it was taken for no query, and "https://example.com?" + QUERY('q') sent
+	// a request without that parameter to the path asked for, with all the others, which the target leaves out
 	if strings.IndexByte(target, '/') == -1 && query == "" && fragment == "" {
 		customNetHttp.Redirect(responseWriter, request, scheme+target+request.RequestURI, 302)
 		return
 	}
-	if query != "" {
-		target += "?" + query
+	if query != "?" { // Alone, it only says that the target isn't a domain alone: it isn't sent
+		target += query
 	}
 	customNetHttp.Redirect(responseWriter, request, scheme+target+fragment, 302)
 }
@@ -2387,6 +2390,16 @@ func redirectHostMalformed(target string) bool {
 // written in the target places a "#" as it is: every value placed in it is encoded.
 func splitFragment(target string) (string, string) {
 	if at := strings.IndexByte(target, '#'); at != -1 {
+		return target[:at], target[at:]
+	}
+	return target, ""
+}
+
+// splitQuery cuts a target without its fragment at its query: what is before the first "?", and the query with its "?",
+// which is there also when nothing follows it. As a "#", a "?" is only of a text, or starts the request's query, which
+// REWRITE_COMPLEMENT adds after a path.
+func splitQuery(target string) (string, string) {
+	if at := strings.IndexByte(target, '?'); at != -1 {
 		return target[:at], target[at:]
 	}
 	return target, ""
@@ -2448,7 +2461,7 @@ func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *
 	}
 	// The fragment first: a "?" in it ("#tab?x=1") is no query
 	rewriteResult, fragment := splitFragment(rewriteResult)
-	rewriteResult, query, _ := strings.Cut(rewriteResult, "?")
+	rewriteResult, query := splitQuery(rewriteResult)
 	switch rewriteResult[0] {
 	case 'H', 'S':
 		addVary(responseWriter.Header(), vary)
@@ -2468,7 +2481,7 @@ func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *
 		reqMsg(responseWriter, 404)
 		return chosenPath{}, false
 	}
-	return chosenPath{path: cleanPath, query: query, rewritten: true, match: matchedRewrite, requested: pathWithoutQuery, vary: vary}, true
+	return chosenPath{path: cleanPath, query: strings.TrimPrefix(query, "?"), rewritten: true, match: matchedRewrite, requested: pathWithoutQuery, vary: vary}, true
 }
 
 // shortcutWords replaces the placeholders of a rewrite target, as stored ("N<path>", or "H"/"S" with the host for
