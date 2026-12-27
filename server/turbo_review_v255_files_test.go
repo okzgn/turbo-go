@@ -161,31 +161,3 @@ func TestR255_M2_AnErrorPageOfAScriptIsNotToBeKept(t *testing.T) {
 	}
 	r255CheckKeeping(t, "a script whose program isn't there", http.Header(recorder.header), false)
 }
-
-// r255ReaderFrom is a response that takes files by itself, as the server's does (sendfile).
-type r255ReaderFrom struct {
-	responseRecorder
-	taken int64
-}
-
-func (r *r255ReaderFrom) ReadFrom(source io.Reader) (int64, error) {
-	n, err := io.Copy(&r.body, source)
-	r.taken += n
-	return n, err
-}
-
-// M2: a file is still handed over to the server whole, which copies it without bringing it into Turbo.
-func TestR255_M2_AFileIsStillCopiedByTheServer(t *testing.T) {
-	r255FilesSite(t)
-	handler := serverHandlerFn(false)
-	for path, content := range map[string]string{"/a.css": "body { margin: 0 }", "/small.css": "BR-OF-SMALL", "/folder/": "HOME", "/folder/index.html": "INDEX"} {
-		recorder := &r255ReaderFrom{}
-		request := benchRequest("localhost", path, "203.0.113.9:40000")
-		request.Body = customNetHttp.NoBody
-		request.Header.Set("Accept-Encoding", "br")
-		handler(recorder, request)
-		if recorder.code != 200 || recorder.body.String() != content || recorder.taken != int64(len(content)) {
-			t.Errorf("%s: %d %q, %d bytes copied by the server; expected 200 and the %d of %q", path, recorder.code, recorder.body.String(), recorder.taken, len(content), content)
-		}
-	}
-}

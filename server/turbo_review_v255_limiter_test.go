@@ -5,14 +5,16 @@ package server
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// r255Clock gives the limiters a clock of the test, in nanoseconds, which only moves when the test moves it.
+// r255Clock gives the limiters a clock of the test, in nanoseconds, which only moves when the test moves it: with atomic,
+// if it has servers, which look at it whenever a connection comes.
 func r255Clock(t *testing.T) *int64 {
 	clock, previous := int64(100*time.Second), monotonicNow
-	monotonicNow = func() int64 { return clock }
+	monotonicNow = func() int64 { return atomic.LoadInt64(&clock) }
 	t.Cleanup(func() { monotonicNow = previous })
 	return &clock
 }

@@ -124,7 +124,8 @@ var precompressedSuffixes = map[string]string{"br": ".br", "gzip": ".gz"}
 // compared with the file's: a deployment that writes the variant a moment before the file would turn it off, so
 // whoever changes a file makes its variants again. Not for a site that runs "br" or "gz" with a preprocessor, nor
 // when one of its headers already sets Content-Encoding or ETag, nor for a URL that ends in "/index.html", which
-// has its own treatment. The answer has the type of the file, the length of the variant and an ETag of its own.
+// has its own treatment. The answer has the type of the file, the length of the variant and an ETag of its own. One that
+// can't be opened, or read, is as one that isn't there.
 func (plan *servePlan) servePrecompressed(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, opened *openedFileFS, filePath string) bool {
 	header := responseWriter.Header()
 	if !headerListHas(header.Values("Vary"), "Accept-Encoding") {
@@ -154,15 +155,28 @@ func (plan *servePlan) servePrecompressed(responseWriter customNetHttp.ResponseW
 		}
 		name := pathpkg.Base(filePath)
 		if header.Get(contentTypeHeader) == "" && mime.TypeByExtension(pathpkg.Ext(name)) == "" {
-			// Neither the site nor its extension give the type: the one of what the file has, not of its variant
+			// Neither the site nor its extension give the type: the one of what the file has, not of its variant. Read
+			// without moving the file, which may still be the one that is served.
 			var start [512]byte
-			read, _ := io.ReadFull(opened.file, start[:]) // A shorter file: what it has
+			read, err := opened.file.ReadAt(start[:], 0)
+			if err != nil && err != io.EOF { // Its type isn't known
+				variant.Close() // #nosec G104 -- read-only file
+				return false
+			}
 			header.Set(contentTypeHeader, customNetHttp.DetectContentType(start[:read]))
 		}
 		header.Set("Content-Encoding", encoding)
 		header.Set("Etag", `"`+strconv.FormatInt(info.ModTime().UnixNano(), 36)+"-"+strconv.FormatInt(info.Size(), 36)+"-"+encoding+`"`)
-		customNetHttp.ServeContent(&variantResponse{fileResponse: fileResponse{responseWriter}, length: info.Size()}, request, name, info.ModTime(), variant)
+		file, asked := newFileResponse(responseWriter, request)
+		customNetHttp.ServeContent(&variantResponse{fileResponse: file, length: info.Size()}, asked, name, info.ModTime(), variant)
 		variant.Close() // #nosec G104 -- read-only file
+		if file.unread() {
+			for _, name := range [...]string{"Content-Encoding", "Etag", "Content-Length", "Last-Modified"} {
+				header.Del(name)
+			}
+			continue
+		}
+		file.end(plan.root, filePath+precompressedSuffixes[encoding])
 		return true
 	}
 	return false
@@ -184,7 +198,7 @@ func headerListHas(lines []string, element string) bool {
 // with a Content-Encoding, in case something compresses it on its way, and this one is already compressed, so its
 // length is set when the status is 200. It also doesn't offer ranges, which Turbo serves from the file as it is.
 type variantResponse struct {
-	fileResponse
+	*fileResponse
 	length int64
 }
 

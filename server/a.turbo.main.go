@@ -1973,20 +1973,20 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 	if plan.precompressed && plan.servePrecompressed(responseWriter, request, opened, rewrittenPath) {
 		return
 	}
-	file := fileResponse{responseWriter}
+	file, asked := newFileResponse(responseWriter, request)
 	// Go's file server redirects a URL that ends in "/index.html" to its folder ("./"), which serves the site's index.
 	// Where index.html isn't an index of the site, or another index of that folder goes before it, that led to another
 	// file or to 404, and it was never served; and a rewrite of that URL to another file was never applied. There the
 	// file opened is served as it is.
 	if strings.HasSuffix(request.URL.Path, "/index.html") && (plan.rewritten || !plan.folderServesIndexHTML(opened.root, rewrittenPath)) {
-		if content, canSeek := opened.file.(io.ReadSeeker); canSeek {
-			if info, err := opened.file.Stat(); err == nil {
-				customNetHttp.ServeContent(file, request, info.Name(), info.ModTime(), content)
-				return
-			}
+		if info, err := opened.file.Stat(); err == nil {
+			customNetHttp.ServeContent(file, asked, info.Name(), info.ModTime(), opened.file)
+			file.end(plan.root, rewrittenPath)
+			return
 		}
 	}
-	customNetHttp.ServeFileFS(file, request, opened, rootName(rewrittenPath))
+	customNetHttp.ServeFileFS(file, asked, opened, rootName(rewrittenPath))
+	file.end(plan.root, rewrittenPath)
 }
 
 // fileResponse is the response of a file. The headers of its site are set before what the request asks of the file is
@@ -1994,27 +1994,144 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 // error of Turbo, and goes out without the headers about keeping and decoding a body, as its error pages do
 // (withoutBodyHeaders). With them, a request with "If-Match: "x"", from anyone, was answered with an empty 412 that a
 // cache in front of Turbo could keep in the place of the file, for as long as the site said.
+//
+// Nor does Go's code look at how its copy of the file ends. One that opens and then can't be read (a disk that fails, a
+// network one that is gone, a part of it that another program keeps for itself) was a 200 cut halfway, with nothing in
+// the log; and where the answer declares no length (that of a site with a Content-Encoding of its own) it looked whole, to
+// the caches too. The headers wait for the first piece of the file: if it can't be read, the answer is the 503 of a file
+// that doesn't open. What fails after it is cut so that it is seen, and the log says why (end).
 type fileResponse struct {
 	customNetHttp.ResponseWriter
+	headOnly bool          // The request is a HEAD
+	waiting  int           // The status of the answer, while its headers wait for the first piece
+	failure  error         // Why what was asked for of the file couldn't be read whole
+	system   io.ReaderFrom // The server, where the system copies a file to a connection by itself (sendfile)
 }
 
-func (response fileResponse) WriteHeader(status int) {
+// newFileResponse returns the response of a file, and the request that Go's code looks at: for a HEAD, that of a GET, so
+// that both have the same answer. Only the first piece of the file is read for it, and nothing of it is sent.
+//
+// The system copies a file by itself over HTTP/1 without TLS. Not on Windows: Go does it on its server editions only, and
+// a copy that fails there doesn't say how far it went, so whether the file was to blame couldn't be told.
+func newFileResponse(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) (*fileResponse, *customNetHttp.Request) {
+	file := &fileResponse{ResponseWriter: responseWriter, headOnly: request.Method == customNetHttp.MethodHead}
+	if request.TLS == nil && runtime.GOOS != "windows" {
+		file.system, _ = responseWriter.(io.ReaderFrom)
+	}
+	if file.headOnly {
+		asked := *request
+		asked.Method = customNetHttp.MethodGet
+		request = &asked
+	}
+	return file, request
+}
+
+func (response *fileResponse) WriteHeader(status int) {
+	if status == customNetHttp.StatusOK || status == customNetHttp.StatusPartialContent {
+		response.waiting = status
+		return
+	}
 	if status >= 400 {
 		withoutBodyHeaders(response.Header())
 	}
 	response.ResponseWriter.WriteHeader(status)
 }
 
-// ReadFrom lets the server copy the file by itself (sendfile, where there is).
-func (response fileResponse) ReadFrom(source io.Reader) (int64, error) {
-	if readerFrom, can := response.ResponseWriter.(io.ReaderFrom); can {
-		return readerFrom.ReadFrom(source)
+// begin sends the headers that wait, if they do.
+func (response *fileResponse) begin() {
+	if status := response.waiting; status != 0 {
+		response.waiting = 0
+		response.ResponseWriter.WriteHeader(status)
 	}
-	return io.Copy(struct{ io.Writer }{response.ResponseWriter}, source)
+}
+
+func (response *fileResponse) Write(piece []byte) (int, error) {
+	response.begin()
+	return response.ResponseWriter.Write(piece)
+}
+
+// filePiece is how much of a file is read, and sent, at a time.
+type filePiece [32 << 10]byte
+
+var filePieces = sync.Pool{New: func() any { return new(filePiece) }}
+
+// ReadFrom sends what the request asks for of the file: Go's code hands it over limited to the bytes that the answer has.
+// What fails is the file's fault only if it is the reading of it: a visitor that goes away, or takes too long, is none.
+func (response *fileResponse) ReadFrom(content io.Reader) (int64, error) {
+	part, limited := content.(*io.LimitedReader)
+	if !limited {
+		return io.Copy(struct{ io.Writer }{response}, content)
+	}
+	_, isFile := part.R.(*os.File)
+	bySystem := isFile && response.system != nil && response.Header().Get("Content-Length") != "" // Without it, a cut has to be made (end)
+	piece := filePieces.Get().(*filePiece)
+	defer filePieces.Put(piece)
+	sent := int64(0)
+	for part.N > 0 && response.failure == nil {
+		size, readErr := io.ReadFull(part, piece[:])
+		response.failure = fileFailure(part, readErr)
+		if response.waiting != 0 && (response.failure != nil || response.headOnly) {
+			break // Nothing of it is sent: a 503, or the headers of a HEAD (end)
+		}
+		written, err := response.Write(piece[:size])
+		sent += int64(written)
+		if err != nil {
+			return sent, err
+		}
+		if bySystem && part.N > 0 && response.failure == nil {
+			copied, err := response.system.ReadFrom(part)
+			if part.N > 0 { // It stopped where the file can't be read, or its visitor doesn't read: the next byte says which
+				_, readErr := part.Read(piece[:1])
+				response.failure = fileFailure(part, readErr)
+			}
+			return sent + copied, err
+		}
+	}
+	return sent, response.failure
+}
+
+// errFileShorter is why a file that is written again in its place while it is being sent, now shorter, isn't sent whole.
+var errFileShorter = errors.New("the file is shorter than when it was opened")
+
+// fileFailure is why a part of a file couldn't be read whole, by the error of reading it: nil if it could.
+func fileFailure(part *io.LimitedReader, err error) error {
+	switch {
+	case err != io.EOF && err != io.ErrUnexpectedEOF:
+		return err
+	case part.N > 0:
+		return errFileShorter
+	}
+	return nil
+}
+
+// unread reports whether the file couldn't be read, with nothing of its answer sent yet.
+func (response *fileResponse) unread() bool {
+	return response.failure != nil && response.waiting != 0
+}
+
+// end ends the answer of the file at path of the site at root, once Go's code is done with it.
+func (response *fileResponse) end(root string, path string) {
+	if response.failure == nil {
+		response.begin() // Nothing had to be sent: a HEAD, or an empty file
+		return
+	}
+	if response.unread() {
+		response.Header().Del("Accept-Ranges")
+		response.Header().Del("Content-Range")
+		contentUnreadable(response.ResponseWriter, root, path, response.failure)
+		return
+	}
+	if reason := unreadableReason(response.failure); logDueOnceAMinute(root + "|cut|" + reason) {
+		slog.Error("File of a site that couldn't be read to its end: its answer was cut (reported once a minute)", "site", root, "path", path, "reason", reason)
+	}
+	// Its visitor gets what there is of it, and sees it cut, as with a script that writes less than it declared (dynamic):
+	// also over HTTP/2, where the other answers of the connection go on.
+	_ = customNetHttp.NewResponseController(response.ResponseWriter).Flush()
+	panic(customNetHttp.ErrAbortHandler)
 }
 
 // Unwrap gives the response itself to what looks for it (ResponseController).
-func (response fileResponse) Unwrap() customNetHttp.ResponseWriter {
+func (response *fileResponse) Unwrap() customNetHttp.ResponseWriter {
 	return response.ResponseWriter
 }
 
@@ -2104,7 +2221,7 @@ func missingPreprocessorLogDue(key string) bool {
 type openedFileFS struct {
 	root *os.Root
 	name string
-	file fs.File
+	file *os.File
 }
 
 // notServedTypes are the types of what a site never serves: a FIFO, a socket or a device isn't content, and reading
@@ -2154,17 +2271,22 @@ func contentMissing(err error) bool {
 // for which the search engines drop the page, with nothing in the log. path, without the query, is what says which file it
 // is. So is answered, whatever the error, a site whose public folder (@) can't be opened: it is in use, and Turbo deactivates
 // it if its folder is gone (checkSites), which a disk that isn't there, or a deploy that makes it again, also looks like.
+// And a file that opens and can't be read, whose headers and those of its site are set already (fileResponse).
 func contentUnreadable(responseWriter customNetHttp.ResponseWriter, root string, path string, err error) {
-	reason := err.Error()
-	var number syscall.Errno
-	if errors.As(err, &number) { // Without the name that the error has too
-		reason = number.Error()
-	}
-	if logDueOnceAMinute(root + "|unreadable|" + reason) {
+	if reason := unreadableReason(err); logDueOnceAMinute(root + "|unreadable|" + reason) {
 		slog.Error("File or folder of a site that can't be read: 503 (reported once a minute)", "site", root, "path", path, "reason", reason)
 	}
 	responseWriter.Header().Set("Retry-After", "2")
-	reqMsg(responseWriter, 503)
+	siteErrorMsg(responseWriter, 503)
+}
+
+// unreadableReason is what err, that of opening or reading a file, says: the system's words, without the name of the file.
+func unreadableReason(err error) string {
+	var number syscall.Errno
+	if errors.As(err, &number) {
+		return number.Error()
+	}
+	return err.Error()
 }
 
 // open opens name through the Root, keeping it (and closing the one kept before), and returns its information. Only a

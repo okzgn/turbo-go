@@ -1973,8 +1973,13 @@ func panelACMEChallenge(responseWriter customNetHttp.ResponseWriter, request *cu
 		reqMsg(responseWriter, 404)
 		return true
 	}
+	content, err := io.ReadAll(io.LimitReader(file, 4096))
+	if err != nil { // It is there, whatever the error says
+		contentUnreadable(responseWriter, folder, "/"+token, err)
+		return true
+	}
 	responseWriter.Header().Set(contentTypeHeader, "text/plain")
-	_, _ = io.Copy(responseWriter, file)
+	_, _ = responseWriter.Write(content)
 	return true
 }
 
