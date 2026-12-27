@@ -34,6 +34,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/netip"
@@ -1168,6 +1169,53 @@ func warnPanelOrigin() {
 	}
 }
 
+// panelHostSites returns the site that serves each host where the panel answers, "" where none does: the hosts of PA or,
+// with PA of networks only, localhost (the IP addresses, where it answers too, only the site * has them). Callers hold the
+// global lock.
+func panelHostSites() map[string]string {
+	list := panelAccess.Load()
+	sites := make(map[string]string, len(list.hosts))
+	for hostName := range list.hosts {
+		sites[hostName] = servingSite(hostName)
+	}
+	if len(list.hosts) == 0 && len(list.networks) > 0 {
+		sites["localhost"] = servingSite("localhost")
+	}
+	return sites
+}
+
+// panelHostProblem says why the panel can't take what (a site, or the redirection of its www) from the sites, or "": a host
+// where the panel answers, which no site serves, would have one. All that is under the name of a site is its own, also what
+// it answers 404 to (hostExist), and once it goes the wildcard of another takes it: its pages would share the panel's
+// origin, which addSite, addSubdomain, addAlias and setPA refuse. A host that a site serves already is no reason: deleting
+// that site is how it is put right. take takes it, and putBack leaves everything as it was. Callers hold the global lock.
+func panelHostProblem(what string, take func(), putBack func()) string {
+	before := panelHostSites()
+	after := func() map[string]string {
+		defer putBack()
+		take()
+		return panelHostSites()
+	}()
+	for _, hostName := range sortedKeys(after) {
+		if site := after[hostName]; site != "" && before[hostName] == "" {
+			return "Without " + what + ", the site " + site + " would serve " + hostName + ", where the panel answers: use another host for the panel (PA) first"
+		}
+	}
+	return ""
+}
+
+// warnPanelHostsTaken logs, once a site is gone, the hosts where the panel answers that a site serves now and didn't
+// before (panelHostSites).
+func warnPanelHostsTaken(before map[string]string) {
+	var after map[string]string
+	withReadLock(func() { after = panelHostSites() })
+	for _, hostName := range sortedKeys(after) {
+		if site := after[hostName]; site != "" && site != before[hostName] {
+			slog.Warn("The site " + site + " now serves " + hostName + ", where the panel answers: its pages share the panel's origin and could use its session. Set a host dedicated to the panel in PA, or serve that site on other hosts")
+		}
+	}
+}
+
 // newSessionToken returns 32 random bytes in hex, unrelated to the credentials and unique per login.
 func newSessionToken() string {
 	random := make([]byte, 32)
@@ -1752,6 +1800,8 @@ type siteDeletion struct {
 // the site is served since it begins (siteLeaving), so nobody opens anything else, and what was open is waited for
 // (retryWhileHeld), while the other sites are served and the reloads go on. If it takes longer than that, or another
 // program has it open, nothing is deleted, the site is served again, and the answer and the log say why.
+//
+// Nor is a site deleted that keeps a host of the panel from the wildcard of another (deletionProblem).
 func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
 	deletion := &siteDeletion{diskSite: diskSite{domain, subdomain}}
 	defer withGlobalLock(func() {
@@ -1789,16 +1839,27 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
 	var open, exists, kept, configSeen bool
+	var problem string
+	var panelHosts map[string]string
 	withGlobalLock(func() {
 		open = sessionOpenLocked(action.session)
 		exists = siteExists(domain, subdomain)
 		_, kept = dormantSites[domain][subdomain]
 		configSeen = configFileSeen
-		if open && exists && !deletion.leaving { // From here on, it is being deleted: its folder is moved without this lock
+		panelHosts = panelHostSites()
+		if !open || !exists {
+			return
+		}
+		if problem = deletionProblem(domain, subdomain); problem == "" && !deletion.leaving { // From here on, it is being deleted: its folder is moved without this lock
 			sitesLeaving[deletion.diskSite]++
 			deletion.leaving = true
 		}
 	})
+	defer func() {
+		if deleted { // One that served a host of the panel, or that kept one set meanwhile (setPA), may leave it to another
+			warnPanelHostsTaken(panelHosts)
+		}
+	}()
 	if !open {
 		return false, msgSessionEnded, ""
 	}
@@ -1808,6 +1869,9 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 	}
 	if !exists && !kept {
 		return false, what + " not found", ""
+	}
+	if problem != "" {
+		return false, problem, ""
 	}
 	if exists {
 		began := time.Now()
@@ -1857,6 +1921,9 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 		return false, name + " still has its folder, without its @: its settings stay until the folder is gone. Delete that folder, or put its @ back and delete the site with its files", ""
 	}
 	if applied, message := action.lockedCheck(func() (bool, string) {
+		if problem := deletionProblem(domain, subdomain); problem != "" { // One only kept, with a subdomain still active
+			return false, problem
+		}
 		deleteSiteLocked(domain, subdomain) // A site, with its subdomains, active or kept: their folders went with its own
 		forgetDormantLocked(domain, subdomain)
 		return true, ""
@@ -1867,6 +1934,26 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 		return true, what + " deleted: Turbo forgets the settings it kept for it (no folder is deleted)", ""
 	}
 	return true, what + " deleted", ""
+}
+
+// deletionProblem is the panelHostProblem of deleting a site, with its subdomains, or a subdomain, and its domain with the
+// last one (deleteSiteLocked). Callers hold the global lock.
+func deletionProblem(domain string, subdomain string) string {
+	sites, active := sitesMap[domain]
+	if !active { // Only kept: it has no host
+		return ""
+	}
+	rest := maps.Clone(sites)
+	delete(rest, subdomain)
+	problem := panelHostProblem(joinedSite(subdomain, domain), func() {
+		if sitesMap[domain] = rest; subdomain == "" || len(rest) == 0 {
+			delete(sitesMap, domain)
+		}
+	}, func() { sitesMap[domain] = sites })
+	if problem != "" {
+		problem += ". Nothing is deleted"
+	}
+	return problem
 }
 
 // addSubdomain creates a subdomain of an existing site from the panel, as addSite does a site. Callers hold the

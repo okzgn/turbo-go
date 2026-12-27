@@ -357,6 +357,11 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return false, "No configuration defined"
 		}
 		if args[0] == "0" {
+			if settings := siteSSLConfig[siteKey]; settings.wwwToRoot && !fromFile { // www.<site> is its own while it is redirected (hostExist)
+				if problem := panelHostProblem("that redirection", func() { settings.wwwToRoot = false }, func() { settings.wwwToRoot = true }); problem != "" {
+					return false, problem
+				}
+			}
 			siteSSLConfig[siteKey].wwwToRoot = false
 			return true, "Redirect to root disabled"
 		}

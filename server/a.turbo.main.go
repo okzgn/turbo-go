@@ -1353,8 +1353,10 @@ func forgetSiteKey(siteKey string) {
 
 // checkSites deactivates the sites whose folder, or its public folder (@), is gone, keeping their settings for
 // when it comes back (keepDormantLocked). Callers have checked that the sites directory can be read: if it can't,
-// the disk says nothing about the sites.
-func checkSites() {
+// the disk says nothing about the sites. It returns which site served each host of the panel (panelHostSites) before, if
+// any site is deactivated: the panel doesn't delete one that keeps a host of its own from another site (panelHostProblem),
+// but nobody asks it for this.
+func checkSites() (panelHosts map[string]string) {
 	type activeSite struct{ subdomain, domain string }
 	var active []activeSite
 	withReadLock(func() { // Only the names: the disk is looked at without the lock
@@ -1384,6 +1386,9 @@ func checkSites() {
 			gone = append(gone, site)
 		}
 	}
+	if len(gone) > 0 {
+		withReadLock(func() { panelHosts = panelHostSites() })
+	}
 	for _, site := range gone {
 		deleted := false
 		withGlobalLock(func() {
@@ -1406,6 +1411,7 @@ func checkSites() {
 		}
 		slog.Info("Site folder gone: the site is deactivated, and its settings are kept for when the folder comes back", "site", name)
 	}
+	return panelHosts
 }
 
 // publicSwaps counts the swaps of a site's public folder (@) by hardUpload, each made holding the global lock: a

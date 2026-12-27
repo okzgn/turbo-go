@@ -223,8 +223,10 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	if err != nil { // Without the sites, the defaults would leave every site and its settings out
 		return &sitesDirError{dir: baseDir, err: err}
 	}
+	// Which site served each host of the panel before those whose folder is gone were deactivated, if any was
+	var panelHosts map[string]string
 	if checkSitesFlag && !following { // Only with the sites directory readable: a disk that doesn't answer deactivates no site
-		checkSites()
+		panelHosts = checkSites()
 	}
 
 	stamp := configStampOf(baseDir + configFileName)
@@ -487,6 +489,9 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 
 	if configRead || sitesActivated { // After the sites on disk are activated, which PA is checked against
 		withReadLock(warnPanelOrigin)
+	}
+	if panelHosts != nil { // Now, as one of those sites may be what keeps them
+		warnPanelHostsTaken(panelHosts)
 	}
 	return configErr
 }
