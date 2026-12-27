@@ -1844,15 +1844,20 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 	// rewrite read as much as the file does: a shared cache would keep it for everyone.
 	varyEarly := func() { addVary(responseWriter.Header(), plan.rewriteVary) }
 	contentRoot, err := os.OpenRoot(plan.root)
-	if err != nil {
+	if err != nil { // The site is in use: not even "not found" says that it has no pages (contentUnreadable)
 		varyEarly()
-		reqMsg(responseWriter, 404)
+		contentUnreadable(responseWriter, plan.root, "/", err)
 		return
 	}
 	defer contentRoot.Close()
 	opened := &openedFileFS{root: contentRoot}
 	defer opened.close()
 	fileInfo, err := opened.open(rootName(rewrittenPath))
+	if err != nil && !contentMissing(err) {
+		varyEarly()
+		contentUnreadable(responseWriter, plan.root, rewrittenPath, err)
+		return
+	}
 	if err != nil || (!fileInfo.IsDir() && strings.HasSuffix(rewrittenPath, "/")) { // "x.php/" names no folder: its extension would be lost
 		varyEarly()
 		reqMsg(responseWriter, 404)
@@ -1873,6 +1878,11 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 				rewrittenPath += indexFile
 				indexFile = ""
 				break
+			}
+			if err != nil && !contentMissing(err) { // It may be there: the next one was served in its place, as the page of the folder
+				varyEarly()
+				contentUnreadable(responseWriter, plan.root, rewrittenPath+indexFile, err)
+				return
 			}
 		}
 
@@ -2104,6 +2114,41 @@ func openSiteFile(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	return file, info, nil
+}
+
+// contentMissing reports whether err, that of opening a name of a site, says that the site has no content by that name:
+// there is nothing, the file system takes no such name, or it is something that a site never serves (a link that leads out
+// of its folder, a socket). Any other error says nothing of what the site has: its permissions, a file that another program
+// keeps for itself, no descriptors left, a disk that fails or a network one that doesn't answer (contentUnreadable).
+func contentMissing(err error) bool {
+	var number syscall.Errno
+	if !errors.As(err, &number) {
+		return true // Not of the system: Go's, of a link that leads out of the folder, or openSiteFile's
+	}
+	for _, missing := range missingContentErrors {
+		if number == missing {
+			return true
+		}
+	}
+	return false
+}
+
+// contentUnreadable answers a request whose file, or a folder on the way to it, may be there but can't be read now: 503,
+// and why goes to the log. It was the 404 of a page that doesn't exist, which the caches in front of Turbo may keep, and
+// for which the search engines drop the page, with nothing in the log. path, without the query, is what says which file it
+// is. So is answered, whatever the error, a site whose public folder (@) can't be opened: it is in use, and Turbo deactivates
+// it if its folder is gone (checkSites), which a disk that isn't there, or a deploy that makes it again, also looks like.
+func contentUnreadable(responseWriter customNetHttp.ResponseWriter, root string, path string, err error) {
+	reason := err.Error()
+	var number syscall.Errno
+	if errors.As(err, &number) { // Without the name that the error has too
+		reason = number.Error()
+	}
+	if logDueOnceAMinute(root + "|unreadable|" + reason) {
+		slog.Error("File or folder of a site that can't be read: 503 (reported once a minute)", "site", root, "path", path, "reason", reason)
+	}
+	responseWriter.Header().Set("Retry-After", "2")
+	reqMsg(responseWriter, 503)
 }
 
 // open opens name through the Root, keeping it (and closing the one kept before), and returns its information. Only a

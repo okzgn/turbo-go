@@ -24,10 +24,27 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-import "os"
+import (
+	"os"
+	"syscall"
+)
 
 // siteOpenFlags is how a name of a site is opened to be served. A folder of Windows has no FIFO to wait for (those of
 // Unix: a.turbo.y.openfile.unix.go).
 const siteOpenFlags = os.O_RDONLY
+
+// missingContentErrors are the errors of opening a name of a site that say that it isn't content of it (contentMissing):
+// there is nothing, or a file where the name needs a folder, or Windows takes no such name. Go calls "not found" also that
+// of a network share whose server doesn't answer (ERROR_BAD_NETPATH), which isn't one of them.
+var missingContentErrors = []syscall.Errno{
+	2,              // ERROR_FILE_NOT_FOUND
+	3,              // ERROR_PATH_NOT_FOUND
+	123,            // ERROR_INVALID_NAME
+	161,            // ERROR_BAD_PATHNAME
+	206,            // ERROR_FILENAME_EXCED_RANGE
+	267,            // ERROR_DIRECTORY
+	syscall.EINVAL, // Go's, of a name with a NUL
+	syscall.ELOOP,  // Go's, of a link that leads to itself
+}
 
 const logOpenFlags = 0

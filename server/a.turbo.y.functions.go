@@ -1938,7 +1938,8 @@ func panelCertificateCovers(hosts []string) bool {
 
 // panelACMEChallenge serves, on a host of PA, the ACME challenges that Certbot leaves in turbo.panel/webroot/
 // while it issues the panel's certificate: only /.well-known/acme-challenge/<token>, only regular files, opened
-// through os.Root. Nothing else of turbo.panel/ is served. It reports whether it answered.
+// through os.Root. Nothing else of turbo.panel/ is served. One that is there and can't be read gets 503, and the log says
+// why (contentUnreadable): Certbot's own error was the 404 of the challenge. It reports whether it answered.
 func panelACMEChallenge(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) bool {
 	const challengePrefix = "/.well-known/acme-challenge/"
 	if !strings.HasPrefix(request.RequestURI, challengePrefix) || !panelAccess.Load().hosts[panelHostName(request)] {
@@ -1949,16 +1950,23 @@ func panelACMEChallenge(responseWriter customNetHttp.ResponseWriter, request *cu
 		reqMsg(responseWriter, 404)
 		return true
 	}
-	root, err := os.OpenRoot(sitesDir.Get() + panelCertDirName + "/" + acmeWebrootDirName + challengePrefix)
-	if err != nil {
-		reqMsg(responseWriter, 404)
+	folder := sitesDir.Get() + panelCertDirName + "/" + acmeWebrootDirName + challengePrefix
+	notOpened := func(err error) bool {
+		if contentMissing(err) { // No certificate is being issued, or the token is another one's
+			reqMsg(responseWriter, 404)
+		} else {
+			contentUnreadable(responseWriter, folder, "/"+token, err)
+		}
 		return true
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return notOpened(err)
 	}
 	defer root.Close()
 	file, info, err := openSiteFile(root, token) // Never a FIFO
 	if err != nil {
-		reqMsg(responseWriter, 404)
-		return true
+		return notOpened(err)
 	}
 	defer file.Close()
 	if !info.Mode().IsRegular() || info.Size() > 4096 {
