@@ -789,7 +789,8 @@ type loginAttempt []loginLimit
 
 // startLoginAttempt starts a login attempt of ip, which finishLoginAttempt must end, and returns it and 0; or, without
 // starting it, the seconds to wait: what is left of a block of its client or of its /48, or passwordSlotWait while
-// the failures and the attempts being checked already reach their limit.
+// the failures and the attempts being checked already reach their limit; the longest of them, as each one holds it (the
+// first found was said, and the next login was refused by the other one).
 func startLoginAttempt(ip string) (loginAttempt, int64) {
 	loginFailuresMutex.Lock()
 	defer loginFailuresMutex.Unlock()
@@ -807,7 +808,7 @@ func startLoginAttempt(ip string) (loginAttempt, int64) {
 		}
 		limits = kept
 	}
-	now := time.Now()
+	now, wait := time.Now(), time.Duration(0)
 	// Looked at before any entry is made: an attempt that a block of its /48 refused left an entry for its /64, and a
 	// /48 has 65 536 of them
 	for _, limit := range limits {
@@ -815,16 +816,17 @@ func startLoginAttempt(ip string) (loginAttempt, int64) {
 		if !found {
 			continue // No failures nor attempts: nothing holds it
 		}
-		if left := failures.blockedUntil.Sub(now); left > 0 {
-			return nil, int64((left + time.Second - 1) / time.Second)
-		}
+		wait = max(wait, failures.blockedUntil.Sub(now))
 		count := failures.count
 		if now.After(failures.windowEnd) {
 			count = 0 // The next failure opens a new window
 		}
 		if count+failures.inFlight >= limit.max {
-			return nil, int64(passwordSlotWait / time.Second)
+			wait = max(wait, passwordSlotWait)
 		}
+	}
+	if wait > 0 {
+		return nil, int64((wait + time.Second - 1) / time.Second)
 	}
 	for _, limit := range limits {
 		failures, found := loginFailuresByIP[limit.key]

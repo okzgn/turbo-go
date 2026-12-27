@@ -257,8 +257,8 @@ func perIPNotAvailable(client clientAddress, incrementCounter bool) bool {
 	return rejected
 }
 
-// perIPRejected is perIPNotAvailable with the seconds left of the block that rejects the request (of the entry
-// counted, shared or not); the line of turbo.denials is written once the entry is unlocked.
+// perIPRejected is perIPNotAvailable with the seconds that the client has to wait if the request is rejected (those of
+// the entry counted, shared or not: waitLocked); the line of turbo.denials is written once the entry is unlocked.
 func perIPRejected(client clientAddress, incrementCounter bool) (bool, int64) {
 	nowUnix := time.Now().Unix()
 	if until := deniedUntil(client); until > nowUnix { // Without the global lock, like the rest of the limiter
@@ -274,7 +274,7 @@ func perIPRejected(client clientAddress, incrementCounter bool) (bool, int64) {
 		}
 		ipData.mutex.Unlock()
 	}
-	rejected, left, newBlock := ipData.countLocked(incrementCounter)
+	rejected, wait, newBlock := ipData.countLocked(incrementCounter)
 	level := ipData.level
 	ipData.mutex.Unlock()
 	if newBlock {
@@ -287,14 +287,15 @@ func perIPRejected(client clientAddress, incrementCounter bool) (bool, int64) {
 		}
 		serverWriteLogs(denialsLogName, nil, 0, who+" conn denial")
 	}
-	return rejected, (left + int64(time.Second) - 1) / int64(time.Second)
+	return rejected, (wait + int64(time.Second) - 1) / int64(time.Second)
 }
 
-// countLocked counts a request in the entry. Callers hold its mutex.
-func (ipData *IPReference) countLocked(incrementCounter bool) (rejected bool, left int64, newBlock bool) {
+// countLocked counts a request in the entry, and says how long to wait if it is rejected (waitLocked). Callers hold its
+// mutex.
+func (ipData *IPReference) countLocked(incrementCounter bool) (rejected bool, wait int64, newBlock bool) {
 	now := monotonicNow()
 	if ipData.blockedUntil > now {
-		return true, ipData.blockedUntil - now, false
+		return true, ipData.waitLocked(now), false
 	}
 	if incrementCounter {
 		ipData.requestCount++
@@ -316,9 +317,22 @@ func (ipData *IPReference) countLocked(incrementCounter bool) (rejected bool, le
 	}
 	if ipData.requestCount > maxRequests*(timeDiff/windowLimit+1) {
 		ipData.blockedUntil = now + 5*int64(time.Second)
-		return true, 5 * int64(time.Second), true
+		return true, ipData.waitLocked(now), true
 	}
 	return false, 0, false
+}
+
+// waitLocked is how long a blocked client has to wait for a request of it to get through: until its block ends or, if
+// it is later, until a window of CIS has room for one more request (or the count ends). Retry-After said only what was
+// left of the block: with a window longer than it, the request after that wait was rejected too, and blocked the client
+// again (review of v2.5.5, I27). Callers hold its mutex.
+func (ipData *IPReference) waitLocked(now int64) int64 {
+	until := ipData.blockedUntil
+	if window, maxRequests := serverRequestLimits.CIS.Load(), serverRequestLimits.CII.Load(); window > 0 && maxRequests > 0 {
+		windows := ipData.requestCount / maxRequests // Once these are over, CII × (windows + 1) is more than the count
+		until = max(until, ipData.windowStart+min(windows*window, serverRequestLimits.countLasts()))
+	}
+	return until - now
 }
 
 // IPReference is the limiter entry of an IP. Times are of the monotonic clock (monotonicNow).

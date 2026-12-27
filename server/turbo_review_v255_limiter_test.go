@@ -125,14 +125,15 @@ func TestR255_B2_ACILLessThanCIS(t *testing.T) {
 	for _, moment := range []struct {
 		after  time.Duration
 		passed int
-	}{{0, 200}, {8 * time.Second, 0}, {20 * time.Second, 200}} { // The refusal at 8 s blocks it until 13 s
+		wait   string // Until the next window or, if it is later, the end of the block of 5 s (I27)
+	}{{0, 200, "10"}, {8 * time.Second, 0, "5"}, {20 * time.Second, 200, "10"}} { // The refusal at 8 s blocks it until 13 s
 		*clock = start + int64(moment.after)
 		passed, rec := 0, serveFrom(handler, "198.51.100.1")
 		for ; rec.code == 200 && passed <= moment.passed; rec = serveFrom(handler, "198.51.100.1") {
 			passed++
 		}
-		if passed != moment.passed || rec.code != 429 || rec.header.Get("Retry-After") != "5" {
-			t.Errorf("%v after its first request, %d of a client pass, and then %d with Retry-After %q; expected %d, 429 and 5", moment.after, passed, rec.code, rec.header.Get("Retry-After"), moment.passed)
+		if passed != moment.passed || rec.code != 429 || rec.header.Get("Retry-After") != moment.wait {
+			t.Errorf("%v after its first request, %d of a client pass, and then %d with Retry-After %q; expected %d, 429 and %s", moment.after, passed, rec.code, rec.header.Get("Retry-After"), moment.passed, moment.wait)
 		}
 	}
 }
