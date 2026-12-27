@@ -75,7 +75,7 @@ func (u *r255Uploads) makes(name string) {
 
 // has lists what a folder next to @, or @, has.
 func (u *r255Uploads) has(name string) map[string]string {
-	return treeContents(filepath.ToSlash(u.folder+name), "", false)
+	return treeContents(filepath.ToSlash(u.folder+name), "")
 }
 
 // upload uploads files to the site.
@@ -456,7 +456,7 @@ func TestR255_B13_ALinkKeepsItsFolder(t *testing.T) {
 				return err
 			})
 			code, body := u.upload("index.html")
-			u.same("after the upload", "the release", treeContents(release, "", false), u.before)
+			u.same("after the upload", "the release", treeContents(release, ""), u.before)
 			_, previous := u.aside()
 			if insists {
 				if code != 500 || len(previous) != 1 || !strings.Contains(body, previous[0]) {

@@ -15,7 +15,6 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -142,8 +141,8 @@ func TestN24_HardUploadSiteDeletedMeanwhile(t *testing.T) {
 const folderMark = "\x00"
 
 // treeContents lists the files and folders under root (relative path -> content, or folderMark), leaving
-// out the subtree skip. With fold, paths are taken in lower case, as a file system that ignores case sees them.
-func treeContents(root, skip string, fold bool) map[string]string {
+// out the subtree skip.
+func treeContents(root, skip string) map[string]string {
 	contents := map[string]string{}
 	filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || path == root {
@@ -154,9 +153,6 @@ func treeContents(root, skip string, fold bool) map[string]string {
 		}
 		relative, _ := filepath.Rel(root, path)
 		relative = filepath.ToSlash(relative)
-		if fold {
-			relative = strings.ToLower(relative)
-		}
 		if entry.IsDir() {
 			contents[relative] = folderMark
 		} else {
@@ -170,8 +166,8 @@ func treeContents(root, skip string, fold bool) map[string]string {
 
 // FuzzHardUpload: whatever the names and contents of an upload (pairs separated by NUL in the input), as the
 // fork's multipart reader gives them, hardUpload answers 200 or 400 (413 for the size is the HTTP layer's),
-// writes nothing outside @, and either @ holds exactly the accepted files (the last one of a repeated name) or
-// it is left as it was.
+// writes nothing outside @, and either @ holds exactly the accepted files (the first of those with the same name, which
+// the disk says: B16 of the review of v2.5.5), and the answer lists all the others, or it is left as it was.
 func FuzzHardUpload(f *testing.F) {
 	for _, seed := range []string{
 		"site/index.html\x00new\x00site/css/a.css\x00css",
@@ -179,6 +175,9 @@ func FuzzHardUpload(f *testing.F) {
 		"site/a\x00one\x00site/a/b\x00two",
 		"site/a/b\x00one\x00site/a\x00two",
 		"site/A.txt\x00one\x00site/a.txt\x00two",
+		"one/a.txt\x00one\x00two/a.txt\x00two\x00a.txt\x00three",
+		"site/A/b\x00one\x00site/a/B\x00two\x00site/a\x00three\x00site/a/b/c/d\x00four",
+		"site/\u212a\x00one\x00site/k\x00two\x00site/K/x\x00three",
 		"site\\x\\y.txt\x00z\x00site/CON.txt\x00w",
 		"x.txt\x00alone",
 		"site/a<b.txt\x00x",
@@ -188,7 +187,7 @@ func FuzzHardUpload(f *testing.F) {
 	}
 	dir := initForTest(f)
 	siteDir := dir + "localhost/"
-	fold := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+	model := filepath.ToSlash(f.TempDir()) + "/" // Where the same files are written one by one, with nothing of Turbo's
 	f.Fuzz(func(t *testing.T, spec []byte) {
 		parts := strings.Split(string(spec), "\x00")
 		if len(parts) > 40 {
@@ -197,7 +196,7 @@ func FuzzHardUpload(f *testing.F) {
 		os.RemoveAll(siteDir + publicDirName)
 		os.MkdirAll(siteDir+publicDirName, 0755)
 		os.WriteFile(siteDir+publicDirName+"/index.html", []byte("hello"), 0644)
-		outside := treeContents(dir, siteDir+publicDirName, false)
+		outside := treeContents(dir, siteDir+publicDirName)
 
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
@@ -220,8 +219,9 @@ func FuzzHardUpload(f *testing.F) {
 			return // Not a form the panel would get to hardUpload
 		}
 		uploaded := request.MultipartForm.File["f"]
-		expected := map[string]string{}
-		var names []string
+		os.RemoveAll(model)
+		os.MkdirAll(model, 0755)
+		var names, refused, repeated []string
 		for _, file := range uploaded {
 			name := file.Filename
 			if _, params, err := mime.ParseMediaType(file.Header.Get("Content-Disposition")); err == nil {
@@ -230,49 +230,40 @@ func FuzzHardUpload(f *testing.F) {
 			names = append(names, name)
 			relative, ok := uploadedFilePath(name)
 			if !ok {
+				refused = append(refused, name)
 				continue
 			}
-			if fold {
-				relative = strings.ToLower(relative)
-			}
-			// A file where an earlier one made a folder, or inside an earlier file, is discarded (N79).
-			if expected[relative] == folderMark {
-				continue
-			}
-			var folders []string
-			for folder := relative; strings.Contains(folder, "/"); {
-				folder = folder[:strings.LastIndex(folder, "/")]
-				folders = append(folders, folder)
-			}
-			conflict := false
-			for _, folder := range folders {
-				if content, exists := expected[folder]; exists && content != folderMark {
-					conflict = true
-				}
-			}
-			if conflict {
+			// With the name of an earlier one, or of a folder of it, or inside an earlier file (N79)
+			if _, err := os.Lstat(model + relative); err == nil || os.MkdirAll(filepath.Dir(model+relative), 0755) != nil {
+				repeated = append(repeated, name)
 				continue
 			}
 			content, _ := file.Open()
 			data, _ := io.ReadAll(content)
 			content.Close()
-			for _, folder := range folders { // Its folders, as the tree lists them
-				expected[folder] = folderMark
+			if err := os.WriteFile(model+relative, data, 0644); err != nil {
+				t.Fatal(err)
 			}
-			expected[relative] = string(data)
 		}
+		expected := treeContents(model, "")
 
 		code, message := hardUpload("localhost", "", dir, siteDir, uploaded)
 		if code != 200 && code != 400 {
 			t.Errorf("upload of %q: %d %q; expected 200 or 400", names, code, message)
 		}
-		if after := treeContents(dir, siteDir+publicDirName, false); fmt.Sprint(after) != fmt.Sprint(outside) {
+		if after := treeContents(dir, siteDir+publicDirName); fmt.Sprint(after) != fmt.Sprint(outside) {
 			t.Errorf("upload of %q: what is outside @ changed:\nbefore %v\nafter  %v", names, outside, after)
 		}
-		public := treeContents(siteDir+publicDirName, "", fold)
+		answer := "Data uploaded"
+		if discarded := append(refused, repeated...); len(discarded) > 0 {
+			answer += ". Discarded: " + strings.Join(discarded, ", ")
+		}
+		public := treeContents(siteDir+publicDirName, "")
 		switch {
 		case code == 200 && fmt.Sprint(public) != fmt.Sprint(expected):
 			t.Errorf("upload of %q: 200 %q, but @ has %v; expected %v", names, message, public, expected)
+		case code == 200 && message != answer:
+			t.Errorf("upload of %q: 200 %q; expected %q", names, message, answer)
 		case code != 200 && fmt.Sprint(public) != fmt.Sprint(map[string]string{"index.html": "hello"}):
 			t.Errorf("upload of %q: %d %q, but @ changed: %v", names, code, message, public)
 		}

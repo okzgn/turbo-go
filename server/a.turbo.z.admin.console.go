@@ -2169,48 +2169,29 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 }
 
 // hardUpload replaces the public folder (@) of a site with the uploaded files, all at once: every name is
-// checked first, the files are written to a folder of their own next to @, and that folder takes the place of @
+// checked first, the files are written to a folder of their own next to @ (one whose name another has there is
+// discarded: writeUploadedFile), and that folder takes the place of @
 // (swapPublicDir), holding the global lock and only if the site still exists, so a site deleted meanwhile doesn't
 // come back, and baseDir, the sites directory that siteDir is in, is still the one in use: after a setM meanwhile,
 // the @ replaced was of the directory left, and the answer said "Data uploaded". Until then, @ is left as it was. It
 // returns the status and the message of the response (msgSessionEnded: its session was closed meanwhile).
 func (action *panelAction) hardUpload(domain string, subdomain string, baseDir string, siteDir string, files []*customNetHttp.FileHeader) (int, string) {
 	type upload struct {
-		file *customNetHttp.FileHeader
-		path string
+		file       *customNetHttp.FileHeader
+		name, path string // As sent, and inside @
 	}
 	var uploads []upload
 	var discarded []string
-	// A file and a folder can't have the same name: the later one is discarded. Where the file system ignores
-	// case, names are compared that way.
-	foldCase := namesFold()
-	filePaths, folderPaths := map[string]bool{}, map[string]bool{}
 	for _, uploadedFile := range files {
 		name := uploadedFile.Filename
 		if _, fileMetadata, err := mime.ParseMediaType(uploadedFile.Header.Get("Content-Disposition")); err == nil {
 			name = fileMetadata["filename"] // As sent: Filename drops the folders
 		}
-		relativePath, ok := uploadedFilePath(name)
-		key := relativePath
-		if foldCase {
-			key = strings.ToLower(key)
-		}
-		var folders []string // The folders the file goes in, none of which may be an uploaded file
-		for i := 0; i < len(key); i++ {
-			if key[i] == '/' {
-				folders = append(folders, key[:i])
-				ok = ok && !filePaths[key[:i]]
-			}
-		}
-		if !ok || folderPaths[key] {
+		if relativePath, ok := uploadedFilePath(name); ok {
+			uploads = append(uploads, upload{uploadedFile, name, relativePath})
+		} else {
 			discarded = append(discarded, name)
-			continue
 		}
-		filePaths[key] = true
-		for _, folder := range folders {
-			folderPaths[folder] = true
-		}
-		uploads = append(uploads, upload{uploadedFile, relativePath})
 	}
 	if len(uploads) == 0 {
 		return 400, "No valid file; nothing was changed. Discarded: " + strings.Join(discarded, ", ")
@@ -2235,7 +2216,12 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	afterUploadFolderMade()
 	for _, file := range uploads {
 		action.keepSession()
-		if err = writeUploadedFile(file.file, stagingDir, file.path); err != nil {
+		err := writeUploadedFile(file.file, stagingDir, file.path)
+		if errors.Is(err, errUploadNameTaken) {
+			discarded = append(discarded, file.name)
+			continue
+		}
+		if err != nil {
 			// The site deleted meanwhile, its folder moved aside with the upload's in it: the answer of a site that isn't
 			// there, as when it is deleted once the files are written (below), and no error of the server
 			siteGone := false
@@ -2459,7 +2445,15 @@ func isFolder(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// writeUploadedFile writes an uploaded file to base+rel, making the folders of rel under base (mkdirUnder).
+// errUploadNameTaken is the error of an uploaded file whose name, or that of one of its folders, has another one that came
+// before in the same upload (writeUploadedFile).
+var errUploadNameTaken = errors.New("another file of the upload has that name")
+
+// writeUploadedFile writes an uploaded file to base+rel, making the folders of rel under base (mkdirUnder), and never over
+// another one of the upload: it is errUploadNameTaken, and what came first stays. The disk says which names are the same,
+// as each one has rules of its own: as a rule, those that differ in their capitals on Windows, on macOS and on a volume of
+// Windows mounted on Linux; but NTFS tells K from the kelvin sign, which have the same lower case, and macOS doesn't tell
+// an accented letter from the letter and its accent.
 func writeUploadedFile(uploadedFile *customNetHttp.FileHeader, base string, rel string) error {
 	srcFile, err := uploadedFile.Open()
 	if err != nil {
@@ -2467,11 +2461,14 @@ func writeUploadedFile(uploadedFile *customNetHttp.FileHeader, base string, rel 
 	}
 	defer srcFile.Close() // #nosec G307 -- in memory (P10): closing it can't fail
 
-	if err = mkdirUnder(base, path.Dir(rel)); err != nil {
-		return err
+	var dstFile *os.File
+	if err = mkdirUnder(base, path.Dir(rel)); err == nil {
+		dstFile, err = os.OpenFile(base+rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644) // #nosec G302 G304 -- public web content; uploadedFilePath rejects .. and absolute paths, so it stays under the upload folder
 	}
-	dstFile, err := os.OpenFile(base+rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644) // #nosec G302 G304 -- public web content; uploadedFilePath rejects .. and absolute paths, so it stays under the upload folder
 	if err != nil {
+		if errors.Is(err, fs.ErrExist) || otherKindInPlace(base, rel) {
+			return errUploadNameTaken
+		}
 		return err
 	}
 	_, err = io.Copy(dstFile, srcFile)
@@ -2479,6 +2476,19 @@ func writeUploadedFile(uploadedFile *customNetHttp.FileHeader, base string, rel 
 		err = closeErr
 	}
 	return err
+}
+
+// otherKindInPlace reports whether, under base, rel is a folder, or one of its folders is a file: each system has errors
+// of its own for the attempt to write a file there.
+func otherKindInPlace(base string, rel string) bool {
+	for i := range len(rel) + 1 {
+		if i == len(rel) || rel[i] == '/' {
+			if info, err := os.Lstat(base + rel[:i]); err == nil && info.IsDir() == (i == len(rel)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mkdirUnder makes the folders of dir (a path with "/", relative to base; "." for none) under base, which ends with "/".

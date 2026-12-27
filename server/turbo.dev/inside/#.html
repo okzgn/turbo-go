@@ -106,7 +106,11 @@ legend[data-is-expanded]::before { transform: rotate(90deg); }
 	top: 0;
 	left: 0;
 }
-[data-large-ok], [data-large-error] { padding: 1rem 3.125rem; }
+[data-large-ok], [data-large-error] {
+	padding: 1rem 3.125rem;
+	max-height: 100%;
+	overflow-y: auto;
+}
 [data-large-ok]::after, [data-large-error]::after {
 	position: absolute;
 	margin: 0;
@@ -1338,6 +1342,7 @@ document.addEventListener('DOMContentLoaded', function(){
 				var bytes = 0;
 				data = new FormData(), data.append('b', password);
 				Array.prototype.forEach.call(b.files, function(file){ data.append('f', file, file.webkitRelativePath || file.name), bytes += file.size + 600; });
+				statusMessageEl.onclick(); // That of the upload before, if it is still there, would look like the one of this
 				apiRequest((uploadFilesLink.href + a.request), data, function(r){ statusMessageEl.dataset.ok = r, uploadFileInput.parentNode.reset(); }, function(e, s){
 					// Over HTTP/1, a browser that is still sending the files when the server answers that they are too large, or
 					// that they took too long, finds the connection cut and not the answer: which limit it may be is said here
@@ -1624,7 +1629,10 @@ document.addEventListener('DOMContentLoaded', function(){
 		}
 		if(this.attributeName == 'data-ok' && a.dataset.ok){
 			if(a.dataset.ok.length > 50 || self.scrollY != 0){ a.dataset.largeOk = ''; }
-			clearTimeout(statusMessageEl.T), (delete a.dataset.error), a.innerText = a.dataset.ok, statusMessageEl.T = setTimeout(function(){ a.onclick(), (delete a.dataset.largeOk); }, 7890);
+			clearTimeout(statusMessageEl.T), (delete a.dataset.error), a.innerText = a.dataset.ok;
+			// What an upload left out stays on the screen until it is closed: an upload may take minutes, and nothing else says it
+			if(/ Discarded: /.test(a.dataset.ok)){ return; }
+			statusMessageEl.T = setTimeout(function(){ a.onclick(), (delete a.dataset.largeOk); }, 7890);
 		}
 	}, 1);
 	observeMutations(sitesListSection, 'childList', function(){
