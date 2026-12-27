@@ -34,16 +34,28 @@ jobs:
         with:
           go-version: ${{ steps.go.outputs.version }}
           cache: false
+      # What fails is said in an annotation too: the log can only be read with a session of GitHub
       - name: go test
-        run: go test -count=1 -timeout 30m ./...
+        shell: bash
+        run: |
+          status=0
+          go test -count=1 -timeout 30m ./... 2>&1 | tee test.log || status=$?
+          if [ "$status" != 0 ]; then
+            failed="$({ grep -A 3 -E '^--- FAIL|^panic: |DATA RACE' test.log || true; } | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            echo "::error title=What failed::${failed:-see the log}"
+          fi
+          exit "$status"
       # Which names are the same one is for the disk to say (server/a.turbo.main.lookalikes.go), and each kind has its
       # rules: the run says, in a notice, those that the disk of a Mac opens
       - name: The names that this disk takes for the same one
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
-          go test -count=1 -v -run '^TestR255_B24_TheDiskIsAsked$' ./server | tee names.txt
+          status=0
+          go test -count=1 -v -run '^TestR255_B24_TheDiskIsAsked$' ./server 2>&1 | tee names.txt || status=$?
           names="$(sed -n 's/.*names: this disk (.*) opens \(.*\): true$/\1/p' names.txt | paste -s -d ';' -)"
           echo "::notice title=Names that this disk takes for the same one::${names:-none}"
+          exit "$status"
 
   dx:
     # The steps of the job dx of ci.yml, which says why each one is as it is, without the format and clippy (Linux's)

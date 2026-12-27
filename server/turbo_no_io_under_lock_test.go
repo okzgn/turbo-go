@@ -50,8 +50,8 @@ func TestN30_SlowDiskDoesNotHoldRequests(t *testing.T) {
 	}
 	slow.Store(false)
 	wg.Wait()
-	if err != nil || elapsed > 150*time.Millisecond {
-		t.Errorf("a request during checkSites with the slow disk took %v (%v); expected less than 150 ms", elapsed, err)
+	if err != nil || elapsed > slowDiskMargin {
+		t.Errorf("a request during checkSites with the slow disk took %v (%v); expected less than %v", elapsed, err, slowDiskMargin)
 	}
 }
 
@@ -141,8 +141,8 @@ func TestP15_SlowDiskReloadDoesNotHoldRequests(t *testing.T) {
 		withGlobalLock(func() { configFileStamp = configStamp{} })
 		updateSettings(false)
 	})
-	if elapsed > 150*time.Millisecond {
-		t.Errorf("a request during the reload with the slow disk took %v; expected less than 150 ms", elapsed)
+	if elapsed > slowDiskMargin {
+		t.Errorf("a request during the reload with the slow disk took %v; expected less than %v", elapsed, slowDiskMargin)
 	}
 	globalMutex.RLock()
 	_, https := siteCertificates["localhost"]
@@ -166,9 +166,9 @@ func TestP15_SlowDiskPanelDoesNotHoldRequests(t *testing.T) {
 	for _, action := range []string{"cfgC?s=localhost&d=&a=1&z=a@b.co", "cfgS?s=localhost&d=&a=1", "setM?a=" + url.QueryEscape(other) + "&b=Admin"} {
 		var code int
 		var body string
-		elapsed := requestWhileLockWaits(t, base, func() { code, body, _ = post(base, "/admin:inside:"+action, tok) })
-		if elapsed > 150*time.Millisecond {
-			t.Errorf("%s with the slow disk: a request at the same time took %v; expected less than 150 ms", action, elapsed)
+		elapsed := requestWhileLockWaits(t, base, func() { code, body, _ = postWithin(3*clientTimeout(), base, "/admin:inside:"+action, tok) })
+		if elapsed > slowDiskMargin {
+			t.Errorf("%s with the slow disk: a request at the same time took %v; expected less than %v", action, elapsed, slowDiskMargin)
 		}
 		if code != 200 {
 			t.Errorf("%s: %d %q", action, code, body)

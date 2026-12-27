@@ -406,20 +406,31 @@ func clientTimeout() time.Duration {
 // TestR_RealisticRace, each left in TIME_WAIT. macOS has 16 384 ephemeral ports and keeps them about 30 s, so its
 // runner ran out of them ("can't assign requested address"), in that test and in the next ones. With more idle
 // connections, the requests reuse them; a test that wants a new connection still makes its own transport.
+//
+// And each is let go after a second without requests, before the server closes it (IT, 2 s): a request sent just as
+// the server closes its connection fails, and Go doesn't send a POST again, which may have been received. A test
+// that sends one about 2 s after the one before failed on that runner.
 func init() {
-	http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost = 64
+	transport := http.DefaultTransport.(*http.Transport)
+	transport.MaxIdleConnsPerHost, transport.IdleConnTimeout = 64, time.Second
 }
 
 func get(base, path string, hdr map[string]string) (int, string, error) {
+	return getWithin(clientTimeout(), base, path, hdr)
+}
+
+// getWithin is get for a request that takes seconds by itself (a script that sleeps, or that waits for its turn),
+// which clientTimeout doesn't count: its client waits for limit.
+func getWithin(limit time.Duration, base, path string, hdr map[string]string) (int, string, error) {
 	req, _ := http.NewRequest("GET", base+path, nil)
 	req.Host = "localhost"
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	c := &http.Client{Timeout: clientTimeout()}
+	c := &http.Client{Timeout: limit}
 	res, err := c.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, err.Error(), err // Its text in the place of the body too: many tests only say the status and the body
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)
@@ -427,15 +438,20 @@ func get(base, path string, hdr map[string]string) (int, string, error) {
 }
 
 func post(base, path, token string) (int, string, error) {
+	return postWithin(clientTimeout(), base, path, token)
+}
+
+// postWithin is to post what getWithin is to get.
+func postWithin(limit time.Duration, base, path, token string) (int, string, error) {
 	req, _ := http.NewRequest("POST", base+path, nil)
 	req.Host = "localhost"
 	if token != "" {
 		req.Header.Set("ok", token)
 	}
-	c := &http.Client{Timeout: clientTimeout()}
+	c := &http.Client{Timeout: limit}
 	res, err := c.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, err.Error(), err
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)
@@ -454,7 +470,7 @@ func postSession(base, path, token string) (int, string, string, error) {
 	c := &http.Client{Timeout: clientTimeout()}
 	res, err := c.Do(req)
 	if err != nil {
-		return 0, "", token, err
+		return 0, err.Error(), token, err
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)

@@ -304,7 +304,7 @@ func TestV25R_S10_TheLoginTokenOnlyForAPIClients(t *testing.T) {
 }
 
 // reviewUpload uploads to localhost a body that write makes (the current password first), and returns its status (401
-// when the server asks to sign in again) and its answer.
+// when the server asks to sign in again) and its answer. Its client waits for longer than others: write may take seconds.
 func reviewUpload(t *testing.T, base string, tok string, write func(form *multipart.Writer)) (int, string) {
 	t.Helper()
 	reader, writer := io.Pipe()
@@ -319,7 +319,7 @@ func reviewUpload(t *testing.T, base string, tok string, write func(form *multip
 	request.Host = "localhost"
 	request.Header.Set("Content-Type", form.FormDataContentType())
 	request.Header.Set("ok", tok)
-	response, err := (&http.Client{Timeout: clientTimeout()}).Do(request)
+	response, err := (&http.Client{Timeout: 3 * clientTimeout()}).Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}

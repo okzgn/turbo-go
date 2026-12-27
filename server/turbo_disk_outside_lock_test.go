@@ -30,9 +30,10 @@ func slowDiskWork(t *testing.T) {
 	})
 }
 
-// slowDiskMargin is how long a request may take while a panel action works on a slow disk (600 ms per operation,
-// slowDiskWork): one held by the global lock waits at least 400 ms, as it starts 200 ms into the action. At 150 ms,
-// a request that nothing held went over it now and then on a busy machine (154 ms).
+// slowDiskMargin is how long a request may take while something works on a slow disk (600 ms per operation or more,
+// slowDiskWork and slowStatOf): one held by the global lock waits at least 400 ms, as it starts 200 ms into the action.
+// At 150 ms, a request that nothing held went over it now and then on a busy machine (154 ms), or when it was the first
+// one of the run on Windows, where Go then reads the types of the files from the registry.
 const slowDiskMargin = 300 * time.Millisecond
 
 func dirThere(path string) bool {

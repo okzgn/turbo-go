@@ -39,7 +39,7 @@ Two things are checked for every test that starts with `initForTest`, whatever i
 - A fix comes with a test that fails without it.
 - Start with `initForTest(t)` if the test touches the state of the server, and put back with `t.Cleanup` whatever it changes of Turbo's variables.
 - Change the state of the sites as Turbo does: through a validator, or with `withGlobalLock`.
-- Keep times out of it where possible: wait for what must happen, with a limit, instead of sleeping for how long it takes on one machine.
+- Keep times out of it where possible: wait for what must happen, with a limit, instead of sleeping for how long it takes on one machine. A request that takes seconds by itself needs a client that waits for longer than the others: `getWithin` and `postWithin`.
 
 ## What the Names of the Older Tests Mean
 

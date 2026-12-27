@@ -249,7 +249,7 @@ func TestV25R_M7_AHigherLimitServesThoseThatWait(t *testing.T) {
 	}
 	holder := make(chan int, 1)
 	go func() {
-		code, _, _ := get(base, "/x.cgi?sleep=2500", nil)
+		code, _, _ := getWithin(3*clientTimeout(), base, "/x.cgi?sleep=2500", nil)
 		holder <- code
 	}()
 	time.Sleep(300 * time.Millisecond) // The slot is taken

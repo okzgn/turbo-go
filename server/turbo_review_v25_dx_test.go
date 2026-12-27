@@ -100,7 +100,7 @@ func TestV25R_E4_OneClientDoesntTakeEveryTurn(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			get(baseA, "/x.cgi?sleep=900", nil)
+			getWithin(3*clientTimeout(), baseA, "/x.cgi?sleep=900", nil) // The last ones wait for two turns: 2.7 s with their own
 		}()
 		time.Sleep(10 * time.Millisecond)
 	}
