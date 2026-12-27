@@ -1815,7 +1815,9 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 		if waited && folder != nil && !os.SameFile(folder, deletion.folder) { // Deleted by another request, and made again
 			return false, "The folder of " + name + " is another one since its deletion was asked for: nothing is deleted", ""
 		}
-		aside := siteDir[:strings.LastIndex(siteDir, "/")+1] + deletedFolderMark + strconv.FormatInt(time.Now().UnixNano(), 36)
+		// Its name is random, as those of an upload: one taken from the time was also that of another deletion in the same step of
+		// the clock (some milliseconds, on Windows), and a folder can't be moved to where another one is
+		aside := siteDir[:strings.LastIndex(siteDir, "/")+1] + deletedFolderMark + newSessionToken()[:16]
 		err := renameFile(siteDir, aside)
 		if err == nil {
 			deleteSite(domain, subdomain)

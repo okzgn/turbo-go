@@ -1,7 +1,8 @@
 package server
 
 // The tests of B32 of the review of v2.5.5: on Windows, a site with something open (a file on its way to a visitor, a script
-// that works in its folder) couldn't be deleted from the panel, and neither the answer nor the log said why.
+// that works in its folder) couldn't be deleted from the panel, and neither the answer nor the log said why. And that of I24:
+// of two sites deleted at the same instant, the second one couldn't be moved aside while the first was there.
 
 import (
 	"bufio"
@@ -19,6 +20,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -737,4 +739,27 @@ func TestR255_B32_WithVisitorsAllTheTime(t *testing.T) {
 		}
 		d.isDeleted("after its deletion", site, "", true)
 	}
+}
+
+// I24: the folder of a deleted site is put aside with a name that no other one has, however many are deleted at the same
+// instant. The name was taken from the time, and the clock of Windows moves in steps: the second deletion of a step couldn't
+// put its folder aside while that of the first was there. Here the clock stands still, on any system, and only moves if a
+// deletion has to try again.
+func TestR255_I24_DeletedAtTheSameInstant(t *testing.T) {
+	dir := initForTest(t)
+	for _, folder := range []string{"one.test/a/@", "one.test/b/@", "one.test/@", "two.test/@"} {
+		if err := os.MkdirAll(dir+folder, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updateSettings(true)
+	synctest.Test(t, func(t *testing.T) {
+		action, began := ownAction(), time.Now()
+		for _, site := range []diskSite{{"one.test", "a"}, {"one.test", "b"}, {"one.test", ""}, {"two.test", ""}} {
+			deleted, message, aside := action.deleteSiteFromPanel(site.site, site.subdomain)
+			if waited := time.Since(began); !deleted || waited != 0 || !dirExists(aside) {
+				t.Errorf("%v: %v, %q, its folder in %q, after %v; expected it deleted at the first try, and its folder aside", site, deleted, message, aside, waited)
+			}
+		}
+	})
 }
