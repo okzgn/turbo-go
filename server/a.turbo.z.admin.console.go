@@ -1718,16 +1718,70 @@ func addSite(domain string, folderMade bool) (bool, string) {
 // siteFolderRemove removes the folder of a deleted site, already put aside (a variable for tests).
 var siteFolderRemove = os.RemoveAll
 
+// sitesLeaving are the sites that the panel is deleting, with how many deletions of each there are (deleteSiteFromPanel).
+// Guarded by globalMutex.
+var sitesLeaving = make(map[diskSite]int)
+
+// siteLeaving reports whether the site (or subdomain) domain is being deleted, by itself or with its domain. Nothing of it
+// is served meanwhile, nor replaced by an upload. Callers hold the global lock.
+func siteLeaving(domain string, subdomain string) bool {
+	return len(sitesLeaving) > 0 && (sitesLeaving[diskSite{domain, subdomain}] > 0 || sitesLeaving[diskSite{domain, ""}] > 0)
+}
+
+// siteDeletion is a deletion of a site (or subdomain) from the panel, with what each of its tries has to know of the
+// ones before.
+type siteDeletion struct {
+	diskSite
+	leaving bool          // It is one of those that sitesLeaving counts
+	held    error         // Why the last try couldn't move the folder of the site, if something of it is open (heldOpen)
+	took    time.Duration // How long the disk took to say so
+	siteDir string        // Where that folder is, once a try couldn't
+	folder  fs.FileInfo   // Which one it is
+}
+
 // deleteSiteFromPanel deletes, for delSite, the site (or subdomain) domain: an active one with its folder, which it
 // moves aside, to a name no look at the disk takes for a site, for the caller to remove once settingsUpdateMutex is
 // free (deleting a large site held every reload, and Turbo's stop, for as long as it took); one without a folder, active
 // until the next look at the disk or only kept (dormantSites), by forgetting its settings, once its folder is known to be
 // gone (for a site, also its subdomains, whose folders went with it). While that folder is there (only its @ missing) or
 // can't be looked at, the settings stay: forgotten, the folder came back as a new site with the defaults, its scripts
-// served as text. A subdomain is served while the @ of its site is missing: deleting it deletes it, with its folder. It
-// holds settingsUpdateMutex, as the reloads do (before the global lock): one that had looked at the disk before the
-// folder went brought the site back afterwards, with the defaults.
+// served as text. A subdomain is served while the @ of its site is missing: deleting it deletes it, with its folder.
+//
+// On Windows, that folder can't be moved while something of it is open: a file on its way to a visitor, a script that
+// works in it. The deletion was refused then: with visitors all the time, most times that it was asked for. Now nothing of
+// the site is served since it begins (siteLeaving), so nobody opens anything else, and what was open is waited for
+// (retryWhileHeld), while the other sites are served and the reloads go on. If it takes longer than that, or another
+// program has it open, nothing is deleted, the site is served again, and the answer and the log say why.
 func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
+	deletion := &siteDeletion{diskSite: diskSite{domain, subdomain}}
+	defer withGlobalLock(func() {
+		if !deletion.leaving {
+			return
+		}
+		if sitesLeaving[deletion.diskSite]--; sitesLeaving[deletion.diskSite] == 0 {
+			delete(sitesLeaving, deletion.diskSite)
+		}
+	})
+	deleted, message, moved = action.tryDeletion(deletion)
+	if deletion.held == nil {
+		return deleted, message, moved
+	}
+	action.retryWhileHeld(func(bool) (bool, time.Duration) {
+		deleted, message, moved = action.tryDeletion(deletion)
+		return deletion.held != nil, deletion.took
+	})
+	if deletion.held != nil {
+		slog.Error("delSite: can't move the folder of the site, which isn't deleted", "folder", deletion.siteDir, "error", deletion.held)
+	}
+	return deleted, message, moved
+}
+
+// tryDeletion is each try of deleteSiteFromPanel. It looks at everything again, as what the one before saw may have changed
+// since: the session, the site, the directory of the sites. It holds settingsUpdateMutex, as the reloads do (before the
+// global lock): one that had looked at the disk before the folder went brought the site back afterwards, with the defaults.
+func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, message string, moved string) {
+	domain, subdomain, waited := deletion.site, deletion.subdomain, deletion.held != nil
+	deletion.held = nil
 	what, name := "Site", domain
 	if subdomain != "" {
 		what, name = "Subdomain", subdomain+"."+domain
@@ -1735,28 +1789,53 @@ func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) 
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
 	var open, exists, kept, configSeen bool
-	withReadLock(func() {
+	withGlobalLock(func() {
 		open = sessionOpenLocked(action.session)
 		exists = siteExists(domain, subdomain)
 		_, kept = dormantSites[domain][subdomain]
 		configSeen = configFileSeen
+		if open && exists && !deletion.leaving { // From here on, it is being deleted: its folder is moved without this lock
+			sitesLeaving[deletion.diskSite]++
+			deletion.leaving = true
+		}
 	})
-	if !open { // Its folder is moved without the global lock: from here on, it is being deleted
+	if !open {
 		return false, msgSessionEnded, ""
+	}
+	siteDir := sitesDir.Get() + strings.TrimSuffix(siteFolder(domain, subdomain), "/")
+	if waited && siteDir != deletion.siteDir { // setM, meanwhile: the site with its name there isn't the one to delete
+		return false, "The sites directory changed meanwhile: nothing is deleted", ""
 	}
 	if !exists && !kept {
 		return false, what + " not found", ""
 	}
 	if exists {
-		siteDir := sitesDir.Get() + strings.TrimSuffix(siteFolder(domain, subdomain), "/")
+		began := time.Now()
+		folder, _ := os.Lstat(siteDir)
+		if waited && folder != nil && !os.SameFile(folder, deletion.folder) { // Deleted by another request, and made again
+			return false, "The folder of " + name + " is another one since its deletion was asked for: nothing is deleted", ""
+		}
 		aside := siteDir[:strings.LastIndex(siteDir, "/")+1] + deletedFolderMark + strconv.FormatInt(time.Now().UnixNano(), 36)
 		err := renameFile(siteDir, aside)
 		if err == nil {
 			deleteSite(domain, subdomain)
 			return true, what + " deleted", aside
 		}
+		if heldOpen(err) {
+			if !waited {
+				deletion.siteDir, deletion.folder = siteDir, folder
+				_ = os.SameFile(folder, folder) // Windows is asked which folder it is when it is first compared: now, not later
+			}
+			deletion.held, deletion.took = err, time.Since(began)
+			return false, "Error deleting: the folder of " + name + " can't be moved, as while a download, a script or another program has something of it open: nothing is deleted. Try again later", ""
+		}
 		if !errors.Is(err, fs.ErrNotExist) {
-			return false, "Error deleting", ""
+			slog.Error("delSite: can't move the folder of the site, which isn't deleted", "folder", siteDir, "error", err)
+			var link *os.LinkError
+			if errors.As(err, &link) { // Without its paths, which the log has
+				err = link.Err
+			}
+			return false, "Error deleting: the folder of " + name + " can't be moved (" + err.Error() + "): nothing is deleted", ""
 		}
 	}
 	// "Not found" isn't enough to forget the site: it is also the answer while the sites directory isn't there (a disk that
@@ -1769,7 +1848,7 @@ func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) 
 		return false, "The sites directory has neither the folder of " + name + " nor its own turbo.config, as when its disk isn't mounted: nothing is deleted. Try again when it is or, if that file was deleted, once the configuration is saved", ""
 	case gone:
 	case exists: // It appeared after the rename
-		return false, "Error deleting", ""
+		return false, "Error deleting: the folder of " + name + " wasn't found to be moved, and now it is there: nothing is deleted. Try again", ""
 	case subdomain == "": // The folder holds its subdomains, served while only its @ is missing
 		return false, name + " still has its folder, without its @: its settings stay until the folder is gone. That folder holds its subdomains too, which are still served: put its @ back and delete the site with its files, or delete the folder and then the site", ""
 	default:
@@ -2172,8 +2251,9 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	beforeUploadSwap()
 	contentDir := siteDir + publicDirName
 	previousDir := contentDir + previousFolderMark + newSessionToken()[:16]
-	siteGone, dirChanged, sessionEnded, held := false, false, false, false
+	siteGone, leaving, dirChanged, sessionEnded, held := false, false, false, false, false
 	var waitsFor fs.FileInfo // The @ that is held
+	var took time.Duration   // How long the disk took to say so
 	var aside string
 	var backErr error
 	swap := func(insist time.Duration) {
@@ -2189,11 +2269,16 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 			if siteGone = !siteExists(domain, subdomain); siteGone {
 				return
 			}
+			if leaving = siteLeaving(domain, subdomain); leaving { // Its folder may be moved at any moment, without this lock
+				return
+			}
+			began := time.Now()
 			current, _ := os.Lstat(contentDir)
 			if waited && !os.SameFile(waitsFor, current) {
 				return // Another upload, that came later, is in place: this one would undo it. err is still why it isn't
 			}
 			aside, err, backErr = swapPublicDir(contentDir, strings.TrimSuffix(stagingDir, "/"), previousDir, publicMode, insist)
+			took = time.Since(began)
 			if held = errors.As(err, &publicDirHeld{}); held {
 				waitsFor = current
 				_ = os.SameFile(waitsFor, waitsFor) // Windows is asked which folder it is when it is first compared: now, not later
@@ -2208,18 +2293,15 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	// is waited for without the lock, trying now and then. It was tried once: with visitors who read without stopping,
 	// up to half of the uploads were refused, and with a script in use without stopping, all of them.
 	swap(publicDirPatience)
-	for end, took := time.Now().Add(publicDirWait), time.Duration(0); held; {
-		time.Sleep(min(max(publicDirPause, 4*took), time.Until(end))) // On a slow disk too, the lock is free most of the time
-		if action.request.Context().Err() != nil {
-			break // Its client left: who cancels an upload that isn't in place doesn't find it there later
-		}
-		began := time.Now()
-		if !began.Before(end) {
-			swap(publicDirPatience)
-			break
-		}
-		swap(0)
-		took = time.Since(began)
+	if held {
+		action.retryWhileHeld(func(last bool) (bool, time.Duration) {
+			if last {
+				swap(publicDirPatience)
+			} else {
+				swap(0)
+			}
+			return held, took
+		})
 	}
 	if sessionEnded { // The folder of the upload is removed when it returns, as in the two that follow
 		return 400, msgSessionEnded
@@ -2229,6 +2311,9 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	}
 	if siteGone {
 		return 400, "Site not found"
+	}
+	if leaving {
+		return 400, "The site is being deleted: nothing was replaced"
 	}
 	if aside != "" {
 		slog.Warn("hardUpload: what was made in the public directory while it was being replaced is left aside, until a start of Turbo deletes it", "folder", aside)
@@ -2255,9 +2340,31 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 // held, and every request waits for it (a variable for tests).
 var publicDirPatience = 300 * time.Millisecond
 
-// publicDirWait is how long hardUpload waits, without the global lock, for what is open in @ to be let go, trying every
-// publicDirPause: as long as an answer may take with the default WT (variables for tests).
+// publicDirWait is how long hardUpload and deleteSiteFromPanel wait, without a lock, for what is open in the folder that
+// they have to move to be let go, trying every publicDirPause (retryWhileHeld): as long as an answer may take with the
+// default WT (variables for tests).
 var publicDirWait, publicDirPause = 10 * time.Second, 20 * time.Millisecond
+
+// retryWhileHeld has try move again a folder that it couldn't move because something of it is open (heldOpen), now and
+// then, until it reports that this isn't what keeps it there, or publicDirWait is over: that try is the last one. The
+// locks that try takes are free in between, as what has the folder open may need them to end: on a slow disk too, most of
+// the time, as it tells how long the disk took (not how long it waited for the locks, which would only delay the next
+// one). It gives up if the client of the action leaves: who cancels something that isn't done yet doesn't find it done
+// later.
+func (action *panelAction) retryWhileHeld(try func(last bool) (held bool, took time.Duration)) {
+	for end, pause := time.Now().Add(publicDirWait), publicDirPause; ; {
+		time.Sleep(min(pause, time.Until(end)))
+		if action.request.Context().Err() != nil {
+			return
+		}
+		last := !time.Now().Before(end)
+		held, took := try(last)
+		if !held || last {
+			return
+		}
+		pause = max(publicDirPause, 4*took)
+	}
+}
 
 // publicDirHeld is the error of an @ that can't be moved because something of it is open (heldOpen): nothing was
 // changed, and it may be possible at any moment.

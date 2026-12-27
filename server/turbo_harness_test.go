@@ -124,6 +124,7 @@ func resetTestState(dir string) {
 	clear(sessionDeadlines)
 	publishDeniedIPs(map[string]int64{}) // With its /64s, which a test's denial of an IPv6 would leave behind
 	configFileStamp = configStamp{}
+	clear(sitesLeaving)
 	panelCertStatus = false // Why the last attempt failed is kept until it is answered: the next test would get this one's
 	globalMutex.Unlock()
 	certbotStopping.Store(false) // Certbot starts again, also after a test that stopped it (stopCertbot)
@@ -166,6 +167,11 @@ func initForTest(t testing.TB) string {
 		if left := restoreTestHooks(changedBefore); len(left) != 0 {
 			t.Errorf("the test ended with %s changed: the tests after it would run with that", strings.Join(left, ", "))
 		}
+		withReadLock(func() {
+			if len(sitesLeaving) != 0 {
+				t.Errorf("the test ended with %v still being deleted: a deletion that ended didn't say so, or goes on", sitesLeaving)
+			}
+		})
 		if stale := staleSiteViews.Swap(0); stale != 0 {
 			t.Errorf("%d times a site was served with a view kept that the state no longer gives; the first, %s", stale, firstStaleSiteView.Get())
 		}

@@ -1780,6 +1780,11 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 		return nil
 	}
 	site.siteSubdomain = siteSubdomain
+	if siteLeaving(site.siteDomain, siteSubdomain) { // Being deleted: its folder can go once nothing of it is open
+		responseWriter.Header().Set("Retry-After", "2")
+		reqMsg(responseWriter, 503)
+		return nil
+	}
 
 	if !overTLS && site.subdomain != "" && !acmeChallenge && httpsRedirect(site.siteSubdomain+"."+site.siteDomain, responseWriter, request) {
 		return nil
