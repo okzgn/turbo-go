@@ -322,24 +322,27 @@ var (
 	}
 )
 
-// matchedPrefixLength is how many bytes of the request path the rewrite key matched (rewrite): the key itself, as
-// written; or, where names fold, the path whole, or up to one of its "/", that foldKey takes for the key, which may be
-// longer or shorter than the key ("/%E2%84%AAilo/", a kelvin sign of three bytes for the k of "/kilo/"; on macOS a
-// letter and its accent apart). A key that is the path with a final "/" (a folder named without it) leaves nothing.
+// matchedPrefixLength is how many bytes of the request path the rewrite key matched (rewrite, rewriteLookalikes): the key
+// itself, as written; or what is written otherwise in its place, which may be longer or shorter ("/%E2%84%AAilo/", a kelvin
+// sign of three bytes for the k of "/kilo/"; a letter and its accent apart): the path whole or, for the key of a folder, up
+// to the same "/", since no other character is taken for one. A key that is the path with a final "/" (a folder named
+// without it) leaves nothing.
 func matchedPrefixLength(path string, key string) int {
 	if strings.HasPrefix(path, key) || len(path) < len(key) && key == path+"/" {
 		return len(key)
 	}
-	folded := foldKey(key)
-	if foldKey(path) == folded {
+	if !strings.HasSuffix(key, "/") {
 		return len(path)
 	}
+	folders := strings.Count(key, "/")
 	for i := 0; i < len(path); i++ {
-		if path[i] == '/' && foldKey(path[:i+1]) == folded {
-			return i + 1
+		if path[i] == '/' {
+			if folders--; folders == 0 {
+				return i + 1
+			}
 		}
 	}
-	return len(path) + 1 // The path with a final "/", or nothing it matched: nothing follows
+	return len(path) + 1 // The path with a final "/": nothing follows
 }
 
 // replacementTokenProblem says why token can't stand for char among the character replacements in use, or "": a

@@ -31,7 +31,7 @@ func viewSite(t *testing.T) func() *servePlan {
 		request := benchRequest("view.test", "/a.css", "203.0.113.9:40000")
 		recorder := &responseRecorder{}
 		held := newHeldResponse(recorder)
-		withReadLock(func() { plan = resolveRequest(false, held, request, &acmeLookup{}) })
+		withReadLock(func() { plan = resolveRequest(false, held, request, &diskLookup{}) })
 		if plan == nil {
 			t.Fatalf("no plan for view.test: %d", held.status)
 		}
@@ -81,7 +81,7 @@ func TestR6_O2_SiteViewKeptBetweenWriteLocks(t *testing.T) {
 	// A site without settings has no maps to share, as before
 	localhost := benchRequest("localhost", "/", "203.0.113.9:40000")
 	var plan *servePlan
-	withReadLock(func() { plan = resolveRequest(false, newHeldResponse(&responseRecorder{}), localhost, &acmeLookup{}) })
+	withReadLock(func() { plan = resolveRequest(false, newHeldResponse(&responseRecorder{}), localhost, &diskLookup{}) })
 	if plan == nil || plan.mimeTypes != nil || plan.headers != nil || plan.preprocessors != nil || !reflect.DeepEqual(plan.indexes, []string{"index.html"}) {
 		t.Errorf("the plan of localhost: %+v", plan)
 	}
@@ -178,11 +178,11 @@ func TestR6_O2_ResolvingDoesNotCopyTheSettings(t *testing.T) {
 	resolve()
 	request := benchRequest("bare.test", "/a.css", "203.0.113.9:40000")
 	plain := testing.AllocsPerRun(200, func() {
-		withReadLock(func() { resolveRequest(false, newHeldResponse(&responseRecorder{}), request, &acmeLookup{}) })
+		withReadLock(func() { resolveRequest(false, newHeldResponse(&responseRecorder{}), request, &diskLookup{}) })
 	})
 	request = benchRequest("view.test", "/a.css", "203.0.113.9:40000")
 	withSettings := testing.AllocsPerRun(200, func() {
-		withReadLock(func() { resolveRequest(false, newHeldResponse(&responseRecorder{}), request, &acmeLookup{}) })
+		withReadLock(func() { resolveRequest(false, newHeldResponse(&responseRecorder{}), request, &diskLookup{}) })
 	})
 	if withSettings > plain {
 		t.Errorf("resolving a request of a site with settings: %.0f allocations, and %.0f for one without; expected the same", withSettings, plain)

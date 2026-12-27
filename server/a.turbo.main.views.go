@@ -96,12 +96,13 @@ func newSiteView(siteKey string) *siteView {
 }
 
 // siteViews is what was made from the state of the sites since the last write lock, the one that left generation:
-// the views by the key of their settings, and the folded rewrites by their site in sitesMap. As many as the sites
-// have at most: never by the Host of a request.
+// the views by the key of their settings, and the folded rewrites and the lookalike ones by their site in sitesMap. As
+// many as the sites have at most: never by the Host of a request.
 type siteViews struct {
 	generation         uint64
 	bySiteKey          sync.Map // string → *siteView
 	foldedRewrites     sync.Map // rewriteSite → map[string]string
+	lookalikeRewrites  sync.Map // rewriteSite → *lookalikeRewrites
 	rewriteExpressions sync.Map // The source of the expression of a rewrite → compiledExpression
 }
 

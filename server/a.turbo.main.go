@@ -42,6 +42,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -848,17 +849,16 @@ func serverHandlerFn(overTLS bool) func(w customNetHttp.ResponseWriter, r *custo
 
 		// The read lock covers only resolving the request: the file or CGI is served after releasing it, and a
 		// redirect or an error written meanwhile is held and sent after it too, so a slow response, or a client
-		// that doesn't read, doesn't hold back the panel nor, through its pending Lock, other requests. An ACME
-		// challenge stops the first pass to have its file looked at without the lock.
+		// that doesn't read, doesn't hold back the panel nor, through its pending Lock, other requests. What needs the
+		// disk (the file of an ACME challenge, a rewrite that looks like the path) stops the pass to have it looked at
+		// without the lock.
 		var plan *servePlan
-		acme := &acmeLookup{}
+		look := &diskLookup{}
 		held := newHeldResponse(w)
-		withReadLock(func() { plan = resolveRequest(overTLS, held, r, acme) })
-		if acme.path != "" && !acme.checked {
-			info, err := siteDirStat(acme.path)
-			acme.checked, acme.exists = true, err == nil && info.Mode().IsRegular()
+		withReadLock(func() { plan = resolveRequest(overTLS, held, r, look) })
+		for look.answer() {
 			held = newHeldResponse(w)
-			withReadLock(func() { plan = resolveRequest(overTLS, held, r, acme) })
+			withReadLock(func() { plan = resolveRequest(overTLS, held, r, look) })
 		}
 		held.sendTo(w)
 		if plan != nil {
@@ -919,17 +919,10 @@ func (held *heldResponse) sendTo(w customNetHttp.ResponseWriter) {
 	}
 }
 
-// acmeLookup is how resolveRequest asks for the file of an ACME challenge to be looked at without the global
-// lock: it leaves the path and returns, and the second pass gets whether it exists.
-type acmeLookup struct {
-	path            string
-	checked, exists bool
-}
-
 // resolveRequest reads what the request needs from the shared settings. It writes redirects and errors
-// itself and returns nil; otherwise it returns a plan that serves the response without the lock. For an ACME
-// challenge it first only notes the path of its file in acme, and returns nil. Callers hold the global read lock.
-func resolveRequest(overTLS bool, w customNetHttp.ResponseWriter, r *customNetHttp.Request, acme *acmeLookup) *servePlan {
+// itself and returns nil; otherwise it returns a plan that serves the response without the lock. For what only the disk
+// knows, it first only leaves the question in look, and returns nil (diskLookup). Callers hold the global read lock.
+func resolveRequest(overTLS bool, w customNetHttp.ResponseWriter, r *customNetHttp.Request, look *diskLookup) *servePlan {
 	var siteFound bool
 	validHost, wildcardDomain, subdomain, domain := host(r.Host)
 
@@ -976,12 +969,12 @@ func resolveRequest(overTLS bool, w customNetHttp.ResponseWriter, r *customNetHt
 	// front controller or redirections; without the file, everything goes on as always.
 	site := siteMatch{siteDomain: effectiveDomain, domain: domain, subdomain: subdomain, firstDomain: firstDomain, firstSubdomain: firstSubdomain}
 	if path := acmeChallengeFilePath(effectiveDomain, subdomain, r); path != "" {
-		if !acme.checked {
-			acme.path = path
+		if !look.acme.checked {
+			look.acme.path = path
 			return nil
 		}
-		if acme.exists && acme.path == path {
-			return serve(overTLS, site, w, r, true)
+		if look.acme.exists && look.acme.path == path {
+			return serve(overTLS, site, w, r, true, look)
 		}
 	}
 
@@ -1001,7 +994,7 @@ func resolveRequest(overTLS bool, w customNetHttp.ResponseWriter, r *customNetHt
 		return nil
 	}
 
-	return serve(overTLS, site, w, r, false)
+	return serve(overTLS, site, w, r, false, look)
 }
 
 // acmeChallengePath starts the requests of the ACME http-01 challenges.
@@ -1471,7 +1464,15 @@ func probeNameFoldingKnown(baseDir string, sites []diskSite) (folds bool, known 
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		return err == nil && os.SameFile(lowerInfo, upperInfo), true
+		if err != nil || sameFileInfo(lowerInfo, upperInfo) {
+			return err == nil, true
+		}
+		// Another folder, or the same one on a disk that gives each of its names a number, which lists only one (listedApart)
+		entries, err := siteDirRead(baseDir)
+		if err != nil {
+			continue
+		}
+		return !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return entry.Name() == upper }), true
 	}
 	return false, false
 }
@@ -1770,9 +1771,9 @@ func (site siteMatch) servedName(name string) string {
 }
 
 // serve returns the plan to serve the request with the site that resolveRequest found for its host (site, still
-// without its subdomain in sitesMap, which is looked for here), or answers it and returns nil. Callers hold the
-// global read lock.
-func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, acmeChallenge bool) *servePlan {
+// without its subdomain in sitesMap, which is looked for here), or answers it, or leaves in look what the disk has to say
+// first, and returns nil. Callers hold the global read lock.
+func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, acmeChallenge bool, look *diskLookup) *servePlan {
 	wildcardMatch, siteSubdomain := detectWildcards(site.subdomain, site.siteDomain)
 
 	if !wildcardMatch {
@@ -1790,18 +1791,6 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 		return nil
 	}
 
-	var chosen chosenPath
-	continueServe := false
-	if acmeChallenge { // Neither redirections nor rewrites: the file of the challenge, as it is
-		chosen.path, continueServe = cleanRequestPath(cutAt(request.RequestURI, '?'))
-		chosen.requested = chosen.path
-	} else {
-		chosen, continueServe = choose(overTLS, responseWriter, request, site)
-	}
-	if !continueServe {
-		return nil
-	}
-
 	// The content directory, and the key of the site's settings ("sub.example.com", or "example.com" for the domain)
 	root, siteKey := "", site.siteDomain
 	if site.subdomain != "" {
@@ -1809,6 +1798,18 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 		siteKey = site.siteSubdomain + "." + site.siteDomain
 	} else {
 		root = sitesDir.Get() + changeWildcards(site.siteDomain) + "/" + publicDirName
+	}
+
+	var chosen chosenPath
+	continueServe := false
+	if acmeChallenge { // Neither redirections nor rewrites: the file of the challenge, as it is
+		chosen.path, continueServe = cleanRequestPath(cutAt(request.RequestURI, '?'))
+		chosen.requested = chosen.path
+	} else {
+		chosen, continueServe = choose(overTLS, responseWriter, request, site, root, look)
+	}
+	if !continueServe {
+		return nil
 	}
 
 	view := siteViewOf(siteKey)
@@ -1906,7 +1907,9 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 	// short name where the volume has them (NTFS, FAT or a share of Windows mounted on Linux: "LONGNA~1.PHT" for
 	// "longname.phtml"), one of its streams ("x.php:$DATA"), or a name that differs in characters the file system
 	// folds or ignores (an extension outside ASCII). Windows refuses the first two for every site (cleanRequestPath).
-	if len(plan.preprocessors) > 0 && ambiguousScriptName(rewrittenPath, extension) {
+	// And one with the extension of a script where a character that stands for a "." is one (a ZFS with
+	// normalization=formKC or formKD).
+	if len(plan.preprocessors) > 0 && (ambiguousScriptName(rewrittenPath, extension) || plan.scriptLookalike(rewrittenPath, extension)) {
 		varyEarly()
 		reqMsg(responseWriter, 404)
 		return
@@ -2058,6 +2061,13 @@ func ambiguousScriptName(filePath string, extension string) bool {
 		}
 	}
 	return false
+}
+
+// scriptLookalike reports whether the path of a file, with its extension as ext gives it, looks like that of a script of the
+// site, which has another one.
+func (plan *servePlan) scriptLookalike(filePath string, extension string) bool {
+	alike := ext(lookalikeKey(filePath[strings.LastIndexByte(filePath, '/')+1:]))
+	return alike != extension && plan.preprocessors[alike] != ""
 }
 
 // Missing preprocessors are logged at most once a minute per site and extension: each request to that extension
@@ -2214,7 +2224,8 @@ func headerValueAllowed(value string) bool {
 }
 
 // foldRewrites is set where the file system ignores case (Windows, macOS): there "/PRIVATE/x" opens the file of
-// "/private/x", so the rewrites of "/private/" must take it too.
+// "/private/x", so the rewrites of "/private/" must take it too. What a disk takes for the same otherwise, it says itself
+// (rewriteLookalikes).
 var foldRewrites = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 
 // rewriteKey looks key up among the rewrites of a site: as written and, where names fold, else the first, in byte
@@ -2417,15 +2428,25 @@ type chosenPath struct {
 	vary      []string
 }
 
-// choose returns the path to serve (chosenPath), and whether to go on (false once it has answered: a redirection, or
-// a path that can't be served).
-func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, site siteMatch) (chosenPath, bool) {
+// choose returns the path to serve (chosenPath), and whether to go on: false once it has answered (a redirection, or a path
+// that can't be served), or if the disk has to say first which rewrite is for what the path opens in root, the content
+// folder of the site (look).
+func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, site siteMatch, root string, look *diskLookup) (chosenPath, bool) {
 	pathWithoutQuery, ok := cleanRequestPath(cutAt(request.RequestURI, '?')) // Decoded and inside the site
 	if !ok {
 		reqMsg(responseWriter, 404) // The same answer whether the file exists or not
 		return chosenPath{}, false
 	}
 	rewriteResult, matchedRewrite := rewrite(pathWithoutQuery, site.siteDomain, site.siteSubdomain)
+	if alike := rewriteLookalikes(pathWithoutQuery, matchedRewrite, site.siteDomain, site.siteSubdomain); len(alike) > 0 {
+		if look.lookalikes.root != root { // Not asked yet, or the host is of another site since then
+			look.lookalikes = lookalikeLookup{root: root, rewrites: alike}
+			return chosenPath{}, false
+		}
+		if source := look.lookalikes.first(alike); source != "" {
+			rewriteResult, matchedRewrite = sitesMap[site.siteDomain][site.siteSubdomain][source], source
+		}
+	}
 	if rewriteResult == "" {
 		return chosenPath{path: pathWithoutQuery, requested: pathWithoutQuery}, true
 	} // This is for unmatched URIs for rewrite

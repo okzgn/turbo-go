@@ -93,8 +93,8 @@ func BenchmarkResolveRequest(b *testing.B) {
 			recorder := &responseRecorder{}
 			request := benchRequest(c.host, c.uri, "203.0.113.9:40000")
 			held := newHeldResponse(recorder)
-			acme := &acmeLookup{}
-			withReadLock(func() { resolveRequest(false, held, request, acme) })
+			look := &diskLookup{}
+			withReadLock(func() { resolveRequest(false, held, request, look) })
 			held.sendTo(recorder)
 		}
 		b.Run(c.name, func(b *testing.B) {

@@ -36,6 +36,14 @@ jobs:
           cache: false
       - name: go test
         run: go test -count=1 -timeout 30m ./...
+      # Which names are the same one is for the disk to say (server/a.turbo.main.lookalikes.go), and each kind has its
+      # rules: the run says, in a notice, those that the disk of a Mac opens
+      - name: The names that this disk takes for the same one
+        shell: bash
+        run: |
+          go test -count=1 -v -run '^TestR255_B24_TheDiskIsAsked$' ./server | tee names.txt
+          names="$(sed -n 's/.*names: this disk (.*) opens \(.*\): true$/\1/p' names.txt | paste -s -d ';' -)"
+          echo "::notice title=Names that this disk takes for the same one::${names:-none}"
 
   dx:
     # The steps of the job dx of ci.yml, which says why each one is as it is, without the format and clippy (Linux's)
