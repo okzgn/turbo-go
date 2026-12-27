@@ -202,15 +202,17 @@ func (r *expressionRequest) Header(name string) string {
 }
 
 // Query is the value of the parameter name of the request's query, as the preprocessors read it (REQUEST.params of
-// dx-lua, $_GET of PHP): "&" separates the parameters, of which the first maxQueryParameters are read, and each name
-// and value is decoded by scriptQueryUnescape. With ";" as a separator too, and "" for a value with a "%" that can't be
-// decoded, the guard of an expression saw "123" in "id=123;x=1", where the script got "123;x=1".
+// dx-lua, $_GET of PHP): "&" separates the parameters, the name has to come among the first maxQueryParameters, and each
+// name and value is decoded by scriptQueryUnescape. With ";" as a separator too, and "" for a value with a "%" that
+// can't be decoded, the guard of an expression saw "123" in "id=123;x=1", where the script got "123;x=1".
 //
 // Where the scripts could read something else, it is "", the value of a parameter that isn't there: when the name
 // repeats with another value (dx-lua keeps the first, PHP the last), or comes in another spelling that PHP reads as the
-// same variable (phpParameterName) with another value, or as an array, or only in that spelling. A guard that lets
-// through what it recognizes (QUERY('id').matches('^[0-9]+$')) stops all of these; one that stops what it recognizes
-// (QUERY('role') != 'admin') doesn't, as with a parameter that isn't there (the documentation says so).
+// same variable (phpParameterName) with another value, or as an array, or only in that spelling. Those that come after
+// the first maxQueryParameters count for it too: PHP reads them with a larger max_input_vars, and other scripts read
+// them all (review of v2.5.5, I28). A guard that lets through what it recognizes (QUERY('id').matches('^[0-9]+$'))
+// stops all of these; one that stops what it recognizes (QUERY('role') != 'admin') doesn't, as with a parameter that
+// isn't there (the documentation says so).
 func (r *expressionRequest) Query(name string) string {
 	_, query, _ := strings.Cut(r.request.RequestURI, "?")
 	same, _ := phpParameterName(name)
@@ -219,7 +221,7 @@ func (r *expressionRequest) Query(name string) string {
 		if parameter == "" {
 			continue
 		}
-		if read++; read > maxQueryParameters {
+		if read++; read > maxQueryParameters && !exact { // Not every script reads it
 			break
 		}
 		key, raw, _ := strings.Cut(parameter, "=")
@@ -304,9 +306,10 @@ func phpSamePlace(keys, others []string) bool {
 // (without the panel's session, and its lines joined with "; "): REQUEST.cookies of dx-lua (dxLuaCookie) and $_COOKIE
 // of PHP (phpCookie). Where they read different values it is "", as QUERY: a value with "%XX" (PHP decodes it), between
 // double quotes or with spaces around it (dx-lua drops them), a cookie that PHP takes for another one ("a.b" and "a_b"
-// are one for it) or for an array, and one beyond the first maxQueryParameters of either. Go's reader (RFC 6265)
-// skipped a cookie with a byte that RFC 6265 doesn't take ("\", a double quote inside it, a byte above 127), and the
-// first one it read wasn't the scripts': "a=x\; a=1" was "1" for an expression and "x\" for a script.
+// are one for it) or for an array (also after the first maxQueryParameters: review of v2.5.5, I28), and one that comes
+// only after the first maxQueryParameters of either. Go's reader (RFC 6265) skipped a cookie with a byte that RFC 6265
+// doesn't take ("\", a double quote inside it, a byte above 127), and the first one it read wasn't the scripts':
+// "a=x\; a=1" was "1" for an expression and "x\" for a script.
 func (r *expressionRequest) Cookie(name string) string {
 	header := strings.Join(r.request.Header["Cookie"], "; ")
 	value, found := dxLuaCookie(header, name)
@@ -356,7 +359,8 @@ func dxLuaCookie(header, name string) (value string, found bool) {
 // empty, is skipped, and of the others the first maxQueryParameters are read (max_input_vars), also those without "="
 // and those whose variable PHP drops ("[x]"). The name isn't decoded; the value, after the first "=" ("" without one),
 // is decoded by phpCookieUnescape. The first pair of a variable wins (the more specific path comes first, PHP says),
-// and one that makes it an array ("a[x]") makes it one wherever it comes: array tells.
+// and one that makes it an array ("a[x]") makes it one wherever it comes: array tells, also of one after those, which
+// PHP reads with a larger max_input_vars.
 func phpCookie(header, name string) (value string, found, array bool) {
 	variable, _ := phpParameterName(name)
 	read := 0
@@ -367,7 +371,7 @@ func phpCookie(header, name string) (value string, found, array bool) {
 		if pair = strings.TrimLeft(pair, cSpace); pair == "" || pair[0] == '=' {
 			continue
 		}
-		if read++; read > maxQueryParameters {
+		if read++; read > maxQueryParameters && !found {
 			break
 		}
 		key, raw, _ := strings.Cut(pair, "=")

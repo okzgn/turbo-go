@@ -1,9 +1,11 @@
 package server
 
-// The tests of what a script reads of a query through a rewrite that sets parameters (review of v2.5.5, B3 and M9): each
-// failed before its fix.
+// The tests of what a script reads of a query through a rewrite that sets parameters (review of v2.5.5, B3 and M9), and of
+// what an expression sees of a query or of the cookies when there are more than some scripts read (I28): each failed before
+// its fix.
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -35,9 +37,29 @@ func r255First(query, name string) (value string, found bool) {
 // r255PHPGet is PHP's $_GET for a query, with this max_input_vars: php_default_treat_data and php_register_variable_ex, step
 // by step, apart from the code that it checks. An array is a map, and its numbers are written as they are read.
 func r255PHPGet(query string, maxInputVars int) map[string]any {
+	return r255PHPVariables(strings.Split(query, "&"), false, maxInputVars)
+}
+
+// r255PHPCookies is PHP's $_COOKIE for a header Cookie, as r255PHPGet: a name isn't decoded there, and of two cookies with
+// the same one, the first stays.
+func r255PHPCookies(header string, maxInputVars int) map[string]any {
+	var cookies []string
+	for _, cookie := range strings.Split(header, ";") {
+		if cookie = strings.TrimLeft(cookie, " \t\n\v\f\r"); !strings.HasPrefix(cookie, "=") {
+			cookies = append(cookies, cookie)
+		}
+	}
+	return r255PHPVariables(cookies, true, maxInputVars)
+}
+
+func r255PHPVariables(parameters []string, cookies bool, maxInputVars int) map[string]any {
 	underscores := strings.NewReplacer(" ", "_", ".", "_", "[", "_")
+	decodeName, decodeValue := scriptQueryUnescape, scriptQueryUnescape
+	if cookies {
+		decodeName, decodeValue = func(name string) string { return name }, phpCookieUnescape
+	}
 	get, read := map[string]any{}, 0
-	for _, parameter := range strings.Split(query, "&") {
+	for _, parameter := range parameters {
 		if parameter == "" {
 			continue
 		}
@@ -45,7 +67,7 @@ func r255PHPGet(query string, maxInputVars int) map[string]any {
 			break
 		}
 		name, value, _ := strings.Cut(parameter, "=")
-		name, _, _ = strings.Cut(strings.TrimLeft(scriptQueryUnescape(name), " "), "\x00")
+		name, _, _ = strings.Cut(strings.TrimLeft(decodeName(name), " "), "\x00")
 		key, rest := name, ""
 		if open := strings.IndexByte(name, '['); open != -1 {
 			key, rest = name[:open], name[open:]
@@ -53,8 +75,8 @@ func r255PHPGet(query string, maxInputVars int) map[string]any {
 		if key = underscores.Replace(key); key == "" {
 			continue
 		}
-		at := get
-		for level := 0; strings.HasPrefix(rest, "["); level++ {
+		at, level := get, 0
+		for ; strings.HasPrefix(rest, "["); level++ {
 			index, blank := rest[1:], 0
 			if index != "" && strings.IndexByte(" \t\n\v\f\r", index[0]) != -1 {
 				blank = 1
@@ -82,7 +104,10 @@ func r255PHPGet(query string, maxInputVars int) map[string]any {
 				key = strconv.Itoa(next)
 			}
 		}
-		at[key] = scriptQueryUnescape(value)
+		if _, there := at[key]; there && cookies && level == 0 {
+			continue
+		}
+		at[key] = decodeValue(value)
 	}
 	return get
 }
@@ -128,7 +153,7 @@ func r255Without(value, left string) bool {
 
 // r255Scripts are a site's scripts of a CGI and of a worker of the mode dx that answer what they get, x.cgi and x.dxe, and
 // these rewrites, with a URL as long as Turbo takes.
-func r255Scripts(t *testing.T, rewrites map[string]string) (ask func(path string) (queryString, requestURI, body string)) {
+func r255Scripts(t *testing.T, rewrites map[string]string) (ask func(path string, cookies ...string) (queryString, requestURI, body string)) {
 	t.Helper()
 	dir := initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxURILength, 10240)
@@ -145,9 +170,9 @@ func r255Scripts(t *testing.T, rewrites map[string]string) (ask func(path string
 	addSiteRewrites(t, rewrites)
 	t.Cleanup(func() { stopPreprocessorModes(time.Second) })
 	base := startServer(t)
-	return func(path string) (string, string, string) {
+	return func(path string, cookies ...string) (string, string, string) {
 		t.Helper()
-		code, body, err := get(base, path, nil)
+		code, body, err := get(base, path, map[string]string{"Cookie": strings.Join(cookies, "; ")})
 		if err != nil || code != 200 {
 			t.Fatalf("GET %.60s (%d bytes): %d %v", path, len(path), code, err)
 		}
@@ -214,7 +239,7 @@ func TestR255_M9_AScriptGetsWhatItsGuardSaw(t *testing.T) {
 			"id=1&role[;]=a&z=3":       "id=1&;role[;]=a&z=3", // One of the rewrite's for who separates by "&" only
 			"id=1&z=a;;b;&role=a":      "id=1&z=a;;b;",        // Nothing is dropped of z: its value is the client's
 			"id=1&role=a&role=b;&&z=3": "id=1&z=3",
-			"id=1&role&role&" + strings.Repeat("a&", 997) + "id=2": "id=1" + strings.Repeat("&a", 997),
+			"id=1&role&role&" + strings.Repeat("a&", 997) + "z=2": "id=1" + strings.Repeat("&a", 997),
 		} {
 			queryString, requestURI, body := ask(path + "?" + query)
 			if queryString != left+"&role=user" || requestURI != path+"?"+left {
@@ -228,6 +253,10 @@ func TestR255_M9_AScriptGetsWhatItsGuardSaw(t *testing.T) {
 		}
 		if queryString, _, _ := ask(strings.Replace(path, "/", "/without-", 1) + "?role;id=2&role=a;id=3"); queryString != ";id=2&;id=3&role=user" {
 			t.Errorf("%s: its guard lets through who sends no id, and QUERY_STRING is %q", path, queryString)
+		}
+		many := strings.Repeat("a&", 998)
+		if queryString, _, _ := ask(strings.Replace(path, "/", "/without-", 1) + "?role&role&" + many + "id=2"); queryString != many+"role=user" {
+			t.Errorf("%s: its guard lets through who sends no id among the first 1000, and QUERY_STRING ends in %q", path, queryString[max(0, len(queryString)-40):])
 		}
 		for _, query := range []string{"", "?id=x", "?id=1;x", "?id=1&id=2", "?role;id=1", "?id;role=1"} {
 			if _, _, body := ask(path + query); body != "no" {
@@ -368,5 +397,172 @@ func TestR255_B3_AnyQuery(t *testing.T) {
 				fail("dropped, and it isn't one of the rewrite's", parameter)
 			}
 		}
+	}
+}
+
+// r255InputVars are limits of PHP for how many parameters it reads (max_input_vars): its own, and larger ones, as a site with
+// large forms has. Other scripts read them all.
+var r255InputVars = []int{1000, 1500, 1 << 20}
+
+// r255SeenByAll checks that every script reads value, which an expression saw, for a name: dx-lua, with what it reads
+// (found tells whether it reads any), and PHP, with its variables for each one of r255InputVars.
+func r255SeenByAll(name, value, dxLua string, found bool, variables []map[string]any) (problem string) {
+	if !found || dxLua != value {
+		return "dx-lua reads " + strconv.Quote(dxLua)
+	}
+	variable, _ := phpParameterName(name)
+	for i, limit := range r255InputVars {
+		if read := variables[i][variable]; read != value {
+			return fmt.Sprintf("PHP, with max_input_vars %d, reads %q", limit, read)
+		}
+	}
+	return ""
+}
+
+// I28: QUERY() read the first 1000 parameters, and COOKIE() the first 1000 cookies, as dx-lua and PHP do. PHP reads more
+// with a larger max_input_vars, and other scripts read them all: they got a value that the guard of an expression hadn't
+// seen. Now one that comes after them counts too, if it changes what a script reads.
+func TestR255_I28_WhatComesAfterTheFirst1000(t *testing.T) {
+	more := strings.Repeat("&a", 999)
+	for _, c := range []struct{ query, name, want string }{
+		{"id=1" + more + "&id=x", "id", ""},
+		{"id=1" + more + "&id=1&id=x", "id", ""},
+		{"id=1" + more + more + "&id=x", "id", ""},
+		{"id=1" + more + "&id", "id", ""},
+		{"id=1" + more + "&id[]=1", "id", ""},
+		{"id=1" + more + "&+id[x]=1", "id", ""},
+		{"id=1" + more + "&%69d%00=x", "id", ""},
+		{"id_x=1" + more + "&id.x=2", "id_x", ""},
+		{"id[]=1" + more + "&id[]=2", "id[]", ""},
+		{"id=1" + more + "&id=1", "id", "1"}, // The same for every script
+		{"id=1" + more + "&z=x&id2=x&i=d", "id", "1"},
+		{"id=1" + more, "id", "1"},
+		{"a" + more + "&id=1", "id", ""}, // Only there: dx-lua doesn't read it
+		{"id.x=1" + more + "&id_x=1", "id_x", ""},
+	} {
+		read := &expressionRequest{request: &customNetHttp.Request{RequestURI: "/x?" + c.query, Header: customNetHttp.Header{}}}
+		if got := read.Query(c.name); got != c.want {
+			t.Errorf("QUERY(%q) of %.12q… %.20q, %d parameters: %q; expected %q", c.name, c.query, c.query[len(c.query)-12:], strings.Count(c.query, "&")+1, got, c.want)
+		}
+	}
+	more = strings.Repeat(";a", 999)
+	for _, c := range []struct{ header, name, want string }{
+		{"id=1" + more + ";id[x]=2", "id", ""}, // An array for PHP, wherever it comes
+		{"id=1" + more + more + "; id[]", "id", ""},
+		{"id_x=1" + more + ";id.x[]=1", "id_x", ""},
+		{"id=1" + more + ";id=2;id.=2;id[=2", "id", "1"}, // The first one of a name stays, for every script
+		{"id=1" + more + ";z=2;[id]=2", "id", "1"},
+		{"id=1" + more, "id", "1"},
+		{"a" + more + ";id=1", "id", ""}, // Only there: PHP doesn't read it, with its own limit
+	} {
+		read := &expressionRequest{request: &customNetHttp.Request{Header: customNetHttp.Header{"Cookie": {c.header}}}}
+		if got := read.Cookie(c.name); got != c.want {
+			t.Errorf("COOKIE(%q) of %.12q… %.20q, %d cookies: %q; expected %q", c.name, c.header, c.header[len(c.header)-12:], strings.Count(c.header, ";")+1, got, c.want)
+		}
+	}
+	for _, c := range cookieAsTheScriptsReadIt { // What php-cgi read of each, for r255PHPCookies
+		variable, _ := phpParameterName(c.name)
+		read, found := r255PHPCookies(strings.TrimPrefix(c.header, "turbo_session=s; "), 1000)[variable]
+		if _, array := read.(map[string]any); array {
+			read = phpArray
+		} else if !found {
+			read = notThere
+		}
+		if read != c.php {
+			t.Errorf("$_COOKIE[%q] of %q: %q; expected %q", variable, c.header, read, c.php)
+		}
+	}
+}
+
+// I28, through a request: a guard doesn't let through what a script would read with another value.
+func TestR255_I28_AGuardAndItsScript(t *testing.T) {
+	ask := r255Scripts(t, map[string]string{"/c": "=QUERY('id').matches('^[0-9]+$') ? '/x.cgi' : '/no.html'", "/k": "=COOKIE('id').matches('^[0-9]+$') ? '/x.cgi' : '/no.html'"})
+	more := strings.Repeat("&a", 1500)
+	if queryString, _, _ := ask("/c?id=1" + more); queryString != "id=1"+more {
+		t.Errorf("a long query: QUERY_STRING %.40q (%d bytes); expected what the client sent", queryString, len(queryString))
+	}
+	for _, last := range []string{"id=x", "id[]=x", "id"} {
+		if queryString, _, body := ask("/c?id=1" + more + "&" + last); body != "no" {
+			t.Errorf("a long query that ends in %q: the script gets %.20q…, and PHP may read id as %q; expected the page of who isn't let through", last, queryString, r255PHPGet(queryString, 5000)["id"])
+		}
+	}
+	// What fits in the headers that Turbo takes unless it is told otherwise (MHB)
+	for last, through := range map[string]bool{"b=x": true, "id[]=x": false} {
+		_, _, body := ask("/k", "id=1"+strings.Repeat(";a", 1500)+";"+last)
+		if (body != "no") != through {
+			t.Errorf("a long header Cookie that ends in %q: %.20q; expected it let through: %v", last, body, through)
+		}
+	}
+}
+
+// I28, with any query and any cookies: what an expression sees for a name, when it sees something, is what every script
+// reads, however many they read. And where they have nothing to disagree on, it sees it.
+func TestR255_I28_AnyScript(t *testing.T) {
+	seed := rand.Uint64()
+	random := rand.New(rand.NewPCG(seed, 0))
+	pick := func(from ...string) string { return from[random.IntN(len(from))] }
+	saw := 0
+	for i := range 500 {
+		cookies, separator, equals := i%2 == 1, "&", "="
+		if cookies {
+			separator = ";"
+		}
+		var parameters []string
+		for range 1 + random.IntN(5) {
+			name := pick("id", "id", "id", "id", "id_x", "id_x", "id.x", "id x", "id[]", "id[x]", "id[", " id", "z", "")
+			if !cookies {
+				name = strings.ReplaceAll(name, " ", pick("+", "%20"))
+			}
+			parameters = append(parameters, name+pick(equals, equals, equals, equals, "")+pick("1", "1", "1", "1", "1", "2", "", "%31"))
+		}
+		for range random.IntN(3) { // Many, before, after or in the middle
+			at := random.IntN(len(parameters) + 1)
+			parameters = slices.Insert(parameters, at, strings.TrimSuffix(strings.Repeat("a"+separator, 990+random.IntN(20)), separator))
+		}
+		text := strings.Join(parameters, separator)
+		request := &customNetHttp.Request{RequestURI: "/x?" + text, Header: customNetHttp.Header{}}
+		if cookies {
+			request = &customNetHttp.Request{RequestURI: "/x", Header: customNetHttp.Header{"Cookie": {text}}}
+		}
+		read, php, first := (&expressionRequest{request: request}).Query, r255PHPGet, r255First
+		if cookies {
+			read, php, first = (&expressionRequest{request: request}).Cookie, r255PHPCookies, dxLuaCookie
+		}
+		var variables []map[string]any
+		for _, limit := range r255InputVars {
+			variables = append(variables, php(text, limit))
+		}
+		for _, name := range []string{"id", "id_x", "id.x"} {
+			value := read(name)
+			dxLua, found := first(text, name)
+			short := strings.ReplaceAll(text, strings.Repeat("a"+separator, 900), "…")
+			if value != "" {
+				saw++
+				if problem := r255SeenByAll(name, value, dxLua, found, variables); problem != "" {
+					t.Fatalf("seed %d, %d: the expression sees %s as %q, and %s, in %.300q", seed, i, name, value, problem, short)
+				}
+				continue
+			}
+			if dxLua == "" || r255SeenByAll(name, dxLua, dxLua, found, variables) != "" {
+				continue
+			}
+			agree := true // For a query, those that no script reads count too: one between the first and the last
+			for _, parameter := range strings.Split(text, separator) {
+				key, raw, _ := strings.Cut(parameter, "=")
+				if !cookies {
+					key, raw = scriptQueryUnescape(key), scriptQueryUnescape(raw)
+				}
+				variable, array := phpParameterName(key)
+				if same, _ := phpParameterName(name); variable == same && (array || raw != dxLua) {
+					agree = false
+				}
+			}
+			if agree {
+				t.Fatalf("seed %d, %d: the expression sees nothing for %s, and every script reads %q, in %.300q", seed, i, name, dxLua, short)
+			}
+		}
+	}
+	if saw < 150 {
+		t.Errorf("seed %d: only %d values seen: the queries aren't what this test needs", seed, saw)
 	}
 }

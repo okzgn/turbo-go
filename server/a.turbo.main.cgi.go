@@ -48,8 +48,8 @@ import (
 // goes after it: without the parameters that a script could take for one of set's, and with no more of them than leave
 // set's among the first maxQueryParameters, those that a preprocessor reads. After 1000 of the client's, the rewrite's
 // weren't there for the script (review of v2.5.5, B3). What the client sends after its first maxQueryParameters doesn't
-// take the place of those dropped before it: QUERY() doesn't read it, and the guard of an expression let through one
-// value of a parameter and PHP got another.
+// take the place of those dropped before it: a parameter that comes only there isn't there for QUERY(), and the script
+// would get one that the guard of its expression had taken for not sent.
 func clientParameters(query string, set string) string {
 	if set == "" {
 		return query
@@ -132,8 +132,8 @@ func queryParameterName(parameter string) string {
 	return scriptQueryUnescape(name)
 }
 
-// maxQueryParameters is how many parameters of a query a preprocessor reads, as dx-core's MAX_PAIRS and PHP's
-// max_input_vars: the rest isn't there for it, nor for QUERY() of an expression.
+// maxQueryParameters is how many parameters of a query every preprocessor reads: dx-core's MAX_PAIRS, and PHP's
+// max_input_vars unless it is changed. One that comes only after them isn't there for QUERY() of an expression.
 const maxQueryParameters = 1000
 
 // scriptQueryUnescape decodes a name or a value of a query as the preprocessors read them (dx-core's url_decode, PHP's
