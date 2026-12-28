@@ -181,14 +181,14 @@ func TestV25R_S7_UploadFoldersOnlyInsideTheUploadFolder(t *testing.T) {
 	if err := os.MkdirAll(base, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := mkdirUnder(base, "a/b/c"); err != nil || !dirExists(base+"a/b/c") {
+	if err := mkdirUnder(base, "a/b/c", 0755); err != nil || !dirExists(base+"a/b/c") {
 		t.Fatalf("mkdirUnder in a folder that exists: %v", err)
 	}
-	if err := mkdirUnder(base, "a/b"); err != nil {
+	if err := mkdirUnder(base, "a/b", 0755); err != nil {
 		t.Errorf("mkdirUnder of folders already there: %v", err)
 	}
 	os.RemoveAll(site)
-	if err := mkdirUnder(base, "a/b"); err == nil {
+	if err := mkdirUnder(base, "a/b", 0755); err == nil {
 		t.Error("mkdirUnder in a folder removed meanwhile: no error")
 	}
 	if _, err := os.Stat(site); err == nil {

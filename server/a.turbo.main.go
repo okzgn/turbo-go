@@ -1560,6 +1560,58 @@ func folderGone(path string, listings folderListings) (gone bool, err error) {
 	return true, nil
 }
 
+// sitesDirProblem is why nothing can be made, saved or forgotten now in the sites directory in use, with undone, which says
+// so of what was asked for, or "": its disk isn't there. That directory can't be listed then (it doesn't exist, a network
+// share is down), or it is another one, the folder where the disk is mounted: it has neither the turbo.config nor the sites
+// of the one that there was (sitesDirSeen). What was made there was hidden by the disk once it was back: a site, the panel's
+// certificate, or a configuration said to be saved, with which the panel deleted the sites of the disk again
+// (deleteSiteFromPanel). A directory left without them, but still the same one, is in use as it is: saving writes its
+// turbo.config again. Callers don't hold the global lock, and those that go on to make or save something hold
+// settingsUpdateMutex: it stays the one in use.
+func sitesDirProblem(undone string) string {
+	baseDir, listings := sitesDir.Get(), folderListings{}
+	unreadable := func(err error) string {
+		return "The sites directory can't be read (" + err.Error() + "): " + undone + " until it can be"
+	}
+	names := []string{configFileName}
+	for site := range sitesInUse() {
+		if site.subdomain == "" {
+			names = append(names, changeWildcards(site.site))
+		}
+	}
+	for _, name := range names {
+		if listed, err := listings.has(baseDir, name); err != nil {
+			return unreadable(err)
+		} else if listed {
+			return ""
+		}
+	}
+	var seen os.FileInfo
+	withReadLock(func() { seen = sitesDirSeen })
+	if seen == nil { // It has never had anything of theirs: there is nothing to know it by
+		return ""
+	}
+	now, err := siteDirStat(baseDir)
+	if err != nil {
+		return unreadable(err)
+	}
+	if sameFileInfo(seen, now) {
+		return ""
+	}
+	return "The sites directory has neither its turbo.config nor the folder of any of its sites, as when its disk isn't mounted: " + undone + " until it is or, if that directory is a new one, until it has the folder of a site"
+}
+
+// makeSiteFolder makes a folder of the sites directory in use, with the parents that it lacks, as os.MkdirAll does, but
+// never that directory: it isn't there while its disk isn't, and the disk hides what is made in its place once it is back.
+func makeSiteFolder(path string, mode os.FileMode) error {
+	baseDir := sitesDir.Get()
+	folder, inside := strings.CutPrefix(strings.TrimSuffix(path, "/"), baseDir)
+	if !inside {
+		return &fs.PathError{Op: "mkdir", Path: path, Err: errors.New("it isn't a folder of the sites directory")}
+	}
+	return mkdirUnder(baseDir, folder, mode)
+}
+
 // keepDormantLocked keeps the settings of a site whose folder or @ is gone, as turbo.config has them, before it is
 // deactivated: they come back with its folder, instead of the defaults (with which its scripts were served as text),
 // and saving keeps them in turbo.config. That site alone: the subdomains of a domain have folders of their own, which

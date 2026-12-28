@@ -78,7 +78,7 @@ func resetSitesLocked() {
 	siteCertificateStamps = make(map[string]string)
 	panelCertificate, panelCertificateStamp = nil, "" // Read again from the new sites directory
 	warnedDiskSites = make(map[string]bool)
-	configFileLoaded, configFileSeen = false, false
+	configFileLoaded, configFileSeen, sitesDirSeen = false, false, nil
 	// The attempts of Certbot and their retries have the folders of the directory left: none applies here (a site of
 	// the same name of the new one got the certificate of the old one, and the retry its files there)
 	certSitesEpoch++
@@ -94,6 +94,21 @@ var configFileLoaded bool
 // use. Without it there later, that directory may be the empty one where a disk is mounted, which says nothing about the
 // sites (deleteSiteFromPanel). Guarded by globalMutex.
 var configFileSeen bool
+
+// sitesDirSeen is the sites directory in use, as it was the last time that its turbo.config or one of its sites was seen in
+// it, or nil: another directory in its place, without any of them, may be the empty one where its disk is mounted
+// (sitesDirProblem). Guarded by globalMutex.
+var sitesDirSeen os.FileInfo
+
+// noteDir looks at a directory, to know later whether another one is in its place (sameFileInfo). It gives nil if it can't.
+func noteDir(path string) os.FileInfo {
+	info, err := siteDirStat(path)
+	if err != nil {
+		return nil
+	}
+	_ = os.SameFile(info, info) // Windows is asked which one it is when it is first compared: now, not later
+	return info
+}
 
 // sitesDirError is a sites directory that can't be read. Turbo doesn't start with it (its sites and their settings
 // would be missing), and a reload keeps the configuration in use.
@@ -229,6 +244,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		panelHosts = checkSites()
 	}
 
+	dir := noteDir(baseDir) // Before its turbo.config and its sites: if the disk goes in between, they aren't found
 	stamp := configStampOf(baseDir + configFileName)
 	if !following && stamp.kind == stampMissing && configFileLoaded && lastStamp.kind != stampMissing { // It was there: keep what it said
 		withGlobalLock(func() { configFileStamp = stamp })
@@ -428,6 +444,9 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			}
 		}
 		if sitesDir.Get() == baseDir { // Not the folders of a directory that "M" leaves: they aren't its sites
+			if dir != nil && (stamp.kind != stampMissing || len(diskSites) != 0) {
+				sitesDirSeen = dir
+			}
 			// Where it couldn't be looked at (no site with letters in its name was found: a share that didn't answer),
 			// what was known of this directory stays: taken as false, the rewrites that close a folder and the names
 			// of Windows stopped applying until the next reload.

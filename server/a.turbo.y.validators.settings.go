@@ -99,7 +99,10 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			if schemaRead > configSchema && args[0] != "overwrite" {
 				return false, "turbo.config is from a later version of Turbo (schema " + strconv.Itoa(schemaRead) + "): saving would lose its new settings. To overwrite it, confirm (in the API, a=overwrite)"
 			}
-			if !saveDefaultConfig(args[2:]...) {
+			if !saveDefaultConfig(args[2:]...) { // The log says why, and the answer too if it is that the disk isn't there
+				if problem := sitesDirProblem("nothing is saved"); problem != "" { // A reload that saw no turbo.config reads the one of the disk
+					return false, "Error saving: " + problem + ". See then whether the changes are still there: its turbo.config may apply again, without them"
+				}
 				return false, "Error saving"
 			}
 			return true, "Configuration saved"

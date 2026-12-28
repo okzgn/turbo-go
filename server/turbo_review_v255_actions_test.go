@@ -448,14 +448,14 @@ func TestR255_B7_SetMChangesTheSessionWithTheCredentials(t *testing.T) {
 func TestR255_B7_ASiteWhoseSessionClosesWhileTheDiskIsLookedAt(t *testing.T) {
 	t.Run("addSite", func(t *testing.T) {
 		p := r255PanelWithAll(t)
-		before, folder := p.state(), false
+		before, folder, makeDir := p.state(), false, siteDirMake
 		siteDirMake = func(path string, mode os.FileMode) error {
-			err := os.MkdirAll(path, mode)
+			err := makeDir(path, mode)
 			folder = dirExists(p.dir + "new.test/@")
 			p.ask("closeSessions", url.Values{})
 			return err
 		}
-		t.Cleanup(func() { siteDirMake = os.MkdirAll })
+		t.Cleanup(func() { siteDirMake = makeDir })
 		rec := r255PanelAction{name: "addSite", form: "s=new.test"}.send(p, "")
 		if !folder || !r255SignInAgain(rec) || p.state() != before {
 			t.Errorf("its folder was made: %v; %d %q; expected to sign in again, and nothing left:\n%s", folder, rec.code, rec.body.String(), p.state())

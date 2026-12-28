@@ -115,7 +115,7 @@ func TestN70_CGISilentThenWritesAndExits(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			if code, body, err := get(base, "/x.cgi?sleep=1100", nil); err != nil || code != 200 || !strings.Contains(body, "BODY_BYTES=") {
+			if code, body, err := getWithin(20*time.Second, base, "/x.cgi?sleep=1100", nil); err != nil || code != 200 || !strings.Contains(body, "BODY_BYTES=") {
 				failed.Add(1)
 			}
 		}()

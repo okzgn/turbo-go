@@ -1703,7 +1703,8 @@ func formTextProblem(request *customNetHttp.Request, spanLines func(name string,
 // the global lock, its folder made without it, and checked again and constructed with it. It holds settingsUpdateMutex,
 // as delSite and the reloads do, so no reload looks at the disk between the folder and the site (it would take the
 // folder for a site found on disk, with the defaults); making the folder held every request on a slow disk. A site
-// refused at the second check (an alias of its host added meanwhile) has the folders made for it removed.
+// refused at the second check (an alias of its host added meanwhile) has the folders made for it removed. None is created
+// while the disk of the sites isn't there (sitesDirProblem).
 func (action *panelAction) addSiteFromPanel(domain string, subdomain string) (bool, string) {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
@@ -1715,6 +1716,9 @@ func (action *panelAction) addSiteFromPanel(domain string, subdomain string) (bo
 	}
 	if applied, message := action.lockedCheck(func() (bool, string) { return add(false) }); !applied {
 		return false, message
+	}
+	if problem := sitesDirProblem("nothing is created"); problem != "" {
+		return false, problem
 	}
 	folder := sitesDir.Get() + changeWildcards(domain) + "/"
 	if subdomain != "" {
@@ -1909,11 +1913,17 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 	// "Not found" isn't enough to forget the site: it is also the answer while the sites directory isn't there (a disk that
 	// isn't mounted, a network share that is down), and the site, said to be deleted, came back with its disk.
 	gone, err := siteOwnFolderGone(domain, subdomain, folderListings{})
+	away := ""
+	if err == nil && gone { // Also where there has never been a turbo.config: the one in use may be that of another directory, whose "M" names this one
+		away = sitesDirProblem("nothing is deleted")
+	}
 	switch {
 	case err != nil:
 		return false, "The folder of " + name + " can't be looked at (" + err.Error() + "), and its files may still be there: nothing is deleted. Try again when it can be", ""
 	case gone && configSeen && configStampOf(sitesDir.Get()+configFileName).kind == stampMissing: // The empty folder where a disk is mounted
 		return false, "The sites directory has neither the folder of " + name + " nor its own turbo.config, as when its disk isn't mounted: nothing is deleted. Try again when it is or, if that file was deleted, once the configuration is saved", ""
+	case away != "":
+		return false, away, ""
 	case gone:
 	case exists: // It appeared after the rename
 		return false, "Error deleting: the folder of " + name + " wasn't found to be moved, and now it is there: nothing is deleted. Try again", ""
@@ -2553,7 +2563,7 @@ func writeUploadedFile(uploadedFile *customNetHttp.FileHeader, base string, rel 
 	defer srcFile.Close() // #nosec G307 -- in memory (P10): closing it can't fail
 
 	var dstFile *os.File
-	if err = mkdirUnder(base, path.Dir(rel)); err == nil {
+	if err = mkdirUnder(base, path.Dir(rel), 0755); err == nil { // Public web content of a site, served by Turbo
 		dstFile, err = os.OpenFile(base+rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644) // #nosec G302 G304 -- public web content; uploadedFilePath rejects .. and absolute paths, so it stays under the upload folder
 	}
 	if err != nil {
@@ -2584,15 +2594,16 @@ func otherKindInPlace(base string, rel string) bool {
 
 // mkdirUnder makes the folders of dir (a path with "/", relative to base; "." for none) under base, which ends with "/".
 // base itself, and what is above it, are never made: an upload folder removed meanwhile (with its site, deleted during
-// the upload) makes the upload fail, instead of making the site's folder again, empty.
-func mkdirUnder(base string, dir string) error {
+// the upload) makes the upload fail, instead of making the site's folder again, empty; and so does a sites directory whose
+// disk isn't there (makeSiteFolder).
+func mkdirUnder(base string, dir string, mode os.FileMode) error {
 	if dir == "." {
 		return nil
 	}
 	made := base
 	for _, segment := range strings.Split(dir, "/") {
 		made += segment + "/"
-		if err := os.Mkdir(made, 0755); err != nil && !errors.Is(err, fs.ErrExist) { // #nosec G301 -- public web content of a site, served by Turbo
+		if err := os.Mkdir(made, mode); err != nil && !dirExists(made) { // Made already, or a link to one
 			return err
 		}
 	}
@@ -3252,11 +3263,14 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 						look.stat(certificatesDir)
 						// Made before the lock only when Certbot is going to run, as the validator decides it: with an e-mail,
 						// without a certificate in its time (certificateStateIn) and without an error waiting to be answered.
-						// It was made for every "Create SSL", also where the site already had its certificate.
+						// It was made for every "Create SSL", also where the site already had its certificate. Neither is it made,
+						// nor does Certbot run, while the disk of the sites isn't there.
 						pair := look.certificates[folder]
 						current := certificateStateIn(pair.cert, pair.err).current()
-						if apiPath == "C" && request.Form["a"][0] == "1" && certbotEmail() && !current && !errorPending && look.missing(certificatesDir) {
-							look.makeDir(certificatesDir, 0700)
+						if apiPath == "C" && request.Form["a"][0] == "1" && certbotEmail() && !current && !errorPending {
+							if look.away = sitesDirProblem("no certificate is asked for"); look.away == "" && look.missing(certificatesDir) {
+								look.makeDir(certificatesDir, 0700)
+							}
 						}
 					}
 					if apiPath == "PC" {
@@ -3267,8 +3281,11 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 							withReadLock(func() { savedEmail, hasHosts = panelCertEmail, len(panelOwnHosts()) > 0 })
 							look.stat(certificatesDir)
 							look.stat(panelDir + acmeWebrootDirName)
+							if hasHosts && certbotEmail() {
+								look.away = sitesDirProblem("no certificate is asked for")
+							}
 							for _, dir := range []string{certificatesDir, panelDir + acmeWebrootDirName} {
-								if hasHosts && certbotEmail() && look.missing(dir) {
+								if hasHosts && certbotEmail() && look.away == "" && look.missing(dir) {
 									look.makeDir(dir, 0700)
 								}
 							}

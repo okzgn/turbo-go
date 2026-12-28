@@ -479,11 +479,17 @@ func indexOrder(configBytes []byte) map[string][]string {
 // is copied to turbo.config.v<schema>.bak. The configuration is read with the global read lock and the files are
 // written without it, holding settingsUpdateMutex instead: two saves don't mix, and no reload runs in between.
 // session is the one of the setC that asks for it, if any: nothing is saved if it is no longer open once its turn comes
-// (panelAction). Callers don't hold the global lock.
+// (panelAction). Nor is anything while the disk of the sites isn't there (sitesDirProblem): its own turbo.config applied
+// again once it was back, without what the answer had said saved. Callers don't hold the global lock.
 func saveDefaultConfig(session ...string) bool {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
 	baseDir, pointerValue := sitesDir.Get(), sitesDirValue.Get()
+	if problem := sitesDirProblem("nothing is saved"); problem != "" {
+		slog.Error("Can't save turbo.config", "file", baseDir+configFileName, "reason", problem)
+		return false
+	}
+	dir := noteDir(baseDir)
 	var schemaRead int
 	var config string
 	var knownDigest [sha256.Size]byte
@@ -521,6 +527,9 @@ func saveDefaultConfig(session ...string) bool {
 		configSchemaRead = configSchema
 		configFileDigest = sha256.Sum256(saved)
 		configFileLoaded, configFileSeen = true, true
+		if dir != nil {
+			sitesDirSeen = dir
+		}
 		if savedStamp.kind == stampFile {
 			configFileStamp = savedStamp
 		}

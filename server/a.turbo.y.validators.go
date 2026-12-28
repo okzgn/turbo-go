@@ -90,7 +90,7 @@ var (
 	// folders of a site or of the certificates, read a certificate file and load a pair (variables so that tests can
 	// make them slow, or fail).
 	siteFileRemove      = os.Remove
-	siteDirMake         = os.MkdirAll
+	siteDirMake         = makeSiteFolder
 	certificateFileRead = os.ReadFile
 	certificatePairLoad = tls.LoadX509KeyPair
 

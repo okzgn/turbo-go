@@ -1298,6 +1298,7 @@ type diskLook struct {
 	stats        map[string]lookedStat
 	certificates map[string]lookedCertificate // By site folder
 	made         map[string]error             // Folders made before taking the lock (makeDir)
+	away         string                       // Why Certbot isn't started, if the disk of the sites isn't there (sitesDirProblem)
 	expiries     map[string]lookedExpiry      // Expiry dates of certificate files, read before taking the lock
 	// Files that the lock's holder decided to delete: they are removed once the lock is released (removeDeferred). If
 	// one can't be, undo puts back, with the lock, what the holder changed, and failure is the answer.
@@ -1486,6 +1487,15 @@ func diskCertificate(siteDir string) (*tls.Certificate, error) {
 	}
 	cert, err := certificatePairLoad(siteDir+certFileName, siteDir+keyFileName)
 	return &cert, err
+}
+
+// diskAway is why Certbot isn't to be started now, or "", as the look of the lock's holder found it. Callers hold the
+// global lock.
+func diskAway() string {
+	if lookedDisk == nil {
+		return ""
+	}
+	return lookedDisk.away
 }
 
 // diskMakeDir makes a folder, and its parents, or takes what the look of the lock's holder did. Callers hold the
@@ -1908,6 +1918,9 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 	}
 	if panelCertEmail == "" {
 		return false, "E-mail required to create the certificate"
+	}
+	if away := diskAway(); away != "" {
+		return false, away
 	}
 	certificatesDir := sitesDir.Get() + putSlash(certificatesDirName)
 	if diskMakeDir(certificatesDir, 0700) != nil || diskMakeDir(panelDir+acmeWebrootDirName, 0700) != nil {

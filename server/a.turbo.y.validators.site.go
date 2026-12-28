@@ -255,6 +255,12 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if siteSSLConfig[siteKey].email == "" {
 			return false, "E-mail required to create the certificate"
 		}
+		if certbotBusyWith(siteKey) {
+			return false, certificateWait("Please wait, certificate being processed")
+		}
+		if away := diskAway(); away != "" {
+			return false, away
+		}
 
 		certificatesDir := sitesDir.Get() + putSlash(certificatesDirName)
 		fileInfo, statErr := diskStat(certificatesDir)
@@ -265,10 +271,6 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			}
 		}
 		certDir := certificatesDir + changeWildcards(siteKey) // One Certbot folder per site: runCertbot removes the previous certificate before each attempt, and keeps the ACME account
-
-		if certbotBusyWith(siteKey) {
-			return false, certificateWait("Please wait, certificate being processed")
-		}
 
 		obtainCertificate(siteKey, certDir, siteDir) // Creates a loop of attempts to get a certificate
 

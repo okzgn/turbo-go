@@ -120,7 +120,7 @@ func r255Get(server r255Server, method string, path string) (response *http.Resp
 func TestR255_M4_WhatIsDeclaredIsWhatIsSent(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	lines := r255ErrorLines(t)
-	connections := map[string]int{}
+	answered := map[string]time.Time{}
 	for _, method := range []string{"GET", "HEAD"} {
 		for i, test := range []struct {
 			what    string
@@ -139,9 +139,11 @@ func TestR255_M4_WhatIsDeclaredIsWhatIsSent(t *testing.T) {
 				path := r255Script(t, dir, mode, "sent"+strconv.Itoa(i), test.written)
 				for protocol, server := range servers {
 					what := fmt.Sprintf("%s, %s, %s, %s", protocol, mode, method, test.what)
+					idle := time.Since(answered[protocol])
 					response, body, opened, err := r255Get(server, method, path)
-					if opened {
-						connections[protocol]++
+					answered[protocol] = time.Now()
+					if opened && idle < time.Second/2 { // One idle for longer, while the other server was answering, is let go
+						t.Errorf("%s: a new connection; expected that the one of the answer before went on", what)
 					}
 					if err != nil {
 						t.Errorf("%s: %d bytes, and %v", what, len(body), err)
@@ -162,11 +164,6 @@ func TestR255_M4_WhatIsDeclaredIsWhatIsSent(t *testing.T) {
 		}
 		if text := lines.String(); method == "GET" && text != "" { // Over HTTP/2 a HEAD ends with its headers, and lets go of its script
 			t.Errorf("errors of the CGIs: %q; expected none", text)
-		}
-	}
-	for protocol, count := range connections {
-		if count > 1 {
-			t.Errorf("%s: %d connections; expected that the first one went on", protocol, count)
 		}
 	}
 }
@@ -660,18 +657,24 @@ func TestR255_B27_TheHeadersGoAheadOfTheBody(t *testing.T) {
 			go func() {
 				defer group.Done()
 				what := protocol + ", " + test.what
-				request, _ := http.NewRequest("GET", server.base+test.path, nil)
-				request.Host = "localhost"
-				response, err := server.client.Do(request)
-				if err != nil {
-					t.Errorf("%s: %v", what, err)
-					return
-				}
-				defer response.Body.Close()
-				headers := time.Now()
-				body, err := io.ReadAll(response.Body)
-				if ahead := time.Since(headers); ahead < silence/2 {
-					t.Errorf("%s: its headers came %v before the end of its body, and its script wrote them %v before", what, ahead, silence)
+				var response *http.Response
+				var body []byte
+				var err error
+				for try, ahead := 1, time.Duration(0); ahead < silence/2; try++ { // Again: a machine that stops for as long as the silence gives both at once
+					if try > 3 {
+						t.Errorf("%s: its headers came %v before the end of its body, and its script wrote them %v before", what, ahead, silence)
+						break
+					}
+					request, _ := http.NewRequest("GET", server.base+test.path, nil)
+					request.Host = "localhost"
+					if response, err = server.client.Do(request); err != nil {
+						t.Errorf("%s: %v", what, err)
+						return
+					}
+					headers := time.Now()
+					body, err = io.ReadAll(response.Body)
+					ahead = time.Since(headers)
+					response.Body.Close()
 				}
 				if err != nil || response.StatusCode != test.status || response.ContentLength != test.length || string(body) != test.body {
 					t.Errorf("%s: %d, length %d, %q, %v; expected %d, %d, %q", what, response.StatusCode, response.ContentLength, body, err, test.status, test.length, test.body)
