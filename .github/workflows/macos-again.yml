@@ -1,0 +1,84 @@
+# Launches macos.yml again when GitHub had no macOS machine for one of its jobs (macos.yml says why that happens), and
+# only then: a job that had a machine and failed stays as it is, and its run with it. No other workflow has a permission
+# to write, which launching a run needs: this one checks nothing out, and of that run, which can be a fork's, it takes no
+# more than its numbers and the names of its branch and jobs. GitHub always runs the version of this file that main has.
+name: macOS again
+run-name: "macOS #${{ github.event.workflow_run.run_number }}, attempt ${{ github.event.workflow_run.run_attempt }}"
+
+on:
+  workflow_run:
+    workflows: [macOS]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  again:
+    name: Launch macOS again if it got no machine
+    # A run cancelled by someone, or by a newer push to its branch, ends as cancelled and not as failed
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Launch again the jobs that got no machine
+        env:
+          TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+
+          ATTEMPTS = 5  # The first one included. GitHub looks for a machine for 15 minutes in each one
+
+          run, attempt, branch = int(os.environ["RUN"]), int(os.environ["ATTEMPT"]), os.environ["BRANCH"]
+
+          def api(path, method="GET"):
+              url = "{GITHUB_API_URL}/repos/{GITHUB_REPOSITORY}/actions/".format(**os.environ) + path
+              request = urllib.request.Request(url, method=method, headers={"Authorization": "Bearer " + os.environ["TOKEN"]})
+              for wait in 5, 30, 0:
+                  try:
+                      with urllib.request.urlopen(request, timeout=30) as answer:
+                          return json.loads(answer.read() or "{}")
+                  except Exception:
+                      if not wait:
+                          raise
+                      time.sleep(wait)
+
+          def say(kind, title, text):
+              text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::{kind} title=macOS {title}::{text}")
+
+          def names(jobs):
+              return " and ".join(job["name"] for job in jobs)
+
+          def launch():
+              jobs = api(f"runs/{run}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+              failed = [job for job in jobs if job["conclusion"] not in ("success", "skipped")]
+              # GitHub cancels a job that gets no machine, and it has none to its name
+              others = [job for job in failed if job["conclusion"] != "cancelled" or job["runner_id"]]
+              if others or not failed:
+                  return say("notice", "isn't launched again", f"{names(others) or 'It'} didn't fail for lack of a machine")
+              # A newer run of the branch tests these changes too, and this one could take its place in the queue
+              newest = api("workflows/macos.yml/runs?" + urllib.parse.urlencode({"branch": branch, "per_page": 1}))["workflow_runs"]
+              if newest and newest[0]["id"] > run:
+                  return say("notice", "isn't launched again", f"{branch} has a newer run")
+              if attempt >= ATTEMPTS:
+                  return say("warning", "isn't launched again", f"No machine for {names(failed)} in {attempt} attempts: launch it at another time")
+              try:
+                  api(f"runs/{run}/rerun-failed-jobs", "POST")
+              except Exception:
+                  if api(f"runs/{run}")["run_attempt"] == attempt:
+                      raise  # Otherwise it was launched: by someone else, or by this workflow, and the answer got lost
+              say("notice", "is launched again", f"There was no machine for {names(failed)}. This is attempt {attempt + 1} of {ATTEMPTS}")
+
+          try:
+              launch()
+          except Exception as error:
+              reason = error.read(500).decode(errors="replace") if isinstance(error, urllib.error.HTTPError) else ""
+              say("error", "isn't launched again", f"GitHub's API failed: {error!r} {reason}")
+              sys.exit(1)
+          EOF

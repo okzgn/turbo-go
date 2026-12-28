@@ -2,7 +2,8 @@
 # ci.yml, which runs every other check. Since November 2026, GitHub has fewer macOS machines than jobs that ask for one
 # (github.com/orgs/community/discussions/211885): it cancels a job that gets none in 15 minutes, before its first step,
 # and gives its whole run as failed, which continue-on-error doesn't avoid. In ci.yml, that hid what the other jobs
-# said. A run of this workflow with a job cancelled like that says nothing of Turbo: run it again at another time.
+# said. A run of this workflow with a job cancelled like that says nothing of Turbo: macos-again.yml launches that job
+# again, up to four times. If none of them gets a machine, launch it at another time.
 # The actions are pinned by commit and nothing is cached, and the checks run through annotate.sh, as in ci.yml.
 name: macOS
 
