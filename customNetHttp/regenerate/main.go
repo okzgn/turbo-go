@@ -1,41 +1,22 @@
-// Regenerates customNetHttp from the Go source code and applies Turbo's patches
-// (customNetHttp/patches/*.patch).
+// Regenerates customNetHttp from the Go source code and applies Turbo's patches (customNetHttp/patches/*.patch).
 //
-// Usage, from the repository root and with the Go version of
-// customNetHttp/UPSTREAM (the tool reads the GOROOT it runs with):
+// Usage, from the repository root and with the Go version of customNetHttp/UPSTREAM:
 //
 //	go run ./customNetHttp/regenerate              regenerates customNetHttp
-//	go run ./customNetHttp/regenerate -check       checks that customNetHttp is
-//	                                               exactly what would be generated
+//	go run ./customNetHttp/regenerate -check       checks that it is what would be generated
 //	go run ./customNetHttp/regenerate -patches N -output DIR
-//	                                               a base with only the first N
-//	                                               patches, in another directory
-//	go run ./customNetHttp/regenerate -update      regenerates from another Go
-//	                                               version and records it in
-//	                                               UPSTREAM (it doesn't downgrade
-//	                                               without -allow-downgrade)
+//	                                               a base with only the first N patches, elsewhere
+//	go run ./customNetHttp/regenerate -update      moves to the Go version that runs it
 //
-// Except with -output, the "go" line of go.mod (-gomod) is the version of
-// UPSTREAM too: -check checks it, and the other modes write it.
+// Except with -output, the "go" line of go.mod (-gomod) follows UPSTREAM: -check checks it, the other modes write it.
 //
-// -output only writes to an empty directory or to one that was already an
-// output of this tool (it marks it with .regenerate), and only deletes the
-// files it generated then.
+// The source packages are merged into one, without the qualifiers between them. If two declare the same name, net/http
+// keeps it and the other's becomes <package>_<name>. internal/godebug can't be imported outside Go: its uses become
+// godebug_<name>, defined by 0.turbo.godebug.go.
 //
-// The source packages (net/http and what it needs from mime/multipart,
-// internal/mediatype, net/http/cgi, x/net and x/text) are merged into the single package
-// customNetHttp: the qualifiers between them are removed and, if two packages
-// declare the same name, net/http keeps it and the other package's becomes
-// <package>_<name>. internal/godebug can't be imported outside Go: its uses
-// become godebug_<name>, defined by 0.turbo.godebug.go.
-//
-// The files of customNetHttp that start with "0." are Turbo's own and the tool
-// doesn't touch them; it generates every other *.go. Their SHA-256 sums are in
-// OWN.sha256, which the tool rewrites when it regenerates in customNetHttp and
-// -check verifies: a new or changed 0.*.go has to show in that file.
-// SOURCES.sha256 has the SHA-256 of every Go file the package is regenerated
-// from: -update writes it, and the other modes check that the GOROOT matches
-// it.
+// The files that start with "0." are Turbo's own; every other *.go is generated. OWN.sha256 has the sums of Turbo's:
+// rewritten when customNetHttp is regenerated and verified by -check. SOURCES.sha256 has those of the Go files used:
+// written by -update and verified by the other modes.
 package main
 
 import (
@@ -62,10 +43,10 @@ import (
 	"strings"
 )
 
-// source describes a Go package that is merged into customNetHttp.
+// source is a Go package that is merged into customNetHttp.
 type source struct {
-	dir    string   // directory under GOROOT/src
-	prefix string   // prefix of the generated files
+	dir    string   // under GOROOT/src
+	prefix string   // of the generated files
 	files  []string // if not empty, only these files
 }
 
@@ -92,20 +73,17 @@ var sources = []source{
 // primary is the package that keeps its names when they clash.
 const primary = "net/http"
 
-// substituted are internal packages of Go that can't be imported from outside:
-// their uses become <name>_<identifier>, defined by hand in a 0.turbo.*.go file.
+// substituted are internal packages of Go: their uses become <name>_<identifier>, defined in a 0.turbo.*.go file.
 var substituted = map[string]string{
 	"internal/godebug": "godebug",
 }
 
-// fixedNames fixes the name of a clashing identifier instead of
-// <package>_<name>: they are the ones Turbo uses.
+// fixedNames are the names that Turbo uses for clashing identifiers, instead of <package>_<name>.
 var fixedNames = map[string]map[string]string{
 	"net/http/cgi": {"Handler": "CgiHandler"},
 }
 
-// contexts in which the tool checks that the selection of files doesn't depend
-// on the operating system or the architecture.
+// contexts are the systems for which the selection of files must be the same.
 var contexts = [][2]string{
 	{"linux", "amd64"}, {"linux", "arm64"}, {"windows", "amd64"}, {"darwin", "arm64"}, {"freebsd", "amd64"},
 }
@@ -133,10 +111,9 @@ func main() {
 	}
 }
 
-// goModVersion makes the "go" line of goMod the Go version of the UPSTREAM of dir ("go1.26.10": "go 1.26.10"), or,
-// with check, reports that it isn't. With "go 1.26", a build from the source with an older Go 1.26.x mixed the
-// net/http of customNetHttp with that Go's own crypto/tls, net/url and the rest, with the vulnerabilities fixed
-// since; with the version, an older Go downloads this one (GOTOOLCHAIN=auto, the default) or refuses to build.
+// goModVersion makes the "go" line of goMod the Go version of the UPSTREAM of dir ("go1.26.10": "go 1.26.10"), or, with
+// check, reports that it isn't. With only "go 1.26", an older 1.26.x would build customNetHttp with its own vulnerable
+// crypto/tls and net/url. With the whole version it downloads that one or refuses to build.
 func goModVersion(goMod string, dir string, check bool) error {
 	upstream, err := os.ReadFile(filepath.Join(dir, "UPSTREAM"))
 	if err != nil {
@@ -159,14 +136,13 @@ func goModVersion(goMod string, dir string, check bool) error {
 		if check {
 			return fmt.Errorf("%s says %q and UPSTREAM is %s: it must say %q (regenerate writes it)", goMod, strings.TrimSpace(content), strings.TrimPrefix(want, "go "), want)
 		}
-		lines[i] = want + strings.TrimPrefix(line, content) // Its line break as it was
+		lines[i] = want + strings.TrimPrefix(line, content) // Keeps its line break
 		return os.WriteFile(goMod, []byte(strings.Join(lines, "\n")), 0o644)
 	}
 	return fmt.Errorf("%s has no \"go\" line", goMod)
 }
 
 func run(dir, output string, nPatches int, check, update, allowDowngrade bool, log func(string, ...any)) error {
-	// The options are checked before anything is read or written.
 	switch {
 	case check && (update || output != "" || nPatches >= 0):
 		return errors.New("-check doesn't take -update, -output or -patches")
@@ -190,8 +166,7 @@ func run(dir, output string, nPatches int, check, update, allowDowngrade bool, l
 		return fmt.Errorf("-update would downgrade customNetHttp from %s to %s: run it with %s or later, or add -allow-downgrade if that is what you want", expected, version, expected)
 	}
 
-	// The code is read from the GOROOT, which the GOROOT environment variable
-	// can change: it must be the one of the version that is running.
+	// The GOROOT environment variable can point to another Go than the one that is running.
 	goroot := build.Default.GOROOT
 	gorootVersion, err := os.ReadFile(filepath.Join(goroot, "VERSION"))
 	if err != nil {
@@ -207,7 +182,7 @@ func run(dir, output string, nPatches int, check, update, allowDowngrade bool, l
 		return err
 	}
 	sourcesManifest := filepath.Join(dir, "SOURCES.sha256")
-	if !update { // The Go sources must be the ones recorded for UPSTREAM (H14)
+	if !update {
 		saved, err := os.ReadFile(sourcesManifest)
 		if err != nil {
 			return fmt.Errorf("SOURCES.sha256 is missing (regenerate with -update): %v", err)
@@ -220,7 +195,7 @@ func run(dir, output string, nPatches int, check, update, allowDowngrade bool, l
 	if err != nil {
 		return err
 	}
-	if len(patches) == 0 && nPatches != 0 { // Nothing would be checked: -check would pass on any fork
+	if len(patches) == 0 && nPatches != 0 { // Otherwise -check would pass on any fork
 		return fmt.Errorf("no patches in %s", filepath.Join(dir, "patches"))
 	}
 	if nPatches >= 0 && nPatches < len(patches) {
@@ -302,10 +277,8 @@ func isGenerated(name string) bool {
 	return strings.HasSuffix(name, ".go") && !strings.HasPrefix(name, "0.")
 }
 
-// expected reports whether an entry of customNetHttp is one of those that may
-// be there: .go files (generated or 0.*.go), the license and fork texts, and
-// the patches and regenerate folders. Anything else (a .s or a .syso, which
-// would also be compiled with the package) is an error.
+// expected reports whether an entry may be in customNetHttp. Anything else is an error: a .s or a .syso, for one, would
+// be compiled with the package.
 func expected(e os.DirEntry) bool {
 	if e.IsDir() {
 		return e.Name() == "patches" || e.Name() == "regenerate"
@@ -384,13 +357,12 @@ func write(target string, generated map[string]string) error {
 	return nil
 }
 
-// outputMarker is the file with which -output marks its directory: the list of
-// the files it generated, the only ones a later output may delete.
+// outputMarker is the file that marks a directory of -output: the list of the files generated there, the only ones a
+// later output may delete.
 const outputMarker = ".regenerate"
 
-// writeOutput writes the generated files to target, which must be empty or an
-// earlier output (with outputMarker). It only deletes the files of that earlier
-// output that are no longer generated.
+// writeOutput writes the generated files to target, which must be empty or an earlier output (with outputMarker), and
+// deletes those of that output that are no longer generated.
 func writeOutput(target string, generated map[string]string) error {
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		return err
@@ -421,8 +393,7 @@ func writeOutput(target string, generated map[string]string) error {
 	return os.WriteFile(filepath.Join(target, outputMarker), []byte(strings.Join(names, "\n")+"\n"), 0o644)
 }
 
-// listPatches returns the *.patch of dir in order (without taking the name as
-// a pattern, as filepath.Glob would).
+// listPatches returns the *.patch of dir in order.
 func listPatches(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -437,8 +408,7 @@ func listPatches(dir string) ([]string, error) {
 	return patches, nil
 }
 
-// versionBefore reports whether the Go version a ("go1.26.9") is earlier than b
-// ("go1.26.10"), comparing their numbers.
+// versionBefore reports whether the Go version a ("go1.26.9") is earlier than b ("go1.26.10").
 func versionBefore(a, b string) bool {
 	numbers := func(v string) []int {
 		var n []int
@@ -476,7 +446,7 @@ func canonical(importPath string) string { return strings.TrimPrefix(importPath,
 
 type sourcePackage struct {
 	source
-	path  string // canonical import path
+	path  string // canonical
 	name  string
 	files []*ast.File
 	texts map[*ast.File][]byte
@@ -485,8 +455,8 @@ type sourcePackage struct {
 	pkg   *types.Package
 }
 
-// generate merges the Go packages into customNetHttp and returns the generated files. It leaves in goSources every
-// Go file it read, by its path under GOROOT/src.
+// generate returns the files of customNetHttp without patches. It leaves in goSources every Go file it read, by its
+// path under GOROOT/src.
 func generate(goroot, dir, version string, goSources map[string][]byte) (map[string]string, error) {
 	fset := token.NewFileSet()
 	imp := importer.ForCompiler(fset, "source", nil)
@@ -570,8 +540,7 @@ func generate(goroot, dir, version string, goSources map[string][]byte) (map[str
 	return generated, nil
 }
 
-// selectFiles returns the files that are compiled for the current system and
-// checks that they are the same in every reference context.
+// selectFiles returns the files of dir that are compiled, which must be the same in all of contexts.
 func selectFiles(dir string, only []string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -658,8 +627,8 @@ func ownNames(dir string) (map[string]bool, error) {
 // computeRenames decides which package-level names change when merging.
 func computeRenames(packages []*sourcePackage, own map[string]bool) (map[string]map[string]string, error) {
 	declared := map[string][]string{} // name -> packages that declare it
-	imported := map[string]bool{}     // names of imported packages that stay in the code
-	used := map[string]bool{}         // any identifier that appears
+	imported := map[string]bool{}     // names of the imported packages that stay in the code
+	used := map[string]bool{}         // every identifier that appears
 	for _, p := range packages {
 		for _, n := range p.pkg.Scope().Names() {
 			declared[n] = append(declared[n], p.path)
@@ -737,8 +706,7 @@ type edit struct {
 	text     string
 }
 
-// rewrite applies the changes of the merge to a file: package clause, imports
-// of merged packages, qualifiers and renames.
+// rewrite applies the merge to a file: package clause, imports of merged packages, qualifiers and renames.
 func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(string, string) (string, bool)) (string, error) {
 	text := p.texts[f]
 	tf := fset.File(f.Pos())
@@ -747,7 +715,6 @@ func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(str
 
 	edits = append(edits, edit{off(f.Name.Pos()), off(f.Name.End()), packageName})
 
-	// Imports of merged or substituted packages.
 	for _, d := range f.Decls {
 		gd, ok := d.(*ast.GenDecl)
 		if !ok || gd.Tok != token.IMPORT {
@@ -775,11 +742,7 @@ func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(str
 		}
 	}
 
-	var failure error
 	ast.Inspect(f, func(n ast.Node) bool {
-		if failure != nil {
-			return false
-		}
 		switch n := n.(type) {
 		case *ast.ImportSpec:
 			return false
@@ -797,14 +760,13 @@ func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(str
 			}
 			return false
 		case *ast.Ident:
-			// Uses goes first: in an embedded field, Defs gives the field and
-			// Uses the type, which is what gets renamed.
+			// Uses goes first: in an embedded field, Defs gives the field and Uses the type, which is what gets
+			// renamed.
 			obj := p.info.Uses[n]
 			if obj == nil {
 				obj = p.info.Defs[n]
 			}
-			// An embedded field is called like its type: if the type changes
-			// its name, so do the accesses to the field (x.options).
+			// An embedded field is called like its type, and so are the accesses to it: it follows the type's renaming.
 			if v, ok := obj.(*types.Var); ok && v.IsField() && v.Embedded() {
 				t := v.Type()
 				if ptr, ok := t.(*types.Pointer); ok {
@@ -829,13 +791,9 @@ func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(str
 		}
 		return true
 	})
-	if failure != nil {
-		return "", failure
-	}
 
-	// //go:linkname directives. One that gives a function written here (with its body) the symbol of another package
-	// ("//go:linkname name other/package.name", which Go uses for its own tests) goes away: a program that also links
-	// net/http would have that symbol twice. In the others, the name follows its renaming.
+	// A //go:linkname that gives a function with a body the symbol of another package goes away: a program that also
+	// links net/http would have that symbol twice. In the others, the name follows its renaming.
 	withBody := map[string]bool{}
 	for _, d := range f.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Body != nil {
@@ -875,8 +833,7 @@ func rewrite(fset *token.FileSet, p *sourcePackage, f *ast.File, target func(str
 	return string(formatted), nil
 }
 
-// wholeLine widens [from, to) to whole lines if there is nothing else in them,
-// so as not to leave empty lines when an import is removed.
+// wholeLine widens [from, to) to whole lines if there is nothing else in them: removing an import leaves no empty line.
 func wholeLine(text []byte, from, to int) (int, int) {
 	i := from
 	for i > 0 && (text[i-1] == ' ' || text[i-1] == '\t') {
@@ -899,15 +856,13 @@ func wholeLine(text []byte, from, to int) (int, int) {
 	return i, j
 }
 
-// applyPatch applies a unified diff to the generated files. Every hunk must
-// match exactly; only a shift of lines is accepted, as patch does, never fuzzy
-// context.
+// applyPatch applies a unified diff to the generated files. A hunk may be shifted, but its lines must match exactly.
 func applyPatch(files map[string]string, text string) error {
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); {
 		if !strings.HasPrefix(lines[i], "--- ") {
-			// Outside a hunk, only git's headers of a file fit: an extra line (a hunk that counts fewer lines
-			// than it has) is not skipped, nor are the hunks that follow it.
+			// Only git's headers fit outside a hunk: a leftover line, of a hunk that counts fewer than it has, isn't
+			// skipped.
 			if !isGitHeader(lines[i]) && !(lines[i] == "" && i == len(lines)-1) {
 				return fmt.Errorf("line %d outside a hunk: %q", i+1, lines[i])
 			}
@@ -920,10 +875,8 @@ func applyPatch(files map[string]string, text string) error {
 		oldName := diffPath(lines[i][4:])
 		newName := diffPath(lines[i+1][4:])
 		i += 2
-		// A patch changes the generated files in place: never one of Turbo's own files (0.*), which don't come
-		// from the patches, and it doesn't rename them (it copied the file under another name and kept the old one).
-		// Their names have no folders (git diff --relative=customNetHttp): only the last part of a path was taken,
-		// so "x/server.go" changed "server.go".
+		// A patch changes the generated files in place: it neither touches Turbo's own (0.*) nor renames, and names
+		// them without folders (git diff --relative=customNetHttp).
 		for _, n := range []string{oldName, newName} {
 			if strings.ContainsAny(n, `/\`) {
 				return fmt.Errorf("%s: a patch names the files of customNetHttp without folders (git diff --relative=customNetHttp)", n)
@@ -940,7 +893,7 @@ func applyPatch(files map[string]string, text string) error {
 		var noFinalNewline bool
 		switch {
 		case oldName == "":
-			// A new file: one that exists would be replaced whole without checking any line
+			// Replacing a file that exists would check none of its lines
 			if _, exists := files[newName]; exists {
 				return fmt.Errorf("%s: the patch creates it as new, but it already exists", newName)
 			}
@@ -961,10 +914,9 @@ func applyPatch(files map[string]string, text string) error {
 				return fmt.Errorf("%s: %v", name, err)
 			}
 			i++
-			// Exactly the lines the header counts: a removed line that starts with "-- " is content, not the
-			// header of another file. "\ No newline at end of file" says that the line before it is the last one of
-			// a file, without a line break: of the original (after a removed line), of the result (after an added
-			// one), or of both (after a context line). It was skipped, and the result kept the ending of the original.
+			// Exactly the lines the header counts: a removed line that starts with "-- " isn't the header of another
+			// file. "\ No newline at end of file" says that the line before it is the last one, without a line break:
+			// of the original ('-'), of the result ('+') or of both (' ').
 			var before, after []string
 			context := 0
 			var previous byte // ' ', '-' or '+': the kind of the line before
@@ -1007,8 +959,8 @@ func applyPatch(files map[string]string, text string) error {
 				noNewline()
 				i++
 			}
-			// Placed by line number alone, it would never be checked (-U0); a deletion of the whole file compares
-			// every line
+			// Without context (-U0) it would be placed by its line number alone, unchecked. A deletion of the whole
+			// file compares every line.
 			if context == 0 && len(content) > 0 && !(newName == "" && len(before) == len(content)) {
 				return fmt.Errorf("%s: hunk %s has no context lines", name, header)
 			}
@@ -1020,11 +972,11 @@ func applyPatch(files map[string]string, text string) error {
 			if pos < 0 {
 				return fmt.Errorf("%s: hunk %s doesn't match", name, header)
 			}
-			if len(before) > 0 && occurrences(content, before) > 1 { // Never a guess between two places (H14)
+			if len(before) > 0 && occurrences(content, before) > 1 { // Never a guess between two places
 				return fmt.Errorf("%s: hunk %s matches in more than one place", name, header)
 			}
-			// The ending of the file: a hunk that reaches the last line of the original has to say as much about its
-			// line break as the original has, and the result ends as the hunk says.
+			// A hunk that reaches the end of the original must agree with it on its last line break, and the result
+			// ends as the hunk says.
 			atEnd := oldName == "" || len(before) > 0 && pos+len(before) == len(content)
 			if oldWithoutNewline && !(atEnd && noFinalNewline) {
 				return fmt.Errorf("%s: hunk %s says that the file ends without a line break, and it doesn't", name, header)
@@ -1039,8 +991,7 @@ func applyPatch(files map[string]string, text string) error {
 			shift = pos - (oldStart - 1) + len(after) - len(before)
 		}
 		if newName == "" {
-			// N-10a: a deletion removes the whole file in its hunks: one that only covered part of it deleted the rest
-			// unchecked
+			// A deletion must have the whole file in its hunks, or the rest would go unchecked
 			if len(content) > 1 || len(content) == 1 && content[0] != "" {
 				return fmt.Errorf("%s: the patch deletes it, and its hunks don't remove all of it", name)
 			}
@@ -1056,8 +1007,7 @@ func applyPatch(files map[string]string, text string) error {
 	return nil
 }
 
-// isGitHeader reports whether a line is one of those git writes before the
-// "--- " of a file.
+// isGitHeader reports whether a line is one that git writes before the "--- " of a file.
 func isGitHeader(l string) bool {
 	for _, prefix := range []string{"diff --git ", "index ", "new file mode ", "deleted file mode ", "old mode ", "new mode "} { // Neither renames nor copies
 		if strings.HasPrefix(l, prefix) {
@@ -1067,8 +1017,8 @@ func isGitHeader(l string) bool {
 	return false
 }
 
-// hunkHeader reads "@@ -start[,count] +start[,count] @@": the start line of the
-// hunk in the original file and its line counts (1 if omitted).
+// hunkHeader reads "@@ -start[,count] +start[,count] @@": the start line in the original file and both line counts (1
+// if omitted).
 func hunkHeader(header string) (oldStart, oldCount, newCount int, err error) {
 	fields := strings.Fields(header)
 	if len(fields) < 4 || fields[0] != "@@" || fields[3] != "@@" || !strings.HasPrefix(fields[1], "-") || !strings.HasPrefix(fields[2], "+") {
@@ -1095,8 +1045,7 @@ func hunkHeader(header string) (oldStart, oldCount, newCount int, err error) {
 	return
 }
 
-// find locates a block of lines, starting at the expected position and moving
-// away from it.
+// find returns the position of a block of lines closest to the expected one, or -1.
 func find(content, block []string, expected int) int {
 	matches := func(p int) bool {
 		if p < 0 || p+len(block) > len(content) {
@@ -1138,8 +1087,7 @@ func occurrences(content, block []string) int {
 	return total
 }
 
-// manifestOf returns the "<sha256>  <name>" lines of the files, sorted by name, as sha256sum does. Line endings
-// are normalized to LF before hashing.
+// manifestOf lists the files as sha256sum does, sorted by name. Line endings are hashed as LF.
 func manifestOf(files map[string][]byte) string {
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -1177,7 +1125,6 @@ func compareManifest(manifest string, files map[string][]byte) error {
 	return nil
 }
 
-// readOwn reads Turbo's own files (0.*.go) of customNetHttp.
 func readOwn(dir string) (map[string][]byte, error) {
 	paths, err := filepath.Glob(filepath.Join(dir, "0.*.go"))
 	if err != nil {
@@ -1192,7 +1139,6 @@ func readOwn(dir string) (map[string][]byte, error) {
 	return own, nil
 }
 
-// checkOwn verifies the 0.*.go files against OWN.sha256: none extra, none changed (H14).
 func checkOwn(dir string) error {
 	saved, err := os.ReadFile(filepath.Join(dir, "OWN.sha256"))
 	if err != nil {
@@ -1208,8 +1154,7 @@ func checkOwn(dir string) error {
 	return nil
 }
 
-// diffPath turns "a/1.net.http.server.go" (or /dev/null) into the name of the
-// file inside customNetHttp.
+// diffPath turns "a/1.net.http.server.go" into the name of the file inside customNetHttp, and /dev/null into "".
 func diffPath(s string) string {
 	if i := strings.IndexByte(s, '\t'); i >= 0 {
 		s = s[:i]
@@ -1224,12 +1169,11 @@ func diffPath(s string) string {
 	return s
 }
 
-// sourceImporter is the importer that read Go's packages from their sources to merge them (generate): the type
-// check of the result takes them from it, without reading them again.
+// sourceImporter is the importer of generate: checkTypes reuses the packages it read.
 var sourceImporter types.Importer
 
-// checkTypes type-checks customNetHttp as the patches leave it, with Turbo's own files, for the system the tool runs
-// on: format.Source only checks the syntax, so a patch that broke a type was only found when building.
+// checkTypes type-checks customNetHttp as the patches leave it, for the system the tool runs on: format.Source only
+// checks the syntax.
 func checkTypes(dir string, generated map[string]string) error {
 	files := map[string]string{}
 	for name, content := range generated {
@@ -1243,7 +1187,7 @@ func checkTypes(dir string, generated map[string]string) error {
 		files[name] = normalize(string(content))
 	}
 	context := build.Default
-	context.OpenFile = func(p string) (io.ReadCloser, error) { // The files as they are generated, not as they are on disk
+	context.OpenFile = func(p string) (io.ReadCloser, error) { // As generated, not as they are on disk
 		if content, ok := files[filepath.Base(p)]; ok {
 			return io.NopCloser(strings.NewReader(content)), nil
 		}
@@ -1280,8 +1224,7 @@ func checkTypes(dir string, generated map[string]string) error {
 	return nil
 }
 
-// vendoredVersions are the versions of golang.org/x/net and golang.org/x/text that the Go release in goroot vendors
-// (src/vendor/modules.txt), by module path.
+// vendoredVersions are the versions of golang.org/x/net and golang.org/x/text vendored in goroot, by module path.
 func vendoredVersions(goroot string) (map[string]string, error) {
 	data, err := os.ReadFile(filepath.Join(goroot, "src", "vendor", "modules.txt"))
 	if err != nil {
@@ -1299,12 +1242,10 @@ func vendoredVersions(goroot string) (map[string]string, error) {
 	return versions, nil
 }
 
-// noticeVersions finds in NOTICE the Go release and the versions of golang.org/x/net and golang.org/x/text that it
-// names, written across lines.
+// noticeVersions finds the Go release and the versions of vendoredVersions in NOTICE, written across lines.
 var noticeVersions = regexp.MustCompile(`\((go[0-9][^:\s]*):\s+golang\.org/x/net\s+(\S+)\s+and\s+golang\.org/x/text\s+(\S+),`)
 
-// checkNotice reports whether NOTICE names the Go release of UPSTREAM and the versions of golang.org/x/net and
-// golang.org/x/text that it vendors. They were written by hand, and nothing checked them.
+// checkNotice reports whether NOTICE names the Go release of UPSTREAM and the versions that it vendors.
 func checkNotice(dir string, version string, vendored map[string]string) error {
 	notice, err := os.ReadFile(filepath.Join(dir, "NOTICE"))
 	if err != nil {
@@ -1320,8 +1261,7 @@ func checkNotice(dir string, version string, vendored map[string]string) error {
 	return nil
 }
 
-// updateNotice writes in NOTICE the Go release and the versions of golang.org/x/net and golang.org/x/text that it
-// vendors, where it names them, keeping its lines.
+// updateNotice writes those versions in NOTICE, keeping its lines.
 func updateNotice(dir string, version string, vendored map[string]string) error {
 	path := filepath.Join(dir, "NOTICE")
 	notice, err := os.ReadFile(path)

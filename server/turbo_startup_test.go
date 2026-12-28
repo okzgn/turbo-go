@@ -1,7 +1,6 @@
 package server
 
-// T33 (N40, I2, I3): without the HTTPS address open, nothing is redirected to
-// HTTPS and opening it is retried; SIGTERM shuts Turbo down gracefully.
+// Without the HTTPS address open, nothing is redirected to HTTPS and opening it is retried.
 
 import (
 	"net"
@@ -53,8 +52,7 @@ func TestN40_HTTPSRetried(t *testing.T) {
 	}
 }
 
-// I3: with SIGTERM, Turbo exits with code 0 in less than 10 s, and the request
-// in progress finishes.
+// With SIGTERM, Turbo exits with code 0 in less than 10 s, and the request in progress finishes.
 func TestI03_GracefulShutdown(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows doesn't send SIGTERM to another process: it is checked in WSL")
@@ -113,8 +111,8 @@ func TestI03_GracefulShutdown(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, F6: a TURBO_USER that can't be "U" (more than 24 characters) stops Turbo from starting: it is
-// saved as "U", and the turbo.config would be refused once the variable is unset.
+// A TURBO_USER that can't be "U" (more than 24 characters) stops Turbo from starting: it is saved as "U", and the
+// turbo.config would be refused once the variable is unset.
 func TestRL_F6_InvalidTurboUser(t *testing.T) {
 	p := startTurbo(t, t.TempDir(), "TURBO_USER="+strings.Repeat("u", 25), "TURBO_PASSWORD=Another-1")
 	select {

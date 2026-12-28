@@ -1,8 +1,5 @@
 package server
 
-// Operation: startup without a port, closing the logs and configurable listen
-// addresses (#31, #53, #19).
-
 import (
 	"net"
 	"net/http"
@@ -15,12 +12,10 @@ import (
 	"time"
 )
 
-// #53: if it can't open port 80, Turbo exits with a nonzero code instead of
-// staying alive without serving.
+// If it can't open port 80, Turbo exits with a nonzero code.
 func TestW_ExitWithoutPort80(t *testing.T) {
 	bin := turboBinary(t)
-	// Takes the port if it can; if not (no privileges, or another process has
-	// it), Turbo can't open it either.
+	// If the port can't be taken here (no privileges, or another process has it), Turbo can't open it either.
 	if l, err := net.Listen("tcp", ":80"); err == nil {
 		defer l.Close()
 	}
@@ -46,7 +41,7 @@ func TestW_ExitWithoutPort80(t *testing.T) {
 	}
 }
 
-// #31: resetSettings closes the open logs; it doesn't just forget their pointers.
+// resetSettings closes the open logs.
 func TestW_ResetSettingsClosesLogs(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
@@ -64,7 +59,7 @@ func TestW_ResetSettingsClosesLogs(t *testing.T) {
 	}
 }
 
-// T2.5 (#19): TURBO_HTTP_ADDR and TURBO_HTTPS_ADDR change where Turbo listens.
+// TURBO_HTTP_ADDR and TURBO_HTTPS_ADDR change where Turbo listens.
 func TestT25_ListenAddress(t *testing.T) {
 	cases := []struct{ value, want string }{
 		{"", ":80"},
@@ -116,9 +111,8 @@ func TestT25_ServeOnConfiguredAddress(t *testing.T) {
 	t.Fatalf("Turbo doesn't answer on %s", addr)
 }
 
-// R6: Turbo says at startup which version it is, from which commit and with which Go, so that an administrator
-// can tell whether an advisory applies. release.sh sets the version with -X; built from the source, it is
-// "development".
+// Turbo says at startup which version it is, from which commit and with which Go, so that an administrator can tell
+// whether an advisory applies. release.sh sets the version with -X; built from the source, it is "development".
 func TestR6_VersionAtStartup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the binary")

@@ -1,7 +1,7 @@
 package server
 
-// Review of v2.5.5: the sites that Turbo knows when it looks for those on disk (I25). Only for one that it knows is a
-// domain without an @ of its own looked into, and a folder with capital letters a site's.
+// The sites that Turbo knows when it looks for those on disk: only a known domain without an @ of its own is looked
+// into, and only for a known site is a folder with capital letters its folder.
 
 import (
 	"os"
@@ -34,7 +34,7 @@ func r255ScriptFolders(t *testing.T, dir string, folders ...string) {
 }
 
 // r255ScriptAnswers is what the script of each host gives, hosts and answers with spaces between them: "runs", "source"
-// when its source goes out as text, as with the defaults, or the code of an error.
+// if its source goes out as text, as with the defaults, or the code of an error.
 func r255ScriptAnswers(t *testing.T, base string, hosts string) string {
 	t.Helper()
 	var answers []string
@@ -54,7 +54,7 @@ func r255ScriptAnswers(t *testing.T, base string, hosts string) string {
 	return strings.Join(answers, " ")
 }
 
-// r255ReloadAsAStart edits turbo.config, which the reload applies, and checks what the scripts of hosts give then, and
+// r255ReloadAsAStart edits turbo.config, which the reload applies, and checks what the scripts of hosts give then and
 // after a start with that file, which has to have the same sites.
 func r255ReloadAsAStart(t *testing.T, dir, base, what, sites, hosts, expected string) {
 	t.Helper()
@@ -75,9 +75,8 @@ func r255ReloadAsAStart(t *testing.T, dir, base, what, sites, hosts, expected st
 	}
 }
 
-// I25: a reload that applies a turbo.config knows the domains of that file, as a start does. It still knew those in use:
-// the subdomains of a domain without an @ of its own, taken out of the file, were served with the defaults, their scripts
-// as text, until the next start; and a save meanwhile wrote them back in the file.
+// A reload that applies a turbo.config knows the domains of that file, as a start does, and not those in use: otherwise
+// the subdomains of one taken out of it would be served with the defaults, their scripts as text.
 func TestR255_I25_AReloadKnowsTheDomainsOfItsFile(t *testing.T) {
 	r255QuickPasswords(t)
 	for _, c := range []struct{ what, folders, file, edited, hosts, before, after string }{
@@ -101,8 +100,8 @@ func TestR255_I25_AReloadKnowsTheDomainsOfItsFile(t *testing.T) {
 	}
 }
 
-// I25: so it is with a folder that isn't there, or its @, when the file is edited: what Turbo kept of that site, or had
-// found on disk, isn't in the file. Back with the edit, one with an @ of its own is a new site, if it is written as one.
+// The same with a folder, or its @, that isn't there when the file is edited: what Turbo kept or found of that site
+// isn't in the file. Back, one with an @ of its own is a new site, if it is written as one.
 func TestR255_I25_FoldersAwayWhenTheFileIsEdited(t *testing.T) {
 	r255QuickPasswords(t)
 	const hosts = "sub.bare.test own.test sub.own.test disk.test sub.disk.test"
@@ -137,7 +136,7 @@ func TestR255_I25_FoldersAwayWhenTheFileIsEdited(t *testing.T) {
 	}
 }
 
-// I25: while no turbo.config applies, Turbo knows the sites in use, active or kept without their folder: a subdomain of a
+// While no turbo.config applies, Turbo knows the sites in use, active or kept without their folder: a subdomain of a
 // domain without its @ goes on, a new one is served, and one whose folder is back has its settings.
 func TestR255_I25_TheSitesInUseAreKnownMeanwhile(t *testing.T) {
 	r255QuickPasswords(t)
@@ -178,7 +177,7 @@ func TestR255_I25_TheSitesInUseAreKnownMeanwhile(t *testing.T) {
 	}
 }
 
-// I25: a turbo.config that never applied, gone again, leaves the sites in use as they were, and Turbo knows them.
+// A turbo.config that never applied, and is gone, leaves the sites in use as they were, and Turbo knows them.
 func TestR255_I25_AFileThatNeverApplied(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -204,8 +203,8 @@ func TestR255_I25_AFileThatNeverApplied(t *testing.T) {
 	}
 }
 
-// I25: in another sites directory, Turbo knows the domains of the turbo.config that applies there: its own or, without
-// one, the whole one that names that directory. Those of the directory left, never.
+// In another sites directory, Turbo knows the domains of the turbo.config that applies there: its own or, without one,
+// the whole one that names that directory. Never those of the directory left.
 func TestR255_I25_TheSitesKnownInAnotherDirectory(t *testing.T) {
 	r255QuickPasswords(t)
 	const hosts = "sub.left.test sub.whole.test more.whole.test sub.there.test more.there.test"
@@ -259,9 +258,8 @@ func r255CapitalsWarned(logs *syncBuffer) string {
 	return strings.Join(folders, " ")
 }
 
-// I25: where the disk ignores capitals (Windows, macOS), the folder of a site that Turbo knows is that site's however it
-// is written, as the disk has it. It was so only for one kept without its folder: the log said that the folder of a site
-// that is served isn't, a new subdomain in it wasn't served, and one of a domain without an @ didn't come back with its own.
+// Where the disk ignores capitals (Windows, macOS), the folder of a site that Turbo knows is that site's however it is
+// written.
 func TestR255_I25_TheFolderOfAKnownSiteWithCapitals(t *testing.T) {
 	r255QuickPasswords(t)
 	const hosts = "b.test sub.b.test new.b.test other.b.test sub.bare.test no.test"

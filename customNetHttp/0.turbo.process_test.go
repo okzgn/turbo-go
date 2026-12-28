@@ -11,11 +11,11 @@ import (
 	"time"
 )
 
-// A process that Turbo keeps (TurboStartProcess) ends with what it started: killed while it runs, or released once
-// it has ended by itself, the child it left running never gets to write its mark.
+// A process that Turbo keeps (TurboStartProcess) ends with what it started, whether it is killed or released once it
+// has ended by itself.
 func TestTurboProcessEndsWithWhatItStarted(t *testing.T) {
 	switch os.Getenv("TURBO_PROCESS_HELPER") {
-	case "keeps", "leaves": // Starts a child, records it, and then runs on (keeps) or ends (leaves)
+	case "keeps", "leaves": // Starts a child, and then runs on (keeps) or ends (leaves)
 		child := exec.Command(os.Args[0], "-test.run=^TestTurboProcessEndsWithWhatItStarted$")
 		child.Env = append(os.Environ(), "TURBO_PROCESS_HELPER=child")
 		if child.Start() == nil {
@@ -58,13 +58,13 @@ func TestTurboProcessEndsWithWhatItStarted(t *testing.T) {
 			if _, err := os.Stat(mark); err == nil {
 				t.Error("the child it left kept running")
 			}
-			process.Kill() // Already released: nothing to reach, and no other process's group
+			process.Kill() // Already released: no other process's group is reached
 		})
 	}
 }
 
-// TurboCombinedOutput gives what cmd.CombinedOutput gives. When the context of the program ends first, whatever it had
-// started ends with it, and its output isn't waited for; what it leaves running when it ends by itself goes on.
+// TurboCombinedOutput gives what cmd.CombinedOutput gives. If the context ends first, whatever the program had started
+// ends too, and its output isn't waited for; what it leaves running when it ends by itself goes on.
 func TestTurboCombinedOutput(t *testing.T) {
 	file := os.Getenv("TURBO_OUTPUT_FILE")
 	switch helper := os.Getenv("TURBO_OUTPUT_HELPER"); helper {
@@ -132,21 +132,19 @@ func TestTurboCombinedOutput(t *testing.T) {
 		t.Errorf("a program that isn't there: %q, %v", output, err)
 	}
 
-	// It ends by itself
 	if output, err := TurboCombinedOutput(command(ctx, "leaves")); err != nil || string(output) != "started" {
 		t.Errorf("a program that leaves another one running: %q, %v", output, err)
 	}
 	if !runs(10 * time.Second) {
 		t.Error("what a program that ended by itself had left ended too")
 	}
-	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) { // The child ends
+	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
 		if err := os.Remove(file); err == nil || errors.Is(err, os.ErrNotExist) { // Not while it writes, on Windows
 			break
 		}
 	}
 	time.Sleep(200 * time.Millisecond)
 
-	// Its context ends first
 	var cancelled time.Time
 	go func() {
 		runs(20 * time.Second)

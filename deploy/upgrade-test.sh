@@ -1,33 +1,12 @@
 #!/bin/bash
-# Upgrade test of Turbo with real binaries, to run on Linux before each
-# release: it configures a previous version from the panel, replaces it with
-# the new one on the same sites directory and goes back as CHANGELOG.md says
-# ("Upgrading from v2.3.rc3", point 3).
+# Upgrade test, on Linux: it configures a previous version from the panel, replaces its binary with the new one on the
+# same sites directory, checks that it serves the same with the same credentials, and goes back.
 #
 # Usage: deploy/upgrade-test.sh <previous binary> <new binary>
 #
-# It needs curl, openssl and ss, and being able to give the binaries
-# CAP_NET_BIND_SERVICE with "sudo -n setcap" (without a password): v2.3.rc3
-# only listens on ports 80 and 443, which must be free. Everything happens in a
-# temporary folder that is deleted at the end. It exits with code 1 if a check
-# fails.
-#
-# With the previous binary it creates a site with a subdomain and an alias, a
-# rewrite, a header, a MIME type, an index, a preprocessor, a denied IP, a
-# character replacement and an error template, and another site with a
-# certificate (put there by hand and enabled with cfgS); it changes the
-# password and saves. Then:
-# - the new binary starts with that turbo.config, warns about the migration if
-#   the file has schema 1, and serves the same;
-# - the credentials are the saved ones (v2.3.rc3 didn't save the password in
-#   turbo.config: it is Admin again, as point 4 of "Upgrading from v2.3.rc3"
-#   in CHANGELOG.md says);
-# - when saving with the new one, a schema 1 file is kept as
-#   turbo.config.v1.bak with 0600 permissions, and the new one has
-#   "^":{"v":"2"};
-# - to go back, with a v1.bak copy it is restored as turbo.config and, without
-#   it, the previous version starts with the new version's file; in both cases
-#   it serves the same as at the beginning.
+# It needs curl, openssl, ss, "sudo -n setcap" and the ports 80 and 443 free (v2.3.rc3 takes no others). It works in a
+# temporary folder. From v2.3.rc3, the password is Admin again, as that version didn't save it, and turbo.config is
+# migrated, with a copy in turbo.config.v1.bak.
 set -u
 
 OLD_BIN="${1:-}"
@@ -92,14 +71,14 @@ sign_in() { # password; sets TOKEN and PASSWORD
 panel() { # action, parameters (urlencoded): prints the response and the code, or "no session" for the login page
 	local response
 	response="$(curl -s -D "$TMPD/panel-headers" -H "ok: $TOKEN" -w ' %{http_code}' --data "$2" "http://localhost/admin:inside:$1")"
-	if grep -qi '^x-turbo-login:' "$TMPD/panel-headers"; then # Without a valid session the answer is the login page, also with 200
+	if grep -qi '^x-turbo-login:' "$TMPD/panel-headers"; then # The login page, also with 200
 		echo "no session"
 	else
 		echo "$response"
 	fi
 }
 
-setup() { # action, parameters: a step of the preparation; an answer other than 200 is shown (some versions answer "unchanged")
+setup() { # action, parameters: a step of the preparation; an answer other than 200 is shown
 	local response
 	response="$(panel "$1" "$2")"
 	[[ "$response" =~ \ 200$ ]] || echo "  note  $1 $2: $response"
@@ -123,16 +102,14 @@ served() {
 }
 
 mkdir -p "$RUN"
-# Only the first parameter: v2.3.rc3 added an empty "&" at the end of QUERY_STRING
+# v2.3.rc3 adds an empty "&" at the end of QUERY_STRING
 printf '#!/bin/sh\nprintf "Content-Type: text/plain\\r\\n\\r\\ncgi-%%s\\n" "${QUERY_STRING%%%%&*}"\n' >"$TMPD/cgi.sh"
 chmod +x "$TMPD/cgi.sh"
 
 echo "== Previous version: configuration from the panel"
 start_turbo "$OLD_BIN" old || exit 1
 sign_in Admin || { echo "  FAIL  login with Turbo/Admin in the previous version"; exit 1; }
-# The current password goes with the actions that need it in some version (a parameter that an earlier one ignores):
-# addHeader, addMIME and addPreprocessor since v2.4.2, addCharsReplace and addHttpCodeResponse since v2.4.1, and
-# addDenied since v2.4.3.
+# The current password goes with every action that needs it in some version: the others ignore it
 setup addSite "s=a.test"
 setup addSite "s=s.test"
 setup addSubdomain "s=a.test&d=sub"
@@ -155,7 +132,7 @@ mkdir -p "$RUN/a.test/sub/@" && echo "sub-a" >"$RUN/a.test/sub/@/index.html"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s.test -addext subjectAltName=DNS:s.test \
 	-keyout "$RUN/s.test/privkey.pem" -out "$RUN/s.test/fullchain.pem" >/dev/null 2>&1
 setup cfgS "s=s.test&d=&a=1"
-# 14 bytes: since v2.4.1 a new password has 12 to 64
+# Since v2.4.1 a password has 12 to 64 bytes
 check "setP" "$(panel setP "a=Secret-pass-2x&b=Admin")" ".* 200"
 sign_in Secret-pass-2x || echo "  (the new password doesn't work in the previous version)"
 check "setC (save)" "$(panel setC "a=&b=$PASSWORD")" ".* 200"

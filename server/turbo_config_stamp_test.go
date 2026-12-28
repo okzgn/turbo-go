@@ -1,7 +1,7 @@
 package server
 
-// V7 (production review of 775a809): turbo.config is known by a stamp (kind, date and size), whose zero value means
-// "read it": a file dated at the Unix epoch was taken for one already read, and never applied at start.
+// turbo.config is known by a stamp (kind, date and size), whose zero value means "read it": a file dated at the Unix
+// epoch must still be applied at start.
 
 import (
 	"os"
@@ -10,7 +10,7 @@ import (
 )
 
 func TestRP2_V7_EpochDatedConfigRead(t *testing.T) {
-	// 0, 1 and 2 ns were the markers of "never read", "missing" and "can't be looked at".
+	// Dates that could be taken for a marker.
 	for _, nanoseconds := range []int64{0, 1, 2} {
 		dir := initForTest(t)
 		date := time.Unix(0, nanoseconds)

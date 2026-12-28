@@ -1,9 +1,8 @@
 package server
 
-// v2.4.2: a site that turbo.config names only through its subdomains (it has no "" section), or with an empty or
-// null entry, isn't described by the file: it gets what a site found on disk gets, index.html as its index and the
-// state of its certificate, so GET / answers. It was built with nothing, and GET / gave 404. A site with a ""
-// section keeps exactly what that section says, no index included.
+// A site that turbo.config names only through its subdomains (it has no "" section), or with an empty or null entry,
+// isn't described by the file: it gets what a site found on disk gets, index.html as its index and the state of its
+// certificate. A site with a "" section keeps exactly what that section says, no index included.
 
 import (
 	"os"
@@ -13,8 +12,8 @@ import (
 	"time"
 )
 
-// rootWithoutSectionDir leaves, in a new sites directory, localhost (index.html "hello", and a certificate) and
-// its subdomain www (index.html "www"), with nothing loaded yet: as at startup.
+// rootWithoutSectionDir leaves, in a new sites directory, localhost (index.html "hello", and a certificate) and its
+// subdomain www (index.html "www"), with nothing loaded yet.
 func rootWithoutSectionDir(t *testing.T) string {
 	t.Helper()
 	dir := initForTest(t)
@@ -25,7 +24,7 @@ func rootWithoutSectionDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	writeTestCertificate(t, dir+"localhost/", 90*24*time.Hour, "localhost")
-	resetSettings() // As at startup: the site doesn't exist yet when turbo.config is read
+	resetSettings() // The site doesn't exist yet when turbo.config is read
 	return dir
 }
 
@@ -77,8 +76,7 @@ func TestRP3_RootWithoutSectionGetsItsIndex(t *testing.T) {
 	}
 }
 
-// A "" section is what the site is: one without indexes in it stays without them (delIndex leaves a site so, and
-// saving writes "-":{}).
+// A "" section without indexes leaves the site without them (delIndex leaves a site so, and saving writes "-":{}).
 func TestRP3_RootSectionKeepsItsIndexes(t *testing.T) {
 	for _, config := range []string{
 		`{"^":{"v":"2"},"localhost":{"":{}}}`,
@@ -102,9 +100,8 @@ func TestRP3_RootSectionKeepsItsIndexes(t *testing.T) {
 	}
 }
 
-// A site kept without its folder that the file names only through its subdomains comes back, with its folder, as
-// a site found on disk (index.html). Its subdomain, with its own folder, is served all along, with its section
-// (before the external review of v2.5.2, GGCH H-14, it was kept with its site, and answered 404).
+// A site kept without its folder that the file names only through its subdomains comes back, with its folder, as a site
+// found on disk (index.html). Its subdomain, with its own folder, is served all along.
 func TestRP3_KeptRootWithoutSectionComesBack(t *testing.T) {
 	dir := rootWithoutSectionDir(t)
 	if err := os.Rename(dir+"localhost/@", dir+"localhost/@.away"); err != nil { // A deploy in progress
@@ -132,9 +129,8 @@ func TestRP3_KeptRootWithoutSectionComesBack(t *testing.T) {
 	}
 }
 
-// What the site gets is checked against what the reload looked at before taking the global lock: also for a site
-// that the scan of the sites directory didn't list (here its folder appears just after the scan), the state of its
-// certificate is looked at without the lock.
+// For a site that the scan of the sites directory didn't list (here its folder appears just after the scan), the state
+// of its certificate is looked at before taking the global lock too.
 func TestRP3_RootWithoutSectionNotLookedAtUnderLock(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", 90*24*time.Hour, "localhost")
@@ -152,7 +148,7 @@ func TestRP3_RootWithoutSectionNotLookedAtUnderLock(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		if lookedDisk != nil { // Within withDiskLook, by the reload itself: no one else looks at the disk here
+		if lookedDisk != nil { // Within withDiskLook, by the reload itself
 			underLock = append(underLock, name)
 		}
 		return previous(name)

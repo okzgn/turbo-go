@@ -1,7 +1,7 @@
 //go:build unix
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -29,14 +29,13 @@ import (
 	"syscall"
 )
 
-// siteOpenFlags is how a name of a site is opened to be served: without waiting, so that a FIFO, whose open waits for
-// a writer, comes back at once and is seen for what it is (openSiteFile). A file or a folder opens the same.
+// siteOpenFlags is how a name of a site is opened to be served: without waiting for a writer if it is a FIFO
+// (openSiteFile).
 const siteOpenFlags = os.O_RDONLY | syscall.O_NONBLOCK
 
-// missingContentErrors are the errors of opening a name of a site that say that it isn't content of it (contentMissing):
-// there is nothing, or a file where the name needs a folder; the file system takes no such name (too long, or with what it
-// doesn't admit); a link that leads to itself; or a socket or a device, which can't even be opened.
+// missingContentErrors are the errors of opening a name of a site that say that there is no content by that name
+// (contentMissing): nothing there, a name that the file system doesn't take, a link to itself, or a socket or a device.
 var missingContentErrors = []syscall.Errno{syscall.ENOENT, syscall.ENOTDIR, syscall.ENAMETOOLONG, syscall.EINVAL, syscall.EILSEQ, syscall.ELOOP, syscall.ENXIO, syscall.ENODEV, syscall.EOPNOTSUPP}
 
-// logOpenFlags: a FIFO without a reader answers at once (ENXIO) instead of waiting for one.
+// logOpenFlags: a FIFO without a reader answers at once (ENXIO)
 const logOpenFlags = syscall.O_NONBLOCK

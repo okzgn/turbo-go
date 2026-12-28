@@ -1,10 +1,8 @@
 package server
 
-// T15 (N12, D20 (a)): a CGI that leaves a child holding its inherited output
-// doesn't leave the request hanging. If the CGI exits, Turbo answers with what
-// it got, waiting no more than 1 s and without killing the child; if the time
-// runs out or the client goes away, the whole process group is killed (a Job
-// Object on Windows).
+// A CGI that leaves a child holding its output doesn't leave the request hanging. If the CGI exits, Turbo answers with
+// what it got, waiting 1 s at most and without killing the child; if the time runs out or the client goes away, the
+// whole process group is killed (a Job Object on Windows).
 
 import (
 	"context"
@@ -20,8 +18,7 @@ import (
 	"time"
 )
 
-// childCGISetup sets up x.cgi with cgiecho and returns the server and a path
-// for the child's mark.
+// childCGISetup sets up x.cgi with cgiecho and returns the server and a path for the child's mark.
 func childCGISetup(t *testing.T, writeTimeout string) (base string, childMark string) {
 	t.Helper()
 	dir := initForTest(t)
@@ -43,8 +40,8 @@ func markAppears(path string, within time.Duration) bool {
 	return false
 }
 
-// The CGI exits and its child keeps the output open: the response arrives at
-// once, complete, and the child isn't killed.
+// The CGI exits and its child keeps the output open: the response arrives at once, complete, and the child isn't
+// killed.
 func TestN12_CGIChildDoesNotHoldResponse(t *testing.T) {
 	base, mark := childCGISetup(t, "10s")
 	start := time.Now()
@@ -94,15 +91,13 @@ func TestN12_CGIClientGoneKillsChild(t *testing.T) {
 	}
 }
 
-// N70: a CGI that stays silent longer than the grace period (1 s) and then
-// writes and exits delivers all its output, also with a single CPU for Go: the
-// grace period counts from when it exits, not from the last time it wrote.
+// A CGI that stays silent longer than the grace period (1 s) and then writes and exits delivers all its output, also
+// with a single CPU for Go: the grace period counts from when it exits, not from the last time it wrote.
 func TestN70_CGISilentThenWritesAndExits(t *testing.T) {
 	base, _ := childCGISetup(t, "30s")
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	const requests, parallel = 72, 24
-	// A slot for each request at once: the automatic CGP is max(16, 4 x CPUs), and with 4 CPUs (a hosted CI runner)
-	// the requests beyond 16 waited for a slot and some got 503, which isn't what this test looks at.
+	// A slot for each request at once: with the automatic CGP, max(16, 4 x CPUs), some would wait and get 503.
 	previousCGP := cgiProcesses.Load()
 	cgiProcesses.Store(parallel)
 	t.Cleanup(func() { cgiProcesses.Store(previousCGP) })
@@ -126,9 +121,8 @@ func TestN70_CGISilentThenWritesAndExits(t *testing.T) {
 	}
 }
 
-// N73: when the response can't come from the CGI (a malformed Status, no
-// headers...), the 500 arrives at once and its process group is killed: the
-// request, and its CGP slot, don't wait for the CGI to exit.
+// When the response can't come from the CGI (a malformed Status, no headers...), the 500 arrives at once and its
+// process group is killed: neither the request nor its CGP slot waits for the CGI to exit.
 func TestN73_CGIErrorDoesNotWaitForExit(t *testing.T) {
 	base, _ := childCGISetup(t, "30s")
 	start := time.Now()
@@ -138,9 +132,8 @@ func TestN73_CGIErrorDoesNotWaitForExit(t *testing.T) {
 	}
 }
 
-// N74: if WT runs out when the CGI already sent part of the response and is
-// still running, the response is cut (the client sees an error), not closed
-// as if it were complete.
+// If WT runs out when the CGI already sent part of the response and is still running, the response is cut (the client
+// sees an error), not closed as if it were complete.
 func TestN74_CGITimeoutAfterBodyIsNotComplete(t *testing.T) {
 	base, _ := childCGISetup(t, "1s")
 	req, _ := http.NewRequest("GET", base+"/x.cgi?after=4000", nil)

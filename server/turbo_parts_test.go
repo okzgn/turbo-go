@@ -1,7 +1,6 @@
 package server
 
-// C5 (H28, D10): a multipart form takes at most 1 000 parts, as in Go; the
-// authenticated file upload (hardUpload), up to 10 000.
+// A multipart form takes at most 1 000 parts, as in Go; the authenticated file upload (hardUpload), up to 10 000.
 
 import (
 	"bytes"
@@ -61,7 +60,7 @@ func TestC5_FormPartsLimit(t *testing.T) {
 	}
 }
 
-// D10: hardUpload, already authenticated, uploads more than 1 000 files at once.
+// hardUpload, already authenticated, uploads more than 1 000 files at once.
 func TestC5_HardUploadManyFiles(t *testing.T) {
 	dir := initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxBodySize, 50<<20)
@@ -86,9 +85,8 @@ func TestC5_HardUploadManyFiles(t *testing.T) {
 	}
 }
 
-// F4: with the usual limits, a form of 1 000 file parts (two headers each) is
-// accepted and one of 1 001 is rejected: the header limit doesn't stop at
-// about 500 file parts.
+// With the usual limits, a form of 1 000 file parts (two headers each) is accepted and one of 1 001 is rejected: the
+// header limit doesn't stop them sooner.
 func TestF04_ThousandFileParts(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxBodySize, 50<<20)
@@ -101,7 +99,7 @@ func TestF04_ThousandFileParts(t *testing.T) {
 		parts   int
 		tooMany bool
 	}{{1000, false}, {1001, true}} {
-		var buf bytes.Buffer // As browsers send files: Content-Disposition and Content-Type
+		var buf bytes.Buffer // As browsers send files
 		mw := multipart.NewWriter(&buf)
 		for i := 0; i < c.parts; i++ {
 			h := make(textproto.MIMEHeader)

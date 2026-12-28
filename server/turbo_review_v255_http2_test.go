@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about HTTP/2 of the review of v2.5.5: each failed before its fix.
-
 import (
 	"bytes"
 	"encoding/binary"
@@ -22,8 +20,7 @@ type r255H2 struct {
 	decoder *customNetHttp.Decoder
 }
 
-// r255H2Answer is how a stream ended: with an answer, or with the code of the RST_STREAM that came in its place (-1
-// without one).
+// r255H2Answer is how a stream ended: with an answer, or with the code of its RST_STREAM (-1 without one).
 type r255H2Answer struct {
 	status, body string
 	header       map[string]string
@@ -35,8 +32,8 @@ func r255DialH2(t *testing.T, addr string) *r255H2 {
 	return &r255H2{h2: dialH2(t, addr), decoder: customNetHttp.NewDecoder(4096, nil)}
 }
 
-// ask opens a stream with fields (name, value) and the body, if there is one, and says how it ended. The connection has
-// to go on.
+// ask opens a stream with fields (name, value) and the body, if any, and says how it ended. The connection has to go
+// on.
 func (h *r255H2) ask(body string, fields ...string) r255H2Answer {
 	h.t.Helper()
 	h.c.SetDeadline(time.Now().Add(clientTimeout()))
@@ -99,7 +96,6 @@ func (h *r255H2) ask(body string, fields ...string) r255H2Answer {
 	}
 }
 
-// check431 checks that a request got the 431 of Turbo, whole.
 func (answer r255H2Answer) check431(t *testing.T, what string) {
 	t.Helper()
 	if answer.status != "431" || answer.body != expectedTemplate(431, "") || answer.reset != -1 {
@@ -109,10 +105,8 @@ func (answer r255H2Answer) check431(t *testing.T, what string) {
 	}
 }
 
-// B4: over HTTP/2, a request whose headers don't fit in MHB gets its 431, as over HTTP/1, also when what doesn't fit is
-// its address or another of the fields that every request has. It was taken for a request without them, and its stream
-// was reset (PROTOCOL_ERROR) without an answer: with an MUB of 10240 and the MHB by default, any URI of more than some
-// 4,800 bytes. Each client sends those fields in its own order.
+// Over HTTP/2, a request whose headers don't fit in MHB gets its 431 instead of a reset, also when what doesn't fit is
+// its address or another field that every request has. Each client sends those fields in its own order.
 func TestR255_B4_AnAddressThatDoesNotFitGets431(t *testing.T) {
 	initForTest(t)
 	const uriLimit, headerLimit = 10240, 5000
@@ -135,7 +129,7 @@ func TestR255_B4_AnAddressThatDoesNotFitGets431(t *testing.T) {
 		{"curl", []string{":method", ":scheme", ":authority", ":path"}},
 		{"Go", []string{":authority", ":method", ":path", ":scheme"}},
 	} {
-		request := func(uri int) (fields []string) { // With a URI of that size
+		request := func(uri int) (fields []string) {
 			values := map[string]string{":method": "GET", ":authority": "www.example.com", ":scheme": "https", ":path": "/" + strings.Repeat("u", uri-1)}
 			for _, name := range client.order {
 				fields = append(fields, name, values[name])
@@ -171,8 +165,8 @@ func TestR255_B4_AnAddressThatDoesNotFitGets431(t *testing.T) {
 	}
 }
 
-// B4: the same with each of the other fields, and with each kind of request; none of them reaches the handler, not even
-// one that never had an address.
+// The same with the other fields and with each kind of request; none reaches the handler, not even one that never had
+// an address.
 func TestR255_B4_WhateverDoesNotFitGets431(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxURILength, 10240)
@@ -209,8 +203,7 @@ func TestR255_B4_WhateverDoesNotFitGets431(t *testing.T) {
 	}
 }
 
-// B4: what a request lacks is still an error when nothing of it was left out, and so is what is wrong in the part that
-// arrived of one that doesn't fit.
+// What a request lacks is an error if nothing of it was left out, and so is what is wrong in the part that arrived.
 func TestR255_B4_WhatIsWrongIsStillAnError(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxURILength, 10240)
@@ -243,9 +236,8 @@ func TestR255_B4_WhatIsWrongIsStillAnError(t *testing.T) {
 	}
 }
 
-// B4: the panel took an MUB of 10240 with the MHB by default, with which a browser can't use a URI of more than some
-// 4,000 bytes, and said nothing. Now the answer of each of the two settings says when they don't go together, with an MHB
-// that is enough, and so does the log for those of a turbo.config. Both are used all the same.
+// The panel, and the log for a turbo.config, say when MUB doesn't go with MHB, with an MHB that is enough. Both are
+// used all the same.
 func TestR255_B4_ThePanelSaysThatMHBIsLittleForMUB(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -253,7 +245,7 @@ func TestR255_B4_ThePanelSaysThatMHBIsLittleForMUB(t *testing.T) {
 	for _, step := range []struct {
 		setting string
 		value   int64
-		enough  int64 // What the answer says that MHB has to be, or 0 if it says nothing
+		enough  int64 // The MHB that the answer says is enough, or 0 if it says nothing
 	}{
 		{"MUB", 2952, 0}, {"MUB", 2953, 5001}, {"MUB", 10240, 12288}, {"MHB", 12287, 12288}, {"MHB", 12288, 0},
 		{"MHB", 5000, 12288}, {"MUB", 1000, 0}, {"MHB", 3047, 3048}, {"MHB", 3048, 0}, {"MUB", 40, 0},

@@ -1,9 +1,6 @@
 package server
 
-// T11 (N8, DOC11): character replacements are not applied to the
-// credentials, their tokens don't overlap or change the fixed ones, they are
-// undone deterministically, and what is read from turbo.config is not decoded
-// again.
+// The character replacements that the panel applies to what it sends, and the server undoes.
 
 import (
 	"net/url"
@@ -12,7 +9,7 @@ import (
 	"testing"
 )
 
-// N8: a password with a replacement token is saved as it is.
+// A password with a replacement token is saved as it is.
 func TestN08_PasswordWithToken(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.80"
@@ -21,7 +18,7 @@ func TestN08_PasswordWithToken(t *testing.T) {
 	if rec.code != 200 {
 		t.Fatalf("setP: %d %q", rec.code, rec.body.String())
 	}
-	token = rec.Header().Get(sessionHeaderName) // The session that changed the password goes on with a new token
+	token = rec.Header().Get(sessionHeaderName) // Changing the password renews the session
 	if rec := loginFrom(serverHandlerFn(false), ip, "Turbo", "abcd-.-efghij"); rec.code != 200 {
 		t.Errorf("login with the new password: %d", rec.code)
 	}
@@ -33,8 +30,7 @@ func TestN08_PasswordWithToken(t *testing.T) {
 	}
 }
 
-// N8: with TURBO_PASSWORD=my-_-password, the set* actions accept
-// b=my-_-password.
+// With TURBO_PASSWORD=my-_-password, the set* actions accept b=my-_-password.
 func TestN08_EnvPasswordWithToken(t *testing.T) {
 	initForTest(t)
 	setPanelPassword("my-_-password")
@@ -46,8 +42,7 @@ func TestN08_EnvPasswordWithToken(t *testing.T) {
 	}
 }
 
-// N8: the fixed ones are not changed, and the tokens don't overlap or
-// contain a replaced character.
+// The fixed ones are not changed, and the tokens don't overlap or contain a replaced character.
 func TestN08_TokenRules(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.82"
@@ -56,7 +51,7 @@ func TestN08_TokenRules(t *testing.T) {
 		return apiFrom(serverHandlerFn(false), ip, token, "/admin:inside:addCharsReplace?"+url.Values{"s": {char}, "d": {replacement}, "b": {"Admin"}}.Encode()).code
 	}
 	for _, c := range [][2]string{
-		{"q", "zz"},   // A letter (production review, B2)
+		{"q", "zz"},   // A letter
 		{"7", "zz"},   // A digit
 		{";", "zz"},   // Fixed
 		{"+", "p"},    // One character
@@ -77,8 +72,8 @@ func TestN08_TokenRules(t *testing.T) {
 	}
 }
 
-// N8: what is read from turbo.config is not decoded: a rewrite /plusone with
-// the replacement + -> plus is still /plusone after reloading.
+// What is read from turbo.config is not decoded: a rewrite /plusone with the replacement + -> plus is still /plusone
+// after reloading.
 func TestN08_FileValuesLiteral(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -100,10 +95,8 @@ func TestN08_FileValuesLiteral(t *testing.T) {
 	}
 }
 
-// FuzzCharReplacements: undoing the replacements is deterministic, and
-// encoding a text without tokens and undoing it gives back the original or,
-// if the text is ambiguous (N78: "-,#" and "#,-" are encoded the same),
-// another one that is encoded the same. The GUI doesn't send ambiguous texts.
+// FuzzCharReplacements: undoing the replacements is deterministic, and encoding a text without tokens and undoing it
+// gives back the original or, if the text is ambiguous, another one that is encoded the same.
 func FuzzCharReplacements(f *testing.F) {
 	for _, s := range []string{"a;b#c&d", "-.-", "plus+one", "", "x-_-y", ";;;"} {
 		f.Add(s)
@@ -140,9 +133,8 @@ func FuzzCharReplacements(f *testing.F) {
 	})
 }
 
-// N78: with the fixed tokens, "-,#" and "#,-" are encoded the same ("-,-,-")
-// and the server reads "#,-". It is a limit of the scheme (API §2.1): the GUI
-// doesn't send such a text.
+// With the fixed tokens, "-,#" and "#,-" are encoded the same ("-,-,-") and the server reads "#,-". It is a limit of
+// the scheme (API §2.1): the GUI doesn't send such a text.
 func TestN78_AmbiguousCharReplacement(t *testing.T) {
 	initForTest(t)
 	globalMutex.RLock()
@@ -154,10 +146,10 @@ func TestN78_AmbiguousCharReplacement(t *testing.T) {
 	}
 }
 
-// Production review, B2: a character replacement changes what the panel's actions read, so adding or deleting one
-// needs the password, as do the response templates; and the actions that need it, with the site and the subdomain of
-// every action, take their values as sent. A stolen session can't plant a replacement that turns what the
-// administrator confirms with the password into something else (an extension, a program to run, a site to delete).
+// Adding or deleting a character replacement needs the password, as do the response templates; and the literalActions,
+// with the site and the subdomain of every action, take their values as sent: a stolen session can't plant a
+// replacement that turns what the administrator confirms with the password into something else (a program to run, a
+// site to delete).
 func TestRP_B2_ReplacementsNeedPassword(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.70"
@@ -222,7 +214,7 @@ func TestRP_B2_PasswordActionsTakeValuesAsSent(t *testing.T) {
 	if kept {
 		t.Error("delPreprocessor with a=cgi didn't delete the preprocessor of cgi")
 	}
-	// The site and the subdomain are never replaced; the other values of an action of the session alone still are.
+	// The site and the subdomain are never replaced; the value of a header is.
 	if rec := apiFrom(serverHandlerFn(false), ip, token, "/admin:inside:addHeader?"+url.Values{"s": {"cgtest.test"}, "d": {""}, "a": {"X-Test"}, "b": {"1cg2"}, "c": {"Admin"}}.Encode()); rec.code != 200 {
 		t.Fatalf("addHeader on cgtest.test: %d %q", rec.code, rec.body.String())
 	}

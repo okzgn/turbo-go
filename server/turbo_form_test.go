@@ -1,7 +1,6 @@
 package server
 
-// C9 (H32): a malformed or too large body of parameters is refused instead of
-// being treated as if data were missing.
+// A malformed or too large body of parameters is refused, not treated as if data were missing.
 
 import (
 	"io"

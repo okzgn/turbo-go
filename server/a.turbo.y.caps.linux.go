@@ -1,7 +1,7 @@
 //go:build linux
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -31,14 +31,13 @@ import (
 	"unsafe"
 )
 
-// prCapAmbient and prCapAmbientClearAll are PR_CAP_AMBIENT and PR_CAP_AMBIENT_CLEAR_ALL of prctl(2).
+// PR_CAP_AMBIENT and PR_CAP_AMBIENT_CLEAR_ALL of prctl(2)
 const (
 	prCapAmbient         = 47
 	prCapAmbientClearAll = 4
 )
 
-// capabilityHeader and capabilityData are the structures of capget(2) and capset(2), version 3 (two data
-// structures: capabilities 0-31 and 32-63).
+// The structures of capget(2) and capset(2), version 3: two of data, for capabilities 0-31 and 32-63
 type capabilityHeader struct {
 	version uint32
 	pid     int32
@@ -50,14 +49,12 @@ type capabilityData struct {
 
 const linuxCapabilityVersion3 = 0x20080522
 
-// clearInheritedCapabilities empties the ambient and inheritable capabilities of every thread of Turbo, so that
-// the programs it runs (CGIs, Certbot) don't inherit CAP_NET_BIND_SERVICE from a systemd unit with
-// AmbientCapabilities: neither at once (ambient) nor by running a program whose file marks it as inheritable.
-// Turbo keeps it in its effective set, enough to open :443 later. Capabilities are per thread, hence
-// AllThreadsSyscall, which a binary built with cgo can't use: then it is only logged.
+// clearInheritedCapabilities empties the ambient and inheritable capabilities of every thread, so that CGIs and Certbot
+// don't inherit CAP_NET_BIND_SERVICE from a systemd unit with AmbientCapabilities. Turbo keeps it in its effective set,
+// enough to open :443 later. Capabilities are per thread, hence AllThreadsSyscall, which a binary built with cgo can't
+// use: then it is only logged.
 func clearInheritedCapabilities() {
-	// Each set on its own: where the ambient one can't be cleared (a kernel without it, before 4.3, or a seccomp
-	// filter without that prctl), the inheritable one was left as it was too.
+	// Each set on its own: the ambient one can't be cleared before Linux 4.3, nor under some seccomp filters
 	_, _, ambientErrno := syscall.AllThreadsSyscall(syscall.SYS_PRCTL, prCapAmbient, prCapAmbientClearAll, 0)
 	inheritableErrno := clearInheritableCapabilities()
 	for _, step := range []struct {
@@ -74,8 +71,7 @@ func clearInheritedCapabilities() {
 	}
 }
 
-// clearInheritableCapabilities empties the inheritable set of every thread, keeping the effective and permitted
-// ones.
+// clearInheritableCapabilities empties the inheritable set of every thread, and keeps the others.
 func clearInheritableCapabilities() syscall.Errno {
 	header := capabilityHeader{version: linuxCapabilityVersion3}
 	var data [2]capabilityData

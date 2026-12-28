@@ -1,9 +1,5 @@
 package server
 
-// T07 (N9, N26, I19): the current password of the actions counts for the
-// login attempt limit, the login does not reveal whether a password is right
-// without the user, and PBKDF2 errors are not ignored.
-
 import (
 	"encoding/base64"
 	"errors"
@@ -17,8 +13,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// apiFrom sends a panel action from the given IP with the token in the "ok"
-// header, without a network.
+// apiFrom sends a panel action from the given IP with the token in the "ok" header, without a network.
 func apiFrom(handler func(customNetHttp.ResponseWriter, *customNetHttp.Request), ip, token, path string) *responseRecorder {
 	req := newPanelRequest(path, ip+":40000")
 	req.Header.Set(sessionHeaderName, token)
@@ -27,13 +22,12 @@ func apiFrom(handler func(customNetHttp.ResponseWriter, *customNetHttp.Request),
 	return rec
 }
 
-// N9, and V14 of the production review: the wrong current passwords count per session, and the fifth closes it, so
-// its client signs in again; the IP isn't blocked for them. Counted for the IP, a copy of the session (the same IP)
-// spent them and blocked the administrator's closeSessions with 429, while the copy went on.
+// The wrong current passwords count per session, and the fifth closes it, so its client signs in again; the IP isn't
+// blocked for them: a copy of the session (the same IP) could spend them to block the administrator's closeSessions.
 func TestN09_CurrentPasswordLimited(t *testing.T) {
 	initForTest(t)
 	handler := serverHandlerFn(false)
-	password := useTestPassword(t) // Logins from 198.51.100.30: the default password signs in only from this machine
+	password := useTestPassword(t) // The default password signs in only from this machine
 	const ip = "198.51.100.30"
 	token := newSession(t, ip)
 	for i := 1; i < loginMaxFailures; i++ {
@@ -59,9 +53,8 @@ func TestN09_CurrentPasswordLimited(t *testing.T) {
 	}
 }
 
-// N26: a wrong user with the right password costs one PBKDF2, like any wrong
-// password: the response time does not tell whether the password is right
-// without knowing the user.
+// A wrong user with the right password costs one PBKDF2, like any wrong password: the response time does not tell
+// whether the password is right.
 func TestN26_LoginTimingWithoutUser(t *testing.T) {
 	initForTest(t)
 	handler := serverHandlerFn(false)
@@ -88,8 +81,7 @@ func TestN26_LoginTimingWithoutUser(t *testing.T) {
 	}
 }
 
-// I19: a PBKDF2 error is not taken for a valid hash: setP answers 500 and
-// does not change the password.
+// A PBKDF2 error is not taken for a valid hash: setP answers 500 and does not change the password.
 func TestI19_PasswordHashError(t *testing.T) {
 	initForTest(t)
 	handler := serverHandlerFn(false)
@@ -118,9 +110,8 @@ func TestI19_PasswordHashError(t *testing.T) {
 	}
 }
 
-// I19: with GODEBUG=fips140=only, Turbo starts and checks the password with
-// PBKDF2 (a 16-byte salt and a 32-byte key), or, if the error shows up with
-// TURBO_PASSWORD, it does not start.
+// With GODEBUG=fips140=only, Turbo starts and checks the password with PBKDF2 (a 16-byte salt and a 32-byte key), or,
+// if the error shows up with TURBO_PASSWORD, it does not start.
 func TestI19_FIPSOnly(t *testing.T) {
 	bin := turboBinary(t)
 	dir := t.TempDir()
@@ -147,9 +138,8 @@ func TestI19_FIPSOnly(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S11: the salt and the key of a "PH" are bounded (8 to 64 and 16 to 64 bytes): each login
-// derives a key of that length, a PBKDF2 per 32 bytes, so a huge one written by hand made every failed login cost
-// minutes of CPU.
+// The salt and the key of a "PH" are bounded (8 to 64 and 16 to 64 bytes): each login derives a key of that length, a
+// PBKDF2 per 32 bytes, so a huge one written by hand would make every failed login cost minutes of CPU.
 func TestRL_S11_PasswordHashLengthsBounded(t *testing.T) {
 	encoded := func(n int) string { return base64.StdEncoding.EncodeToString(make([]byte, n)) }
 	for _, c := range []struct {
@@ -162,9 +152,7 @@ func TestRL_S11_PasswordHashLengthsBounded(t *testing.T) {
 	}
 }
 
-// V2 (production review of 775a809): a plain "P" of turbo.config is applied as long as the file accepts it (1 to 64
-// bytes). The file took up to 64 bytes but only up to 24 were applied: a longer one left the default password, with
-// the file valid and only the warning about the default credentials.
+// A plain "P" of turbo.config is applied as long as the file accepts it (1 to 64 bytes).
 func TestRP2_V2_PlainPasswordUpTo64Bytes(t *testing.T) {
 	for _, length := range []int{25, maxPasswordBytes} {
 		dir := initForTest(t)
@@ -183,7 +171,7 @@ func TestRP2_V2_PlainPasswordUpTo64Bytes(t *testing.T) {
 			t.Errorf("a plain P of %d bytes isn't applied: the panel keeps the default password", length)
 		}
 	}
-	// One byte more makes the file invalid: the configuration in use stays, with its password.
+	// One byte more makes the file invalid: the configuration in use stays.
 	dir := initForTest(t)
 	var hashBefore string
 	withReadLock(func() { hashBefore = panelPasswordHash.Get() })

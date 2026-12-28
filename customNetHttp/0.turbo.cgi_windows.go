@@ -1,7 +1,7 @@
 //go:build windows
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -23,9 +23,6 @@ For commercial licensing, please visit one of the following:
 */
 
 package customNetHttp
-
-// The Job Object of a CGI on Windows (turbo:P12, see 0.turbo.cgi.go), with
-// kernel32 and ntdll directly: without new dependencies.
 
 import (
 	"errors"
@@ -56,11 +53,8 @@ const (
 	turboStatusProcessIsTerminating        = 0xC000010A // STATUS_PROCESS_IS_TERMINATING
 )
 
-// The layout of JOBOBJECT_EXTENDED_LIMIT_INFORMATION is that of 64-bit Windows
-// (amd64, arm64, the systems Turbo is built for), 144 bytes, which
-// SetInformationJobObject takes by its size. On a 32-bit one Go aligns
-// IoCounters to 4 bytes where Windows aligns it to 8: this doesn't build
-// there, instead of handing the Job Object a structure it would refuse.
+// turboJobLimits must have the 144 bytes that 64-bit Windows expects. A 32-bit build, where Go aligns IoCounters
+// otherwise, fails here to compile.
 var (
 	_ [144 - unsafe.Sizeof(turboJobLimits{})]byte
 	_ [unsafe.Sizeof(turboJobLimits{}) - 144]byte
@@ -84,21 +78,19 @@ type turboJobLimits struct {
 	PeakJobMemoryUsed       uintptr
 }
 
-// turboCGIGroup is the Job Object of a CGI: the process joins it before it
-// runs, and the ones it starts inherit it. While it is open, closing it kills
-// them all (KILL_ON_JOB_CLOSE), also if Turbo exits.
+// turboCGIGroup is the Job Object of a CGI (turbo:P12): the process joins it before it runs, and what it starts
+// inherits it. Closing it kills them all (KILL_ON_JOB_CLOSE), also when Turbo exits.
 type turboCGIGroup struct {
 	mutex  sync.Mutex
 	job    syscall.Handle
-	killed bool // Before the process had its Job Object: it never runs
+	killed bool // Before it had its Job Object: it never runs
 }
 
-// turboCGIPrepare prepares cmd to go in a Job Object of its own, which
-// cmd.Cancel (when the context expires) kills whole.
+// turboCGIPrepare prepares cmd for a Job Object of its own, which cmd.Cancel kills whole.
 func turboCGIPrepare(cmd *exec.Cmd) *turboCGIGroup {
 	group := &turboCGIGroup{}
-	// A process group of its own, as on Unix (Setpgid): the Ctrl+C of Turbo's console doesn't end it while Turbo
-	// stops in order, and lets the requests in progress finish.
+	// With a process group of its own, the Ctrl+C of Turbo's console doesn't reach it while Turbo lets the requests in
+	// progress finish.
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
@@ -110,17 +102,12 @@ func turboCGIPrepare(cmd *exec.Cmd) *turboCGIGroup {
 	return group
 }
 
-// turboJobWarned is when the failure to put a CGI in a Job Object was last
-// logged (Unix seconds), and turboJobWarningInterval how often it is, at most.
-// Logged only once, a CGI that had ended before it could go in its Job Object,
-// which is no problem, spent the warning of a later failure that was one.
+// turboJobWarned is when turboJobFailed last logged (Unix seconds), and turboJobWarningInterval its minimum interval.
 var turboJobWarned atomic.Int64
 
 const turboJobWarningInterval = 600
 
-// turboJobFailed logs, at most every turboJobWarningInterval seconds, that a
-// program (a CGI, a worker, Certbot, or Turbo itself) couldn't go in a Job
-// Object: ended, only it is killed, not the processes it started.
+// turboJobFailed logs that a program couldn't go in a Job Object: when it is ended, what it started goes on.
 func turboJobFailed(program, step string, err error) {
 	now := time.Now().Unix()
 	if last := turboJobWarned.Load(); now-last < turboJobWarningInterval || !turboJobWarned.CompareAndSwap(last, now) {
@@ -129,8 +116,8 @@ func turboJobFailed(program, step string, err error) {
 	slog.Warn("A program couldn't go in a Job Object (or had already ended): when it is ended, the processes it started go on (logged every 10 minutes at most)", "program", program, "step", step, "error", err)
 }
 
-// turboLimitJob makes a Job Object kill its processes when it is closed
-// (turboJobObjectLimitKillOnJobClose), or not (0).
+// turboLimitJob makes a Job Object kill its processes when it is closed (turboJobObjectLimitKillOnJobClose), or not
+// (0).
 func turboLimitJob(job syscall.Handle, flags uint32) error {
 	limits := turboJobLimits{LimitFlags: flags}
 	if ok, _, err := turboSetInformationJobObject.Call(uintptr(job), turboJobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limits)), unsafe.Sizeof(limits)); ok == 0 {
@@ -139,8 +126,8 @@ func turboLimitJob(job syscall.Handle, flags uint32) error {
 	return nil
 }
 
-// turboNewJob creates a Job Object that kills its processes when it is closed,
-// and puts a process in it. If something fails, step says what.
+// turboNewJob creates a Job Object that kills its processes when it is closed, and puts a process in it. On error, step
+// says what failed.
 func turboNewJob(process uintptr) (job syscall.Handle, step string, err error) {
 	created, _, callErr := turboCreateJobObject.Call(0, 0)
 	if created == 0 {
@@ -158,25 +145,21 @@ func turboNewJob(process uintptr) (job syscall.Handle, step string, err error) {
 	return job, "", nil
 }
 
-// turboCGIJob is turboNewJob for a CGI. A variable, for the tests.
+// turboCGIJob is turboNewJob for a CGI, a variable for the tests.
 var turboCGIJob = turboNewJob
 
-// turboOwnJob is a Job Object with Turbo itself in it, and so with whatever it
-// starts, from its creation on. Only while a program is being started does the
-// end of Turbo, which closes it, end them all: Windows creates the process
-// some 6 ms before Start returns (80 ms with 32 at once), and one whose Turbo
-// was killed meanwhile stayed suspended for good, with its files open. That
-// ends too what the CGIs that had ended left running, which goes on without
-// Turbo the rest of the time.
+// turboOwnJob is a Job Object with Turbo itself in it, and so with whatever it starts. It kills them all at the end of
+// Turbo only while a program is being started: Windows creates the process some milliseconds before Start returns, and
+// without this one whose Turbo was killed meanwhile would stay suspended for good. The rest of the time, what the CGIs
+// left running outlives Turbo.
 var turboOwnJob struct {
 	mutex    sync.Mutex
-	tried    bool // To create it, only once
+	tried    bool // Its creation, once
 	job      syscall.Handle
-	starting int // How many programs are being started
+	starting int // Programs being started
 }
 
-// turboStarting adds one to the programs that are being started (1), or takes
-// it off them (-1).
+// turboStarting adds 1 or -1 to the programs that are being started.
 func turboStarting(more int) {
 	own := &turboOwnJob
 	own.mutex.Lock()
@@ -200,11 +183,8 @@ func turboStarting(more int) {
 	}
 }
 
-// turboResume lets a process that Start left suspended run, unless someone is
-// ending it. The documented way, ResumeThread, needs its thread, which exec
-// doesn't give and has to be looked up among those of the whole system: 90 ms
-// for each CGI with 4,000 threads. NtResumeProcess takes the process, and its
-// cost can't be told from none.
+// turboResume lets a process that Start left suspended run, unless someone is ending it. ResumeThread, the documented
+// way, needs its thread, which exec doesn't give: finding it among those of the whole system is slow.
 var turboResume = func(process uintptr) error {
 	if err := turboNtResumeProcess.Find(); err != nil {
 		return err
@@ -216,16 +196,12 @@ var turboResume = func(process uintptr) error {
 	return nil
 }
 
-// turboCantResume is whether turboResume failed, which nothing known does: the
-// next programs aren't started suspended, instead of all of them being ended.
+// turboCantResume is whether turboResume failed once: the next programs aren't started suspended.
 var turboCantResume atomic.Bool
 
-// start starts cmd in its Job Object. Its process is created suspended, and
-// runs once it is in it: running since its creation, it could start others
-// before that (0.1 ms nearly always, up to 0.3 s with the processor busy),
-// which were left outside, and went on when it was ended. If it can't go in a
-// Job Object, it runs without one, and the failure is logged. If it is killed
-// first (cmd.Cancel), it never runs.
+// start starts cmd suspended, puts it in its Job Object and lets it run: otherwise what it started first could stay out
+// of the Job Object. If it can't have one it runs without it, and that is logged. If it is killed first (cmd.Cancel),
+// it never runs.
 func (g *turboCGIGroup) start(cmd *exec.Cmd) error {
 	suspended := !turboCantResume.Load()
 	if suspended {
@@ -236,7 +212,7 @@ func (g *turboCGIGroup) start(cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	g.mutex.Lock() // A kill meanwhile waits for the Job Object, and ends it whole
+	g.mutex.Lock() // A kill meanwhile waits for the Job Object
 	defer g.mutex.Unlock()
 	if g.killed {
 		cmd.Process.Kill()
@@ -256,12 +232,11 @@ func (g *turboCGIGroup) start(cmd *exec.Cmd) error {
 	if err := errors.Join(handleErr, resumeErr); err != nil {
 		turboCantResume.Store(true)
 		slog.Error("A program that waited to be in its Job Object couldn't be resumed, and was ended. The next ones won't wait: what one starts at once may go on when it is ended", "program", cmd.Path, "error", err)
-		cmd.Process.Kill() // It ends as a program that fails: whoever started it answers so
+		cmd.Process.Kill() // Whoever started it sees a program that fails
 	}
 	return nil
 }
 
-// kill kills all the processes of the Job Object.
 func (g *turboCGIGroup) kill() {
 	g.mutex.Lock()
 	defer g.mutex.Unlock()
@@ -271,18 +246,14 @@ func (g *turboCGIGroup) kill() {
 	}
 }
 
-// wait waits for the CGI's process to end, and reaps it: on Windows the Job
-// Object, not the process's ID, is what release lets go.
 func (g *turboCGIGroup) wait(cmd *exec.Cmd) {
 	cmd.Wait()
 }
 
-// exited follows the end of a process kept running (TurboProcess): nothing to do
-// on Windows, where the Job Object is a handle, which no other process can get.
+// exited does nothing on Windows: a Job Object is a handle, which no other process can get.
 func (g *turboCGIGroup) exited() {}
 
-// release closes the Job Object without killing anyone: the processes left by
-// a CGI that ended normally go on.
+// release closes the Job Object without killing what the CGI left running.
 func (g *turboCGIGroup) release(cmd *exec.Cmd) {
 	g.mutex.Lock()
 	defer g.mutex.Unlock()
@@ -290,7 +261,7 @@ func (g *turboCGIGroup) release(cmd *exec.Cmd) {
 		return
 	}
 	if err := turboLimitJob(g.job, 0); err != nil {
-		// The limit stays: closing the Job Object ends the processes that the CGI left, which were to go on
+		// The limit stays, and closing the Job Object kills what the CGI left
 		turboJobFailed(cmd.Path, "SetInformationJobObject (release)", err)
 	}
 	syscall.CloseHandle(g.job)

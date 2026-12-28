@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,8 +22,7 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// The validators of the settings of a site (its "!", cfg<KEY> in the API): HTTPS, its certificate, the redirections
-// between the site and its www, the e-mail and the adapter of Certbot, and the precompressed files.
+// The validators of the settings of a site (its "!", cfg<KEY> in the API).
 
 import (
 	"log/slog"
@@ -34,15 +33,13 @@ import (
 	"strings"
 )
 
-// msgAnyHostSiteHasNoWWW is why R and W can't be on for the site *: it serves the hosts that no other site does, IP
-// addresses included, and "www." before one of those is no host ("http://www.::1/").
+// msgAnyHostSiteHasNoWWW refuses R and W for the site *: "www." before an IP address is no host.
 const msgAnyHostSiteHasNoWWW = "The site * serves any host, IP addresses included: it has no www to redirect"
 
-// siteSSLSettingOrder is the order of the settings of "!": with R and W both at 1, R comes first and W is
-// refused (only one of the two redirections can be on).
+// siteSSLSettingOrder is the order of the settings of "!": with R and W both at 1, R is applied and W refused.
 var siteSSLSettingOrder = []string{"S", "C", "R", "W", "E", "A", "Z"}
 
-var validCertbotAdapter = regexp.MustCompile(`^dns-[a-z0-9-]{2,30}$`) // Certbot DNS plugins, passed as --<adapter>
+var validCertbotAdapter = regexp.MustCompile(`^dns-[a-z0-9-]{2,30}$`) // A DNS plugin of Certbot, passed as --<adapter>
 
 var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 	"E": func(fromFile bool, args ...string) (bool, string) {
@@ -50,8 +47,8 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if argCount < 3 || argCount > 5 {
 			return false, msgMissingData + " for E"
 		}
-		// From turbo.config, which keeps it URL-encoded (createSiteSettingsList, where a "+" is "%2B"); the API gets it
-		// decoded. A "+" is kept as it is: no e-mail has a space, and one written by hand (admin+certs@…) was dropped.
+		// turbo.config keeps it URL-encoded, with a "+" as "%2B" (createSiteSettingsList). One written by hand stays a
+		// "+", as no e-mail has a space.
 		if fromFile {
 			email, err := url.PathUnescape(args[0])
 			if err != nil {
@@ -77,10 +74,8 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if _, exists := siteSSLConfig[args[2]]; !exists {
 			return false, "No configuration defined"
 		}
-		// An empty one removes it: the certificate stays, and is no longer renewed (renewCertificates renews those
-		// of the sites with an e-mail, and obtainCertificate looks at it again when the turn of an attempt that waited
-		// comes); "Create SSL" asks for one again. No empty e-mail was accepted, so the only way to stop the renewal
-		// was to delete the certificate.
+		// An empty one removes it: the certificate stays, and is no longer renewed (renewCertificates,
+		// obtainCertificate)
 		if args[0] == "" {
 			if siteSSLConfig[args[2]].email == "" {
 				return false, "E-mail unchanged"
@@ -97,8 +92,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return false, msgMissingData + " for A"
 		}
 
-		// From turbo.config, which keeps it URL-encoded (createSiteSettingsList); the API takes it as sent, as every
-		// cfg<KEY>.
+		// turbo.config keeps it URL-encoded (createSiteSettingsList)
 		adapter := args[0]
 		if fromFile {
 			decoded, err := url.QueryUnescape(adapter)
@@ -107,7 +101,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			}
 			adapter = decoded
 		}
-		if adapter != "" && !validCertbotAdapter.MatchString(adapter) { // Empty means webroot
+		if adapter != "" && !validCertbotAdapter.MatchString(adapter) { // Empty: webroot
 			return false, "Invalid adapter: dns-<provider> is accepted"
 		}
 		args[0] = adapter
@@ -138,11 +132,8 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return false, missingSiteMessage(args[2])
 		}
 
-		siteKey := args[1]
-		if args[2] != "" {
-			siteKey = args[2] + "." + args[1]
-		}
-		siteDir := sitesDir.Get() + siteFolder(args[1], args[2]) // Where the certificate stays, with the site
+		siteKey := joinedSite(args[2], args[1])
+		siteDir := sitesDir.Get() + siteFolder(args[1], args[2])
 
 		if _, exists := siteSSLConfig[siteKey]; !exists {
 			return false, "No configuration defined"
@@ -158,8 +149,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			}
 		}
 		if argCount >= 5 {
-			// Both checked before either is saved: with a valid e-mail and an invalid adapter, the e-mail was saved
-			// and the answer was the adapter's error, so the panel couldn't know what was saved.
+			// Both are checked before either is saved
 			if args[3] != "" {
 				if problem := certbotEmailProblem(args[3]); problem != "" {
 					return false, problem
@@ -176,29 +166,25 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			}
 		}
 
-		anyFile := false // One that can't be looked at (permissions, an I/O error) is there: its deletion says why it can't be done
+		anyFile := false // One that can't be looked at (permissions, an I/O error) counts as there: its deletion says why
 		for _, name := range []string{certFileName, keyFileName} {
 			if fileInfo, err := diskStat(siteDir + name); err == nil && !fileInfo.IsDir() || err != nil && !os.IsNotExist(err) {
 				anyFile = true
 			}
 		}
 
-		// "Delete SSL", also for a certificate that no longer counts (certificateStateIn), and for what a deletion that
-		// failed halfway left: with only one of the files there (the key, which another program held open), the answer was
-		// "No certificate", and it could no longer be deleted from the panel. The certificate in use stays until
-		// another one is installed or Turbo restarts, so that replacing a certificate doesn't leave the site
-		// without HTTPS meanwhile, unless the administrator asks to stop using it too (stopUsing; the panel asks):
-		// the site is then left as a restart would leave it, with no HTTPS of its own, and no redirection to it,
-		// until another certificate is installed. Asked for without files, it takes out of use the one that an
-		// earlier deletion left there.
+		// "Delete SSL", also of a certificate that no longer counts (certificateStateIn) or with only one file left.
+		// The one in use stays until another is installed or Turbo restarts, so that replacing it doesn't leave the
+		// site without HTTPS, unless stopUsing: the site then has no HTTPS, nor redirection to it. Without files,
+		// stopUsing takes out of use the one that an earlier deletion left.
 		_, inUse := siteCertificates[siteKey]
-		// While Certbot issues or renews it (or waits to), its files would come back, or be put in use without files
+		// Certbot would bring its files back, or put it in use without them
 		if !fromFile && args[0] == "0" && (certbotBusyWith(siteKey) || certPending[siteKey]) {
 			return false, certificateBeingIssued
 		}
 		if !fromFile && args[0] == "0" && (anyFile || (stopUsing && inUse)) {
-			// The files are removed once the global lock is released (removeFiles); if one can't be, what changes
-			// here goes back, as when it was removed first.
+			// The files go once the global lock is released (removeFiles): if they can't, undo puts back what changes
+			// here
 			previousState, previousCertificate := siteSSLConfig[siteKey].certificate, siteCertificates[siteKey]
 			undo := func() {
 				if settings, kept := siteSSLConfig[siteKey]; kept {
@@ -223,20 +209,18 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return true, "SSL certificate deleted"
 		}
 
-		var inPlace certificateState // What its files give now: nothing to a deletion that comes this far
+		var inPlace certificateState // What its files give now
 		if fromFile || args[0] != "0" {
 			inPlace = certificateStateIn(diskCertificate(siteDir))
 		}
 
-		// It is the state from now on, also after a deletion that found no files (it stayed active, and the panel went on
-		// offering to delete them), unless the error of the last attempt waits there for the next "Create SSL".
+		// An error of the last attempt waits there for the next "Create SSL"
 		state := siteSSLConfig[siteKey].certificate
 		if fromFile || args[0] == "1" || !state.failed {
 			siteSSLConfig[siteKey].certificate = inPlace
 		}
 
-		// That error is answered once, also that of a renewal, whose previous certificate is still there: "SSL certificate
-		// active" was answered then, and why it wasn't renewed was lost without being seen.
+		// Answered once, also if the previous certificate is still there: it may be the error of a renewal
 		if !fromFile && args[0] == "1" && state.failed {
 			return false, state.failure
 		}
@@ -245,9 +229,8 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return true, "SSL certificate active"
 		}
 
-		// Without a certificate in its time, Certbot only runs when the administrator asks for it (a=1), and not when the
-		// state is read from the config file or found with the site folder. One that is due for its renewal, or has
-		// expired, stays in use until the new one is in place:
+		// Certbot only runs when the administrator asks for it (a=1). A certificate that is due or expired stays in use
+		// until the new one is in place.
 		if fromFile || args[0] != "1" {
 			return false, "No certificate"
 		}
@@ -266,13 +249,13 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		fileInfo, statErr := diskStat(certificatesDir)
 		if statErr != nil || !fileInfo.IsDir() {
 			slog.Info("Creating the certificates directory", "directory", certificatesDir)
-			if diskMakeDir(certificatesDir, 0700) != nil { // Made before the lock, by the action that asks for it
+			if diskMakeDir(certificatesDir, 0700) != nil {
 				return false, "Error creating the certificates directory"
 			}
 		}
-		certDir := certificatesDir + changeWildcards(siteKey) // One Certbot folder per site: runCertbot removes the previous certificate before each attempt, and keeps the ACME account
+		certDir := certificatesDir + changeWildcards(siteKey) // One Certbot folder per site
 
-		obtainCertificate(siteKey, certDir, siteDir) // Creates a loop of attempts to get a certificate
+		obtainCertificate(siteKey, certDir, siteDir)
 
 		if !certbotBusyWith(siteKey) {
 			return false, certificateWait("Please wait, certificate busy on " + currentCertDomain)
@@ -284,8 +267,8 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if argCount < 3 || argCount > 5 {
 			return false, msgMissingData + " for S"
 		}
-		// From the panel, 0 or 1 exactly: the action needs the current password when a is "0", and reads it as it is
-		// sent. turbo.config keeps any integer: older versions saved there the index of a certificate.
+		// The action needs the current password when a is "0", so the panel sends 0 or 1 exactly. turbo.config takes
+		// any integer: older versions saved there the index of a certificate.
 		if !fromFile && args[0] != "0" && args[0] != "1" {
 			return false, "Invalid value: 0 or 1"
 		}
@@ -297,18 +280,13 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if !siteExists(args[1], args[2]) {
 			return false, missingSiteMessage(args[2])
 		}
-		var configKey string
-		if args[2] != "" {
-			configKey = args[2] + "." + args[1]
-		} else {
-			configKey = args[1]
-		}
+		configKey := joinedSite(args[2], args[1])
 
 		if _, exists := siteSSLConfig[configKey]; !exists {
 			return false, "No configuration defined"
 		}
 
-		if value != 0 { // S is 0 or 1; older turbo.config files kept a certificate index, any value but 0 means on
+		if value != 0 {
 			if _, exists := siteCertificates[configKey]; exists {
 				return false, "HTTPS redirect already enabled"
 			}
@@ -316,10 +294,9 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 				if !fromFile {
 					return false, "SSL certificates invalid or missing"
 				}
-				// From turbo.config, HTTPS stays on until its files can be loaded (a folder restored before its
-				// .pem, a key not readable yet): turned off, the next save wrote "S": 0 for good. Nothing is
-				// redirected to HTTPS without a certificate (httpsRedirect), and loadPendingCertificates loads it
-				// every 30 s.
+				// From turbo.config, HTTPS stays on until its files can be loaded: turned off, the next save would
+				// write "S": 0 for good. Meanwhile nothing is redirected to HTTPS (httpsRedirect), and
+				// loadPendingCertificates tries every 30 s.
 				siteSSLConfig[configKey].https = true
 				if certificatesBeforeApply[configKey] == nil { // Else the one in use stays, and keepCertificatesInUseLocked says so
 					slog.Warn("HTTPS is on, but the site's certificate can't be loaded: it is tried again every 30 s", "site", configKey)
@@ -328,14 +305,13 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			}
 			siteSSLConfig[configKey].https = true
 			if servers[0] != nil && !httpsListening.Load() {
-				safeServerStart(servers[0], tlsConfig) // Opens httpsAddr (:443) with the first certificate
+				safeServerStart(servers[0], tlsConfig) // Opens httpsAddr (:443)
 			}
 
 			slog.Info("HTTPS enabled", "site", configKey)
 			return true, "HTTPS redirect enabled"
 		}
 
-		// If the setting values is 0:
 		setSiteCertificate(configKey, nil)
 		siteSSLConfig[configKey].https = false
 		return true, "HTTPS redirect disabled"
@@ -345,7 +321,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if argCount < 3 || argCount > 5 {
 			return false, msgMissingData + " for R"
 		}
-		if args[2] != "" { // Read at the root, it applies to www.<site>
+		if args[2] != "" { // It applies to www.<site>
 			return false, "Only set at the site's root (empty d): it redirects www.<site> to <site>"
 		}
 		if args[0] != "0" && args[0] != "1" {
@@ -381,7 +357,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if argCount < 3 || argCount > 5 {
 			return false, msgMissingData + " for W"
 		}
-		if args[2] != "" { // Read at the root, it applies to <site>
+		if args[2] != "" { // It applies to <site>
 			return false, "Only set at the site's root (empty d): it redirects <site> to www.<site>"
 		}
 		if args[0] != "0" && args[0] != "1" {
@@ -407,7 +383,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		siteSSLConfig[siteKey].rootToWWW = true
 		return true, "Redirect to WWW enabled"
 	},
-	"Z": func(fromFile bool, args ...string) (bool, string) { // Precompressed files: of the site or the subdomain named
+	"Z": func(fromFile bool, args ...string) (bool, string) { // Precompressed files
 		argCount := len(args)
 		if argCount < 3 || argCount > 5 {
 			return false, msgMissingData + " for Z"
@@ -429,9 +405,8 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 	},
 }
 
-// certbotEmailProblem says why an e-mail can't be given to Certbot (cfgE, and z of cfgC), or "": 5 to 40 bytes,
-// one "@" with something before it and a domain with a dot after it, and no spaces, "#", "--", a leading "-" or
-// control characters.
+// certbotEmailProblem says why an e-mail can't be given to Certbot, or "". It is stricter than the standard: it takes
+// no "--" nor a leading "-", as it goes in Certbot's arguments.
 func certbotEmailProblem(email string) string {
 	local, domain, found := strings.Cut(email, "@")
 	if !found || local == "" || strings.IndexByte(domain, '@') != -1 || strings.IndexByte(domain, '.') == -1 || !textAllowed(email, false) ||

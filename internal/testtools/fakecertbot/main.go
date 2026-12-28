@@ -1,16 +1,19 @@
-// Simulated certbot: it logs each invocation to $FAKE_CERTBOT_LOG, and its environment to
-// $FAKE_CERTBOT_ENV_LOG, and, with FAKE_CERTBOT_MODE=ok, generates a self-signed certificate
-// where certbot would leave it. With FAKE_CERTBOT_DELAY=<ms>, it takes that long to issue it
-// (to try the GUI by hand, and for the tests of what is refused while Certbot works). With FAKE_CERTBOT_ACCOUNTS=<file>, it
-// uses the ACME account of its config folder, or makes one as Certbot does, and logs which
-// ("new <id>" or "existing <id>"); with FAKE_CERTBOT_REFUSE_ACCOUNT=<id> too, that account is
-// refused, as a deactivated one. With FAKE_CERTBOT_HOLD=<ms>, it leaves a child that keeps its
-// output open that long after it ends well, as a hook may. With FAKE_CERTBOT_DATES=<age>,<left>,
-// the certificate has been valid for age and expires within left ("1h,144h"), and not 1h and 90 days.
-// With FAKE_CERTBOT_HOOK=<file>, it runs a hook that doesn't end (beat) and waits for it, as Certbot
-// does, before it issues the certificate, or before it says its version if it is <file>,version; with
-// FAKE_CERTBOT_LEAVES=<file>, it leaves one running when it ends well. With FAKE_CERTBOT_SCRIPT set,
-// it is a script that starts Certbot, which has its output, and waits for it.
+// Simulated certbot. With FAKE_CERTBOT_MODE=ok it generates a self-signed certificate where certbot would leave it;
+// without a mode it fails. These variables change it:
+//
+//	FAKE_CERTBOT_MODE=broken|silent|refused  fails to run, fails without a word, or as when the authority refuses
+//	FAKE_CERTBOT_LOG=<file>                  logs each invocation
+//	FAKE_CERTBOT_ENV_LOG=<file>              logs its environment
+//	FAKE_CERTBOT_DELAY=<ms>                  takes that long to issue the certificate
+//	FAKE_CERTBOT_ACCOUNTS=<file>             uses the ACME account of its config folder, or makes one, as Certbot
+//	                                         does, and logs which ("new <id>" or "existing <id>")
+//	FAKE_CERTBOT_REFUSE_ACCOUNT=<id>         with the previous one: that account is refused, as a deactivated one
+//	FAKE_CERTBOT_HOLD=<ms>                   leaves a child that keeps its output open that long, as a hook may
+//	FAKE_CERTBOT_DATES=<age>,<left>          the validity of the certificate ("1h,144h"), instead of 1h and 90 days
+//	FAKE_CERTBOT_HOOK=<file>[,version]       runs a hook that doesn't end (beat) and waits for it before it issues
+//	                                         the certificate, or before it says its version
+//	FAKE_CERTBOT_LEAVES=<file>               leaves a hook running when it ends well
+//	FAKE_CERTBOT_SCRIPT=1                    is a script that starts Certbot with its output, and waits for it
 package main
 
 import (
@@ -63,7 +66,7 @@ func main() {
 	args := os.Args[1:]
 	mode := os.Getenv("FAKE_CERTBOT_MODE")
 	if len(args) > 0 && args[0] == "--version" {
-		if mode == "broken" { // Installed, and can't run: as the one of snap where its confinement isn't allowed
+		if mode == "broken" { // Installed, but it can't run, as snap's where its confinement isn't allowed
 			fmt.Println("Simulated failure: snap-confine has elevated permissions and is not confined but should be.")
 			os.Exit(46)
 		}
@@ -73,7 +76,7 @@ func main() {
 		fmt.Println("certbot 9.9.9 (simulated)")
 		return
 	}
-	var domains []string // Every -d; the first names the lineage, as in Certbot
+	var domains []string // The first one names the lineage, as in Certbot
 	var cfgDir string
 	for i := 0; i < len(args)-1; i++ {
 		switch args[i] {
@@ -93,7 +96,7 @@ func main() {
 	case "ok":
 	case "silent":
 		os.Exit(1)
-	case "refused": // In several lines, as Certbot says why the authority refused
+	case "refused":
 		fmt.Print("Saving debug log to /tmp/letsencrypt.log\nRequesting a certificate for ", strings.Join(domains, " and "), "\n\n",
 			"Certbot failed to authenticate some domains (authenticator: webroot). The Certificate Authority reported these problems:\n",
 			"  Domain: ", strings.Join(domains, " "), "\n  Type:   unauthorized\n  Detail: 192.0.2.1: Invalid response: 404\n\nSome challenges have failed.\n")
@@ -152,7 +155,7 @@ func main() {
 	if hold := os.Getenv("FAKE_CERTBOT_HOLD"); hold != "" {
 		child := exec.Command(os.Args[0])
 		child.Env = append(os.Environ(), "FAKE_CERTBOT_CHILD="+hold)
-		child.Stdout = os.Stdout // Its output stays open while the child lives
+		child.Stdout = os.Stdout
 		child.Start()
 	}
 	if file := os.Getenv("FAKE_CERTBOT_LEAVES"); file != "" {
@@ -160,7 +163,7 @@ func main() {
 	}
 }
 
-// beating starts a program that Certbot runs (beat), without Certbot's output, as the hooks of Certbot.
+// beating starts beat in another process, without Certbot's output, as Certbot runs its hooks.
 func beating(file string) *exec.Cmd {
 	child := exec.Command(os.Args[0])
 	child.Env = append(os.Environ(), "FAKE_CERTBOT_BEAT="+file)
@@ -168,8 +171,8 @@ func beating(file string) *exec.Cmd {
 	return child
 }
 
-// beat adds a byte to file every 50 ms, so that a test sees whether whoever does it is still running, until the test
-// removes it, or for 30 s.
+// beat adds a byte to file every 50 ms, so that a test sees whether it is still running, until the test removes the
+// file, or for 30 s.
 func beat(file string) {
 	os.WriteFile(file, []byte("."), 0600)
 	for range 600 {

@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -45,31 +45,27 @@ import (
 	"unicode/utf8"
 )
 
-// configSchema is the turbo.config schema this version writes, as "^": {"v": "<schema>"}. A file without
-// "^" has schema 1 (before the version key).
-//
-//	2: CIL and CIS in milliseconds (were units of 10 ms); "U" and "PH" (password hash) saved in "."; each
-//	   index of "-" saved with its position ("1", "2"...) instead of ""; "PA" (where the panel answers) in "."
+// configSchema is the turbo.config schema this version writes, as "^": {"v": "<schema>"}. Schema 1, that of a file
+// without "^", has CIL and CIS in units of 10 ms, no positions in the indexes, "%" escapes in the rewrite sources
+// (migrateConfig), and neither "PH" nor "PA".
 const configSchema = 2
 
 // configSchemaRead is the schema of the turbo.config last read; guarded by globalMutex.
 var configSchemaRead = configSchema
 
-// configFileDigest is the SHA-256 of the turbo.config last applied or saved, so that saving can tell an edit made
-// by hand since then (not reloaded yet, rejected, or written by a later Turbo) and copy it first; guarded by
-// globalMutex.
+// configFileDigest is the SHA-256 of the turbo.config last applied or saved: a save that finds another one, edited by
+// hand, copies it first. Guarded by globalMutex.
 var configFileDigest [sha256.Size]byte
 
-// configSchemaError is a turbo.config whose "^" doesn't say a schema this version understands. Such a file is
-// not applied, like one that isn't valid JSON: guessing schema 1 would migrate it again.
+// configSchemaError is a turbo.config whose "^" doesn't say a valid schema. It is not applied: guessing schema 1 would
+// migrate it again.
 type configSchemaError struct{}
 
 func (configSchemaError) Error() string {
 	return `"^" does not give a valid schema: it must be {"v":"<positive integer>"}`
 }
 
-// rawConfigSchema returns the schema that a turbo.config says in "^": 1 without it, and configSchemaError when what
-// it says is no schema.
+// rawConfigSchema returns the schema that "^" says, a positive integer as a string or a JSON number: 1 without "^".
 func rawConfigSchema(raw map[string]map[string]interface{}) (int, error) {
 	versionSection, hasVersion := raw["^"]
 	if !hasVersion {
@@ -91,9 +87,8 @@ func rawConfigSchema(raw map[string]map[string]interface{}) (int, error) {
 	return 0, configSchemaError{}
 }
 
-// migrateConfig converts in memory a turbo.config read with an older schema to the current one and returns
-// the schema it had. It never rewrites the file. A later schema is left as is: what is understood loads. "v"
-// may be a string or a JSON number, but a positive integer; without "^" the schema is 1.
+// migrateConfig converts in memory a turbo.config of an older schema to the current one, and returns the schema it had.
+// A later one is left as is: what is understood loads.
 func migrateConfig(raw map[string]map[string]interface{}, configBytes []byte) (from int, err error) {
 	if from, err = rawConfigSchema(raw); err != nil {
 		return 0, err
@@ -106,7 +101,7 @@ func migrateConfig(raw map[string]map[string]interface{}, configBytes []byte) (f
 				}
 			}
 		}
-		// Indexes are tried in the order they were added: the order of the file, which a Go map loses.
+		// Indexes are tried in the order of the file, which a Go map loses.
 		for siteAndSubdomain, names := range indexOrder(configBytes) {
 			site, subdomain, _ := strings.Cut(siteAndSubdomain, "\x00")
 			subdomainData, isMap := raw[site][subdomain].(map[string]interface{})
@@ -126,9 +121,9 @@ func migrateConfig(raw map[string]map[string]interface{}, configBytes []byte) (f
 	return from, nil
 }
 
-// decodeV1RewriteSources decodes the "%" escapes of the rewrite sources of a schema 1 file, which were compared
-// with the request path as it came and now are compared with the decoded one. A source that can't be decoded, or
-// whose escapes hide a "/" or a backslash (no request path can match them now), is dropped with a warning.
+// decodeV1RewriteSources decodes the "%" escapes of the rewrite sources of a schema 1 file, as sources are compared
+// with the decoded request path. One that can't be decoded, or that hides a "/" or a backslash, which no request path
+// can match, is dropped with a warning.
 func decodeV1RewriteSources(raw map[string]map[string]interface{}) {
 	for site, subdomains := range raw {
 		for subdomain, data := range subdomains {
@@ -173,8 +168,8 @@ func configSchemaOf(configBytes []byte) int {
 	return from
 }
 
-// isSitesDirPointer reports whether a turbo.config only points to another sites directory (just "^" and "M"),
-// as saveDefaultConfig leaves it in startDir. One with a repeated key isn't: decoded, it doesn't show what the first has.
+// isSitesDirPointer reports whether a turbo.config only points to another sites directory (just "^" and "M"), as
+// saveDefaultConfig leaves it in startDir. One with a repeated key isn't.
 func isSitesDirPointer(configBytes []byte) bool {
 	var raw map[string]map[string]interface{}
 	return parseConfig(configBytes, &raw) == nil && isSitesDirPointerMap(raw)
@@ -195,29 +190,25 @@ func isSitesDirPointerMap(raw map[string]map[string]interface{}) bool {
 	return true
 }
 
-// pointsToItself reports whether the turbo.config read from configPath is a pointer (see isSitesDirPointer)
-// whose "M" names its own folder. Saving left one like that, instead of the whole configuration, when "M" named
-// the start directory written another way; applying it would bring back the defaults.
+// pointsToItself reports whether the turbo.config read from configPath is a pointer (isSitesDirPointer) whose "M" names
+// its own folder: applying it would bring back the defaults.
 func pointsToItself(raw map[string]map[string]interface{}, configPath string) bool {
 	value, _ := configSitesDir(raw)
 	return value != "" && isSitesDirPointerMap(raw) && sameDir(value, filepath.Dir(configPath))
 }
 
-// configSitesDir is the "M" of a decoded turbo.config as its setting reads it (configNumberOrString: a string, or
-// an integer as its digits), and whether "M" is there at all. Every reader of "M" uses it: reading only strings in
-// some of them, a numeric "M" was applied without checking where it led.
+// configSitesDir is the "M" of a decoded turbo.config (a string, or an integer as its digits), and whether it is there.
+// Every reader of "M" uses it, so that none misses one that another follows.
 func configSitesDir(raw map[string]map[string]interface{}) (value string, present bool) {
 	setting, present := raw["."]["M"]
 	value, _ = configNumberOrString(setting)
 	return value, present
 }
 
-// configLeadsTo is the sites directory that a decoded turbo.config leads to, as its "M" writes it, or "" if it leads to no
-// other: without "M", or with one that is only {TURBO_CURRENT_DIR} or ".", which is what a save writes when Turbo was
-// started from its sites folder, and means the directory of that file. Taken for the working directory of the Turbo that
-// reads it (that of a service, or the one its folder was copied from), it led to where none of its sites has its folder,
-// and setM answered that the directory asked for was set. In a turbo.config that only points to another directory it is
-// the working directory: its own would be no use there (pointsToItself), and it is what setM to it leaves when saving.
+// configLeadsTo is the sites directory that a decoded turbo.config leads to, as its "M" writes it, or "" if to no
+// other: without "M", or with {TURBO_CURRENT_DIR} or ".", which a save writes when Turbo was started from its sites
+// folder, and means the directory of that file, not the working directory of who reads it. In a pointer
+// (isSitesDirPointerMap) it is the working directory: its own would be no use there.
 func configLeadsTo(raw map[string]map[string]interface{}) string {
 	value, _ := configSitesDir(raw)
 	if namesWorkingDir(value) && !isSitesDirPointerMap(raw) {
@@ -226,8 +217,8 @@ func configLeadsTo(raw map[string]map[string]interface{}) string {
 	return value
 }
 
-// namesWorkingDir says whether a sites directory, as written, is the working directory itself, named as such:
-// {TURBO_CURRENT_DIR} or ".", also with separators after it. Its path, or a folder of it, isn't.
+// namesWorkingDir says whether a sites directory, as written, is the working directory itself: {TURBO_CURRENT_DIR} or
+// ".", also with separators after it.
 func namesWorkingDir(value string) bool {
 	rest, marked := strings.CutPrefix(value, "{"+currentDirPlaceholder+"}")
 	if marked {
@@ -239,10 +230,8 @@ func namesWorkingDir(value string) bool {
 // unusableSitesDirReason is why the "M" of a pointer that is there but isn't a directory name can't be followed.
 const unusableSitesDirReason = `which is not the name of a directory: "M" must be a non-empty string (or an integer, read as its digits)`
 
-// unusableSitesDirProblem says why the "M" of a turbo.config that only points to another directory
-// (isSitesDirPointerMap) can't be followed when it is there but isn't a directory name ("", null, true, 1.5, an
-// object): applied as it is, such a pointer would leave the default configuration. Without "M" ({} or only "^"),
-// it is an empty configuration, loaded as such.
+// unusableSitesDirProblem returns the "M" of a pointer (isSitesDirPointerMap), as JSON, if it is there but isn't a
+// directory name ("", null, 1.5): applied, it would leave the default configuration.
 func unusableSitesDirProblem(raw map[string]map[string]interface{}) (shown string, unusable bool) {
 	value, present := configSitesDir(raw)
 	if !present || value != "" || !isSitesDirPointerMap(raw) {
@@ -262,8 +251,8 @@ func (configSelfPointerError) Error() string {
 	return `only has "M" and points to its own directory: it is what saving left instead of the whole configuration when "M" named the start directory another way`
 }
 
-// configPointerError is a turbo.config that only points to another sites directory that can't be followed, or
-// (whole) a whole one whose "M" names a sites directory with a turbo.config that can't be followed.
+// configPointerError is a pointer to another sites directory that can't be followed or, with whole, a whole
+// turbo.config whose "M" can't be.
 type configPointerError struct {
 	target, reason string
 	whole          bool
@@ -277,10 +266,9 @@ func (e configPointerError) Error() string {
 	return `only has "M", which points to ` + e.target + ", " + e.reason + ": applying it would leave the default configuration (the default user and password, and the panel on any host). Make that directory available again with its turbo.config, or restore the whole configuration here (a .bak copy)"
 }
 
-// sitesDirChainEnd returns the sites directory that the turbo.config of dir leads to, through its "M" and those of
-// the directories it names, as a start and a reload follow them: dir itself without a turbo.config, or with one that
-// leads to no other directory (configLeadsTo). look, if given, gets the global settings of each turbo.config on the way,
-// the last one's too. For a chain that sitesDirChainProblem has accepted.
+// sitesDirChainEnd returns the sites directory that the turbo.config of dir leads to, through the "M" of each
+// (configLeadsTo), as a start and a reload follow them. look, if given, gets the global settings of each turbo.config
+// on the way, the last one's too. For a chain that sitesDirChainProblem accepts.
 func sitesDirChainEnd(dir string, look func(settings map[string]interface{})) string {
 	for hops := 0; hops <= maxSitesDirHops; hops++ {
 		config, err := parseSiteConfig(dir + configFileName)
@@ -303,14 +291,11 @@ func sitesDirChainEnd(dir string, look func(settings map[string]interface{})) st
 	return dir
 }
 
-// sitesDirChainProblem says, before anything is applied, why the sites directories that a turbo.config read in
-// baseDir leads to can't be followed: through the "M" of a pointer (isSitesDirPointerMap), or the "M" of a whole one
-// that names another directory, whose turbo.config then applies whole or, without one, in which this one applies
-// (reloadOptions.carried). Every directory on the way must exist and be listable, and every turbo.config on it be
-// usable; a pointer must lead to a configuration, unless withoutConfigKept (setM keeps the settings in use for a
-// directory without turbo.config); and the chain can't come back to a directory on it, nor go further than the reload
-// follows (counting the redirects already followed). Followed, it emptied the configuration in use (resetSettings)
-// before finding that out, and left the sites with the defaults, their scripts served as text.
+// sitesDirChainProblem says why the sites directories that a turbo.config read in baseDir leads to can't be followed,
+// before anything is applied: found out halfway, the configuration in use would be empty already. Every directory on
+// the way must be listable, and its turbo.config usable; a pointer must lead to a configuration, unless
+// withoutConfigKept (setM keeps the settings in use); and the chain can't come back to a directory on it, nor pass
+// maxSitesDirHops, counting the redirects already followed.
 func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string, redirects int, withoutConfigKept bool) error {
 	first := configLeadsTo(raw)
 	whole := !isSitesDirPointerMap(raw)
@@ -319,7 +304,7 @@ func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string,
 	}
 	current, currentDir, value, via := raw, baseDir, first, ""
 	visited := []string{baseDir}
-	for ; value != ""; redirects++ { // Without "M" (a pointer without it is an empty configuration), or with its own directory, nothing to follow
+	for ; value != ""; redirects++ { // Without "M", or with its own directory, nothing to follow
 		reason := func(what string) configPointerError {
 			if via != "" {
 				what = "and from there it leads to " + via + ", " + what
@@ -371,8 +356,8 @@ func sitesDirChainProblem(raw map[string]map[string]interface{}, baseDir string,
 }
 
 // resolveSitesDir turns a sites directory as written (TURBO_DIR, "M" or setM) into the one Turbo uses:
-// {TURBO_CURRENT_DIR} replaced by the working directory, absolute, clean, with "/" as separator and a single
-// final "/". It is idempotent. The "M" of a whole turbo.config that is only that is its own directory: configLeadsTo.
+// {TURBO_CURRENT_DIR} replaced by the working directory, absolute, clean, with "/" as separator and a single final "/".
+// It is idempotent.
 func resolveSitesDir(value string) (string, error) {
 	if value == "" {
 		return "", errors.New("empty directory")
@@ -398,9 +383,8 @@ func resolveSitesDir(value string) (string, error) {
 	return trimmed + "/", nil
 }
 
-// sameDir reports whether two sites directories, as written or resolved, are the same folder: the same one for
-// the system if both exist (also through a link, or in other case where the file system ignores it), or else the
-// same resolved path, ignoring case on Windows and macOS.
+// sameDir reports whether two sites directories, as written or resolved, are the same folder: for the system if both
+// exist, or else by their resolved paths, ignoring case on Windows and macOS.
 func sameDir(a string, b string) bool {
 	return sameDirWith(a, b, os.Stat)
 }
@@ -423,8 +407,7 @@ func sameDirWith(a string, b string, stat func(string) (os.FileInfo, error)) boo
 	return resolvedA == resolvedB
 }
 
-// sameFile reports whether two paths name the same file, following symbolic links (two turbo.config files that are
-// links to one), and false if either can't be looked at.
+// sameFile reports whether two paths name the same file, following symbolic links; false if either can't be looked at.
 func sameFile(a string, b string) bool {
 	infoA, errA := os.Stat(a)
 	infoB, errB := os.Stat(b)
@@ -474,13 +457,11 @@ func indexOrder(configBytes []byte) map[string][]string {
 	return order
 }
 
-// saveDefaultConfig writes turbo.config, replacing it atomically. A file on disk that isn't valid JSON is
-// first copied to turbo.config.invalid.<date>.bak, and the first time a migrated file is saved, the original
-// is copied to turbo.config.v<schema>.bak. The configuration is read with the global read lock and the files are
-// written without it, holding settingsUpdateMutex instead: two saves don't mix, and no reload runs in between.
-// session is the one of the setC that asks for it, if any: nothing is saved if it is no longer open once its turn comes
-// (panelAction). Nor is anything while the disk of the sites isn't there (sitesDirProblem): its own turbo.config applied
-// again once it was back, without what the answer had said saved. Callers don't hold the global lock.
+// saveDefaultConfig writes turbo.config, replacing it atomically, after copying what backupBeforeSave keeps. The files
+// are written without the global lock, holding settingsUpdateMutex: two saves don't mix, and no reload runs in between.
+// With the session of a setC, nothing is saved if it is no longer open (panelAction); nor while the disk of the sites
+// isn't there (sitesDirProblem), as its own turbo.config would apply again once back. Callers don't hold the global
+// lock.
 func saveDefaultConfig(session ...string) bool {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
@@ -520,8 +501,8 @@ func saveDefaultConfig(session ...string) bool {
 		slog.Error("Can't save turbo.config", "file", configPath, "error", err)
 		return false
 	}
-	// The periodic check must not take this save for an edit and apply it again over what changes next. The file
-	// now holds the configuration in use: if it disappears, that configuration stays, as with one read at start.
+	// The periodic check must not take this save for an edit. The file holds the configuration in use: if it
+	// disappears, that configuration stays, as with one read at start.
 	savedStamp := configStampOf(configPath)
 	withGlobalLock(func() {
 		configSchemaRead = configSchema
@@ -556,18 +537,16 @@ func saveDefaultConfig(session ...string) bool {
 	return true
 }
 
-// backupBeforeSave copies the turbo.config at configPath before it is overwritten: to
-// turbo.config.invalid.<date>.bak if it isn't valid JSON, to turbo.config.v<schema>.bak if its schema is
-// older or later than the current one and, with always, to turbo.config.<date>.bak otherwise. It reports false if a needed
-// copy couldn't be written.
+// backupBeforeSave copies the turbo.config at configPath before it is overwritten: to turbo.config.invalid.<date>.bak
+// if it isn't valid JSON, to turbo.config.v<schema>.bak if its schema isn't the current one and, with always, to
+// turbo.config.<date>.bak otherwise. It reports false if a needed copy couldn't be made.
 func backupBeforeSave(configPath string, schema int, always bool) bool {
 	original, err := os.ReadFile(configPath) // #nosec G304 -- path under the sites directory chosen by the administrator (TURBO_DIR or M)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true // Nothing to keep
 	}
 	if err != nil {
-		// One that is there and can't be read (another owner, after an edit with sudo) is what someone wrote: replaced
-		// without a copy, as it was, that edit was lost while the answer said "Configuration saved"
+		// Another owner, for one, after an edit with sudo: replaced without a copy, that edit would be lost
 		slog.Error("turbo.config can't be read to keep a copy of it: nothing is saved", "file", configPath, "error", err)
 		return false
 	}
@@ -598,8 +577,8 @@ func backupBeforeSave(configPath string, schema int, always bool) bool {
 	return true
 }
 
-// writeBackup writes a copy of turbo.config at path or, if a file is already there (two saves within the same
-// second), at path with "-2", "-3"… before ".bak": a copy never replaces another. It returns where it wrote it.
+// writeBackup writes a copy of turbo.config at path or, if a file is already there, with "-2", "-3"… before ".bak": a
+// copy never replaces another. It returns where it wrote it.
 func writeBackup(path string, data []byte) (string, error) {
 	base := strings.TrimSuffix(path, ".bak")
 	for attempt := 1; ; attempt++ {
@@ -633,10 +612,9 @@ func writeBackup(path string, data []byte) (string, error) {
 // createTempFile creates the temporary file of writeFileAtomic (a variable so that tests can make it fail).
 var createTempFile = os.CreateTemp
 
-// writeFileAtomic replaces path with data (permissions 0600): it writes a new temporary file next to it, with a
-// name of its own, syncs it and renames it over path, so a failure or a power cut leaves either the old file or
-// the new one. On Unix, the directory is synced too, so the rename itself survives a power cut. If path is a
-// symbolic link, its target is replaced and the link stays.
+// writeFileAtomic replaces path with data (permissions 0600): it syncs a temporary file next to it and renames it over
+// path, so a failure or a power cut leaves either the old file or the new one. If path is a symbolic link, its target
+// is replaced and the link stays.
 func writeFileAtomic(path string, data []byte) error {
 	if target, err := filepath.EvalSymlinks(path); err == nil {
 		path = target
@@ -665,8 +643,8 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// syncFile writes to the disk what a file has, which may be only in memory: a file just written by another program, put in
-// the place of a good one, could be left empty by a power cut. A variable so that tests can make it fail.
+// syncFile puts on the disk what another program may have left only in memory: put in the place of a good file, a power
+// cut could leave it empty. A variable for tests.
 var syncFile = func(path string) error {
 	file, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- a certificate file that Turbo puts in place; Windows only syncs one that is open to write
 	if err != nil {
@@ -679,8 +657,8 @@ var syncFile = func(path string) error {
 	return err
 }
 
-// syncDir syncs a directory, so that a file just created or renamed in it survives a power cut too (Windows can't
-// sync a directory). The file is already there: what fails is logged, as only its durability is in doubt.
+// syncDir syncs a directory, so that a file just created or renamed in it survives a power cut (Windows can't). A
+// failure is only logged, as the file is already there.
 func syncDir(dir string) {
 	if runtime.GOOS == "windows" {
 		return
@@ -693,8 +671,8 @@ func syncDir(dir string) {
 	}
 }
 
-// jsonString returns s as a JSON string, quotes included. Unlike json.Marshal, it leaves <, > and & as they
-// are, so turbo.config stays readable.
+// jsonString returns s as a JSON string, quotes included. Unlike json.Marshal, it leaves <, > and & as they are, so
+// turbo.config stays readable.
 func jsonString(s string) string {
 	plain := true
 	for i := 0; i < len(s); i++ {
@@ -713,11 +691,10 @@ func jsonString(s string) string {
 	return strings.TrimSuffix(builder.String(), "\n")
 }
 
-// createDefaultConfig is the JSON of the configuration in use: for turbo.config (withSubdomains, each site with
-// its subdomains and everything of them, also the sites whose folder isn't there, with the settings kept for
-// them; includeCredentials, the username and the password hash) or for the panel (the active sites with their
-// settings only; includeFixedKeys marks the fixed character replacements and responses as {"f": value}). Every
-// list goes in a fixed order, so the file doesn't change from one save to the next without a change in it.
+// createDefaultConfig is the JSON of the configuration in use. For turbo.config: withSubdomains, everything of every
+// site, also of those whose folder isn't there, and includeCredentials, the username and the password hash. For the
+// panel: the settings of the active sites, and includeFixedKeys, which marks the fixed character replacements and
+// responses as {"f": value}. The order is fixed, so a save without changes writes the same file.
 func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCredentials bool) string {
 	credentials := ""
 	if includeCredentials {
@@ -743,7 +720,7 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 		delimiter = ","
 	}
 
-	jsonBuilder.WriteString(delimiter + "\"_\":{") // Chars to encode list
+	jsonBuilder.WriteString(delimiter + "\"_\":{")
 	delimiter = ""
 	for _, mapKey := range sortedKeys(charReplacements) {
 		jsonBuilder.WriteString(delimiter + jsonString(mapKey) + ":")
@@ -755,7 +732,7 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 		delimiter = ","
 	}
 
-	jsonBuilder.WriteString("},\"@\":{") // Denied IPs list
+	jsonBuilder.WriteString("},\"@\":{")
 	delimiter = ""
 	denied := deniedIPList()
 	for _, mapKey := range sortedKeys(denied) {
@@ -763,7 +740,7 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 		delimiter = ","
 	}
 
-	jsonBuilder.WriteString("},\"#\":{") // Http codes responses list
+	jsonBuilder.WriteString("},\"#\":{")
 	delimiter = ""
 	responses := *httpResponses.Load()
 	codes := make([]int, 0, len(responses))
@@ -784,9 +761,8 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 	return "{" + jsonBuilder.String() + "},\".\":{\"M\":" + jsonString(sitesDirValue.Get()) + ",\"PA\":" + jsonString(panelAccess.Load().setting) + ",\"RT\":\"" + serverTimeLimits.Load().RT.String() + "\",\"RHT\":\"" + serverTimeLimits.Load().RHT.String() + "\",\"WT\":\"" + serverTimeLimits.Load().WT.String() + "\",\"WFT\":\"" + time.Duration(fileWriteTimeout.Load()).String() + "\",\"IT\":\"" + serverTimeLimits.Load().IT.String() + "\",\"MUB\":\"" + strconv.FormatInt(maxURILength.Load(), 10) + "\",\"MHB\":\"" + strconv.FormatInt(maxHeaderBytes.Load(), 10) + "\",\"MBB\":\"" + strconv.FormatInt(maxBodySize.Load(), 10) + "\",\"CIL\":\"" + strconv.FormatInt(serverRequestLimits.CIL.Load()/int64(time.Millisecond), 10) + "\",\"CIS\":\"" + strconv.FormatInt(serverRequestLimits.CIS.Load()/int64(time.Millisecond), 10) + "\",\"CII\":\"" + strconv.FormatInt(serverRequestLimits.CII.Load(), 10) + "\",\"CGL\":\"" + strconv.FormatInt(globalRequestLimit.Load(), 10) + "\",\"CGP\":\"" + strconv.FormatInt(cgiProcesses.Load(), 10) + "\"" + panelCertSettingsJSON(!includeCredentials) + credentials + "}}"
 }
 
-// dormantSitesList is the "~" entry of the panel's list of sites: the sites and subdomains whose folder isn't there
-// (dormantSites), whose settings turbo.config keeps until they are deleted, as {"site": ["", "subdomain"…]} in
-// byte order. Callers hold the global lock.
+// dormantSitesList is the "~" entry of the panel's list of sites: those whose folder isn't there (dormantSites), as
+// {"site": ["", "subdomain"…]} in byte order. Callers hold the global lock.
 func dormantSitesList() string {
 	var jsonBuilder strings.Builder
 	jsonBuilder.WriteString(`"~":{`)
@@ -807,9 +783,8 @@ func dormantSitesList() string {
 	return jsonBuilder.String()
 }
 
-// createSubdomainsList is the JSON of the subdomains of a site (the root is ""): everything of each one (withData,
-// for turbo.config, also of those whose folder isn't there) or, for the panel, the active ones' settings and the
-// root's aliases.
+// createSubdomainsList is the JSON of the subdomains of a site (the root is ""). withData, for turbo.config: everything
+// of each one, also of those whose folder isn't there. For the panel: the active ones' settings and the root's aliases.
 func createSubdomainsList(withData bool, domain string) string {
 	var jsonBuilder strings.Builder
 	delimiter := ""
@@ -835,13 +810,9 @@ func createSubdomainsList(withData bool, domain string) string {
 	return "{" + jsonBuilder.String() + "}"
 }
 
-// createSubdomainData is the JSON of everything of a subdomain of a site (the root is ""): rewrites, MIME types,
-// headers, preprocessors, indexes, aliases and settings.
+// createSubdomainData is the JSON of everything of a subdomain of a site (the root is "").
 func createSubdomainData(domain string, subdomain string) string {
-	siteKey := domain
-	if subdomain != "" {
-		siteKey = subdomain + "." + domain
-	}
+	siteKey := joinedSite(subdomain, domain)
 	var jsonBuilder strings.Builder
 	jsonBuilder.WriteString("\"=\":{")
 	delimiter := ""
@@ -894,7 +865,7 @@ func createSubdomainData(domain string, subdomain string) string {
 
 // createSiteAliasList is the "&" member of a site's JSON: its aliases.
 func createSiteAliasList(siteKey string) string {
-	// Only this site's are sorted: sorting every alias, for each site of a save, cost the square of their number.
+	// Only this site's are sorted: sorting every alias, for each site, would cost the square of their number.
 	var aliases []string
 	for aliasName, target := range domainAliases {
 		if target == siteKey {
@@ -913,9 +884,8 @@ func createSiteAliasList(siteKey string) string {
 	return "\"&\":" + jsonBuilder.String()
 }
 
-// createSiteSettingsList is the "!" member of a site's JSON: its settings, each as text and by its letter, in the
-// order of the letters ("1" or "0" for those that are on or off, and for "C" the failure of Certbot while there is
-// one to answer); none for a site without settings.
+// createSiteSettingsList is the "!" member of a site's JSON: its settings as text, by their letters in order: "1" or
+// "0" for those that are on or off, and for "C" the failure of Certbot while there is one to answer.
 func createSiteSettingsList(siteKey string) string {
 	settings := siteSSLConfig[siteKey]
 	if settings == nil {
@@ -1007,9 +977,8 @@ func configErrorMessage(err error, starting bool) string {
 	return headline + "\n" + err.Error() + reason
 }
 
-// logConfigError logs an error of a periodic updateSettings, if any. That of an "M" that can't be followed, or of a
-// turbo.config that can't be read, which every reload meets again until it is put right, is logged when it changes, not
-// every 30 s.
+// logConfigError logs an error of a periodic updateSettings, if any. One that every reload meets again until it is put
+// right (an "M" that can't be followed, a turbo.config that can't be read) is only logged when it changes.
 func logConfigError(err error) {
 	repeatedConfigErrorMutex.Lock()
 	defer repeatedConfigErrorMutex.Unlock()
@@ -1035,9 +1004,8 @@ var (
 	repeatedConfigError      string
 )
 
-// parseConfig decodes turbo.config into raw. Anything but an object of objects at the top level is an error, as
-// a section that couldn't be read would get its defaults (the password among them). So is a repeated key
-// (configRepeatedKeyError).
+// parseConfig decodes turbo.config into raw. Anything but an object of objects is an error, as a section that couldn't
+// be read would get its defaults (the password among them); so is a repeated key (configRepeatedKeyError).
 func parseConfig(configBytes []byte, raw *map[string]map[string]interface{}) error {
 	*raw = make(map[string]map[string]interface{})
 	if err := json.Unmarshal(configBytes, raw); err != nil {
@@ -1049,10 +1017,9 @@ func parseConfig(configBytes []byte, raw *map[string]map[string]interface{}) err
 	return repeatedKeyProblem(configBytes)
 }
 
-// configRepeatedKeyError is a turbo.config with a key that the same object already has. The decoder keeps the last one,
-// whole, and doesn't say so: a site in two blocks was left without the settings of the first (its preprocessors: its
-// scripts served as text), and a "PA" written above the one that was there didn't count (the panel, open to any host).
-// The next save made it final. So the whole file counts as invalid, as with a section that can't be used.
+// configRepeatedKeyError is a turbo.config with a key that the same object already has. The decoder keeps the last one
+// without a word, which could leave a site without its preprocessors (its scripts served as text) or the panel without
+// its "PA", so the whole file counts as invalid.
 type configRepeatedKeyError struct {
 	keys                   []string // The keys that lead to it, from the top of the file
 	offset                 int      // Where it is repeated
@@ -1068,8 +1035,8 @@ func (e configRepeatedKeyError) Error() string {
 		". Only the last one would count, and what the other has would be lost: join them in one, or take one out"
 }
 
-// repeatedKeyProblem returns a configRepeatedKeyError for the first repeated key of a turbo.config, if it has one. The
-// keys are compared as they are read, without their escapes ("\u0050A" is "PA"). configBytes is valid JSON.
+// repeatedKeyProblem returns a configRepeatedKeyError for the first repeated key of a turbo.config, if any, comparing
+// them without their escapes ("\u0050A" is "PA"). configBytes is valid JSON.
 func repeatedKeyProblem(configBytes []byte) error {
 	anyText := jsontext.AllowInvalidUTF8(true) // As json.Unmarshal: what isn't UTF-8 is dropped later (dropControlChars)
 	_, err := jsontext.NewDecoder(bytes.NewBuffer(configBytes), anyText).ReadValue()
@@ -1077,7 +1044,7 @@ func repeatedKeyProblem(configBytes []byte) error {
 	if !errors.As(err, &repeated) || repeated.Err != jsontext.ErrDuplicateName {
 		return err
 	}
-	first := 0 // Of the two keys that are at that place of the file, the first one that is read
+	first := 0 // Where the first of the two keys is
 	decoder := jsontext.NewDecoder(bytes.NewBuffer(configBytes), anyText, jsontext.AllowDuplicateNames(true))
 	for decoder.StackPointer() != repeated.JSONPointer {
 		first = int(decoder.InputOffset())
@@ -1100,9 +1067,9 @@ func configPosition(data []byte, position int) (line int, column int) {
 	return bytes.Count(before, []byte("\n")) + 1, position - bytes.LastIndexByte(before, '\n')
 }
 
-// configFileProblem returns, for setM, the error of the turbo.config in dir, if there is one that can't be used, or
-// of the sites directories it leads to (sitesDirChainProblem, counting hops from the start directory to dir), as the
-// reload of setM would follow them; with ignorePointer (the start directory), its "M" isn't followed.
+// configFileProblem returns, for setM, the error of the turbo.config in dir, or of the sites directories it leads to
+// (sitesDirChainProblem), with hops counted from the start directory to dir. With ignorePointer (the start directory),
+// its "M" isn't followed.
 func configFileProblem(dir string, ignorePointer bool, hops int) error {
 	config, err := parseSiteConfig(dir + configFileName)
 	if err != nil || config.raw == nil || ignorePointer {
@@ -1115,9 +1082,8 @@ func configFileProblem(dir string, ignorePointer bool, hops int) error {
 	return nil
 }
 
-// configSettingError is a turbo.config whose "PA", "U", "PH" or "P" can't be used. Like invalid JSON, Turbo
-// doesn't start with it and a reload keeps the configuration in use: their defaults would open the panel to
-// every host or bring back Turbo/Admin.
+// configSettingError is a turbo.config whose "M", "PA", "U", "PH" or "P" can't be used. The whole file counts as
+// invalid: their defaults would open the panel to every host or bring back Turbo/Admin.
 type configSettingError struct {
 	key    string
 	reason string
@@ -1125,10 +1091,8 @@ type configSettingError struct {
 
 func (e configSettingError) Error() string { return `"` + e.key + `" can't be used: ` + e.reason }
 
-// configSiteError is a site of turbo.config whose section, or one of its lists, isn't a JSON object, or that has a
-// list written in it, outside its sections. Skipped, the site would come from the disk without its settings (its
-// preprocessors, its rewrites…), its scripts served as text, so the whole file counts as invalid, as with the
-// settings that guard the panel.
+// configSiteError is a turbo.config with a site whose name, section or lists can't be used. Skipped, the site would
+// come from the disk without its settings, its scripts served as text, so the whole file counts as invalid.
 type configSiteError struct {
 	domain, where string
 	list          string   // The list written in the site, outside its sections ("?"…), if that is the problem
@@ -1150,13 +1114,10 @@ func (e configSiteError) Error() string {
 	return e.where + ` can't be used: a JSON object is expected (a site, and its lists "!", "=", "$", ".", "?", "-" and "&", are objects)`
 }
 
-// siteSectionsProblem checks that every site of turbo.config and each of its subdomains has the name of one, that they
-// and each of their lists are JSON objects, and that a site has no list outside its sections (configSiteError). No
-// list name is a host, and Turbo never writes one there: skipped, a site's preprocessors written in it by hand were
-// lost without a word. A key that isn't a site's name ("Example.com", "example.com.") was skipped without a word too,
-// and its folder came from the disk with the defaults: its scripts served as text. So was a key of a section that is
-// no list ("? " or "Preprocessors" for "?"): the list written under it was lost, the preprocessors with it. Only a
-// file of a later schema, which may have lists this version doesn't know, keeps such a key, with a warning.
+// siteSectionsProblem checks that every site of turbo.config and each of its subdomains has a valid name, that they and
+// their lists are JSON objects, that no list is outside a section, and that a section has no key that is no list
+// ("Preprocessors" for "?"): it would be lost without a word (configSiteError). Only a file of a later schema, which
+// may have lists this version doesn't know, keeps such a key, with a warning.
 func siteSectionsProblem(raw map[string]map[string]interface{}) error {
 	schema, schemaErr := rawConfigSchema(raw) // An invalid "^" is migrateConfig's to refuse
 	laterSchema := schemaErr == nil && schema > configSchema
@@ -1165,7 +1126,7 @@ func siteSectionsProblem(raw map[string]map[string]interface{}) error {
 		case "_", "@", "#", ".", "^": // Not sites
 			continue
 		}
-		if valid, reason := hostOk(domain, false); !valid {
+		if valid, reason := hostOk(domain); !valid {
 			return configSiteError{domain: domain, where: strconv.Quote(domain), name: reason, keys: []string{domain}}
 		}
 		for _, subdomain := range sortedKeys(raw[domain]) {
@@ -1173,8 +1134,8 @@ func siteSectionsProblem(raw map[string]map[string]interface{}) error {
 			if _, isList := subdomainContentCheckers[subdomain]; isList {
 				return configSiteError{domain: domain, where: where, list: subdomain, keys: []string{domain, subdomain}}
 			}
-			if subdomain != "" { // As siteExistenceCheckers["/"] checks it: the wildcards of the domain stand for a label
-				if valid, reason := hostOk(subdomain+"."+changeWildcards(domain, "x"), false); !valid {
+			if subdomain != "" { // As siteExistenceCheck does: the wildcards of the domain stand for a label
+				if valid, reason := hostOk(subdomain + "." + changeWildcards(domain, "x")); !valid {
 					return configSiteError{domain: domain, where: where, name: reason, keys: []string{domain, subdomain}}
 				}
 			}
@@ -1203,13 +1164,10 @@ func siteSectionsProblem(raw map[string]map[string]interface{}) error {
 	return nil
 }
 
-// panelSettingsProblem checks the settings of "." that guard the panel (see configSettingError). The username
-// and the password are not checked when TURBO_USER or TURBO_PASSWORD replace them.
+// panelSettingsProblem checks the settings of "." that guard the panel (configSettingError), but the username and the
+// password if TURBO_USER or TURBO_PASSWORD replace them.
 func panelSettingsProblem(settings map[string]interface{}) error {
-	// An "M" with a control character is no directory: dropped later (dropControlChars), a turbo.config that only
-	// pointed to another directory was applied as an empty configuration (the default credentials, the panel on any
-	// host, the sites without their settings), and a whole one in the start directory. In JSON a backslash starts an
-	// escape: a Windows path written with single backslashes ("D:\turbo") holds a tab.
+	// dropControlChars would drop it later, and a pointer would be applied as an empty configuration.
 	if text, isString := settings["M"].(string); isString && !textAllowed(text, false) {
 		return configSettingError{"M", `has control characters: in JSON a backslash starts an escape ("D:\turbo" holds a tab), so write the path with "\\" or "/"`}
 	}
@@ -1218,7 +1176,7 @@ func panelSettingsProblem(settings map[string]interface{}) error {
 		if !isString {
 			return configSettingError{"PA", "a string is expected"}
 		}
-		if !textAllowed(text, false) { // dropControlChars would drop it later, and the panel would open to any host
+		if !textAllowed(text, false) { // Dropped later, the panel would open to any host
 			return configSettingError{"PA", "has control characters"}
 		}
 		if list, problem := parsePanelAccess(text); list == nil {
@@ -1250,31 +1208,30 @@ func panelSettingsProblem(settings map[string]interface{}) error {
 }
 
 // plainPassword is the plain-text "P" of turbo.config when it can be used: one rule for checking the file
-// (panelSettingsProblem) and for applying it (loadCredentials). With 24 bytes in one and 64 in the other, a "P" of
-// 25 to 64 bytes made a valid file whose password was never applied, and the panel stayed with the default one.
+// (panelSettingsProblem) and for applying it (loadCredentials), so that no valid file has a password that isn't
+// applied.
 func plainPassword(value interface{}) (string, bool) {
 	text, isString := value.(string)
 	return text, isString && len(text) >= 1 && len(text) <= maxPasswordBytes && textAllowed(text, false)
 }
 
-// dropControlChars removes from a turbo.config read from disk the keys and values with control characters or
-// invalid UTF-8, which the panel doesn't accept, logging where they were. Response templates ("#") may
-// have tabs and line breaks, and so may the expressions of a site's headers (".") and rewrites ("="). The program of
-// a site's preprocessor ("?") is kept, with those characters replaced by U+FFFD: a path that doesn't exist makes its
-// extension answer 500, while without the entry its files would be served as text, their source included.
+// dropControlChars removes from a turbo.config the keys and values with control characters or invalid UTF-8, logging
+// where they were. Response templates ("#") may have tabs and line breaks. The program of a preprocessor ("?") is kept
+// with those characters replaced by U+FFFD, so that its extension answers 500: without the entry, its files would be
+// served as text, their source included.
 func dropControlChars(raw map[string]map[string]interface{}) {
 	var walk func(values map[string]interface{}, where string, whitespace bool, depth int, preprocessors bool, expressions bool)
 	walk = func(values map[string]interface{}, where string, whitespace bool, depth int, preprocessors bool, expressions bool) {
 		for key, value := range values {
 			text, isString := value.(string)
-			// An expression is kept whatever it has: one that doesn't compile answers 500 for what it covers, while without
-			// it the site would go out without a header that may be what keeps it safe
+			// An expression is kept whatever it has: one that doesn't compile answers 500 for what it covers, while
+			// without it the site would go out without a header that may be what keeps it safe
 			if _, isExpression := expressionSource(text); isString && expressions && isExpression && textAllowed(key, false) {
 				continue
 			}
 			if preprocessors && (!textAllowed(key, false) || isString && !textAllowed(text, false)) {
-				// The key too: dropped, an entry "php\t" left the files of php without a preprocessor. With U+FFFD in it, it
-				// is an entry that can't be used, which closes the extension it was meant for (intendedExtension).
+				// The key too: without the entry "php\t", the files of php would have no preprocessor. With U+FFFD in
+				// it, the entry can't be used, which closes the extension it was meant for (intendedExtension).
 				slog.Warn("turbo.config preprocessor with control characters or invalid UTF-8: its extension answers 500 until it is fixed", "where", strconv.Quote(where+key))
 				delete(values, key)
 				if isString {
@@ -1318,9 +1275,8 @@ func withoutControlChars(text string) string {
 	}, strings.ToValidUTF8(text, string(utf8.RuneError)))
 }
 
-// describeConfigError explains where a turbo.config is wrong, so that it can be fixed by hand: the path, the
-// line and column of the error with that line and a mark under the column, the cause, and the backups next to
-// it (newest first). data is nil if the file couldn't be read.
+// describeConfigError explains where a turbo.config is wrong: its path, the line and column of the error with that line
+// and a mark under the column, the cause, and the backups next to it. data is nil if the file couldn't be read.
 func describeConfigError(path string, data []byte, err error) string {
 	var message strings.Builder
 	message.WriteString("  File: " + path + "\n")
@@ -1345,11 +1301,7 @@ func describeConfigError(path string, data []byte, err error) string {
 	} else if settingErr := (configSettingError{}); errors.As(err, &settingErr) {
 		offset, cause = int64(configKeyOffset(data, `"`+settingErr.key+`"`, ".", settingErr.key)+1), err.Error()
 	} else if siteErr := (configSiteError{}); errors.As(err, &siteErr) {
-		keys := siteErr.keys
-		if len(keys) == 0 {
-			keys = []string{siteErr.domain}
-		}
-		offset, cause = int64(configKeyOffset(data, jsonString(siteErr.domain), keys...)+1), err.Error()
+		offset, cause = int64(configKeyOffset(data, jsonString(siteErr.domain), siteErr.keys...)+1), err.Error()
 	} else if errors.As(err, &typeErr) {
 		offset, cause = typeErr.Offset, "an object {...} was expected and there is a value of type "+typeErr.Value
 	}
@@ -1365,9 +1317,8 @@ func describeConfigError(path string, data []byte, err error) string {
 	if position < lineEnd-1 {
 		line = bytes.TrimSuffix(line, []byte("\r"))
 	}
-	// Only a window around the error goes to configLineFragment, which makes a string per character: turbo.config
-	// is saved in one line, and one of 5 MB with a typo made hundreds of MB of them, enough to end a Turbo with
-	// little memory.
+	// Only a window around the error goes to configLineFragment, which makes a string per character: turbo.config is
+	// saved in one line, and one of 5 MB would take hundreds of MB.
 	column := position - lineStart
 	windowStart, windowEnd := max(0, column-configErrorWindow), min(len(line), column+configErrorWindow)
 	for windowStart > 0 && !utf8.RuneStart(line[windowStart]) {
@@ -1391,15 +1342,13 @@ func describeConfigError(path string, data []byte, err error) string {
 	return message.String()
 }
 
-// configSecretKey matches the key "PH" or "P" in a turbo.config and the colon after it, also when the key is written
-// with escapes ("P") and, as the file may be broken right there (the message then shows that fragment), when
-// its colon is missing or it is written with single quotes or with none.
+// configSecretKey matches the key "PH" or "P" in a turbo.config, also with escapes ("\u0050"), and the colon after it.
+// The file may be broken right there: the colon may be missing, and the quotes be single or none.
 var configSecretKey = regexp.MustCompile(`(?:"(?:P|\\u0050)(?:H|\\u0048)?"|'PH?'|\bPH?\b)\s*:?\s*`)
 
 // hideConfigSecrets returns a copy of a turbo.config with the values of "PH" and "P", whatever their type, replaced by
-// asterisks of the same length, so the positions of an error stay the same and the message never shows them: the
-// characters of a string (its quotes stay) and the whole of anything else (a number, a list, an object, or what
-// isn't JSON). The file may be broken: a value that doesn't end hides the rest of it.
+// asterisks of the same length: no message shows them, and the positions of an error stay the same. In a broken file, a
+// value that doesn't end hides the rest.
 func hideConfigSecrets(data []byte) []byte {
 	hidden := bytes.Clone(data)
 	for _, match := range configSecretKey.FindAllIndex(hidden, -1) {
@@ -1412,8 +1361,7 @@ func hideConfigSecrets(data []byte) []byte {
 }
 
 // configSecretSpan is where the value that starts at data[start] is, for hideConfigSecrets: inside the quotes of a
-// string, up to the bracket that closes a list or an object, and up to a comma, a closing bracket or a blank for
-// anything else.
+// string, up to the bracket that closes a list or an object, or up to a comma, a closing bracket or a blank.
 func configSecretSpan(data []byte, start int) (int, int) {
 	if start >= len(data) {
 		return start, start
@@ -1455,14 +1403,12 @@ func configSecretSpan(data []byte, start int) (int, int) {
 	return start, end
 }
 
-// configErrorWindow is how many bytes of the line of a turbo.config error, on each side of it, configLineFragment
-// gets: it shows about 120 characters, and a character takes at most 4 bytes.
+// configErrorWindow is how many bytes on each side of the error configLineFragment gets: it shows about 120 characters,
+// of at most 4 bytes each.
 const configErrorWindow = 480
 
 // configKeyOffset is where the key at the end of keys (one per level of objects, from the top of a turbo.config)
-// starts, its opening quote; or, if the file doesn't have it, where quoted (a key as written) first appears, or -1.
-// Searching only for quoted took the first key of that name anywhere in the file (a header "PA" of a site, for "PA"
-// of ".").
+// starts, its opening quote; or, if the file doesn't have it, where quoted, a key as written, first appears, or -1.
 func configKeyOffset(data []byte, quoted string, keys ...string) int {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	for depth := 0; depth < len(keys); depth++ {
@@ -1491,9 +1437,9 @@ func configKeyOffset(data []byte, quoted string, keys ...string) int {
 	return bytes.Index(data, []byte(quoted))
 }
 
-// configLineFragment returns the line of a turbo.config error with control characters and invalid UTF-8
-// escaped, cut to about 120 characters around column (a byte index), and where the mark goes under it. cutBefore
-// and cutAfter say that line is a window of a longer one (configErrorWindow), cut there.
+// configLineFragment returns the line of a turbo.config error, escaped and cut to about 120 characters around column (a
+// byte index), and where the mark goes under it. cutBefore and cutAfter say that line was already cut there
+// (configErrorWindow).
 func configLineFragment(line []byte, column int, cutBefore bool, cutAfter bool) (fragment string, mark int) {
 	const width = 120
 	var pieces []string // One per character of the line, escaped

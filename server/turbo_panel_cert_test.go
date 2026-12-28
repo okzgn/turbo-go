@@ -1,8 +1,7 @@
 package server
 
-// T09 (N4, D15 (a)): the certificate of the panel's own host is issued and
-// renewed from the panel (cfgPC) with Certbot, for all the hosts of PA, with
-// the ACME challenge served from turbo.panel/webroot on those hosts only.
+// The certificate of the panel's own host is issued and renewed from the panel (cfgPC) with Certbot, for all the hosts
+// of PA, with the ACME challenge served from turbo.panel/webroot on those hosts only.
 
 import (
 	"crypto/tls"
@@ -103,8 +102,7 @@ func TestN04_PanelCertificateFailure(t *testing.T) {
 	}
 }
 
-// The ACME challenge is served only on the hosts of PA, only a token and only
-// files.
+// The ACME challenge is served only on the hosts of PA, only a token and only files.
 func TestN04_PanelACMEChallenge(t *testing.T) {
 	dir, base, _, _ := panelCertSetup(t, "ok")
 	challengeDir := dir + "turbo.panel/webroot/.well-known/acme-challenge/"
@@ -127,8 +125,7 @@ func TestN04_PanelACMEChallenge(t *testing.T) {
 	}
 }
 
-// With only the panel certificate (no site with HTTPS), HTTPS opens: at
-// startup and when the certificate comes later.
+// With only the panel certificate (no site with HTTPS), HTTPS opens: at startup and when the certificate comes later.
 func TestN04_PanelCertificateOpensHTTPS(t *testing.T) {
 	dir := initForTest(t)
 	previousAddr, previousServer := httpsAddr, servers[0]
@@ -186,9 +183,8 @@ func TestN04_PanelCertificateRenewal(t *testing.T) {
 	}
 }
 
-// N68: when the panel certificate is deleted over HTTPS, the response withdraws
-// HSTS (max-age=0): without a certificate, the browser must be able to come back
-// to the panel over HTTP, which is no longer redirected.
+// When the panel certificate is deleted over HTTPS, the response withdraws HSTS (max-age=0): without a certificate, the
+// browser must be able to come back to the panel over HTTP.
 func TestN68_PanelCertificateDeleteClearsHSTS(t *testing.T) {
 	_, base := panelHTTPSSetup(t)
 	httpsListening.Store(false) // The login, over HTTP on panel.test, without the redirect

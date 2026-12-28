@@ -1,8 +1,5 @@
 package server
 
-// Review of 6046dbe (R6), D-09: what had no test of its own. The periodic cleanups of failed logins and denied IPs,
-// the copy of Certbot's ACME accounts, the limits of IT, and the deletion of rewrites and aliases.
-
 import (
 	"os"
 	"path/filepath"
@@ -11,8 +8,8 @@ import (
 	"time"
 )
 
-// R6 D-09: cleanLoginFailures forgets the clients whose window and block ended more than loginLongestBlock ago and
-// have no attempt in flight, the trusts that expired, and the wrong current passwords of the sessions that ended.
+// cleanLoginFailures forgets the clients whose window and block ended more than loginLongestBlock ago and have no
+// attempt in flight, the trusts that expired, and the wrong current passwords of the sessions that ended.
 func TestR6_D09_CleanLoginFailures(t *testing.T) {
 	initForTest(t)
 	old := time.Now().Add(-loginLongestBlock - time.Minute)
@@ -60,7 +57,7 @@ func TestR6_D09_CleanLoginFailures(t *testing.T) {
 	}
 }
 
-// R6 D-09: cleanDeniedIPs forgets the denials whose date passed, and only those.
+// cleanDeniedIPs forgets the denials whose date passed, and only those.
 func TestR6_D09_CleanDeniedIPs(t *testing.T) {
 	initForTest(t)
 	now := time.Now().Unix()
@@ -81,8 +78,8 @@ func TestR6_D09_CleanDeniedIPs(t *testing.T) {
 	}
 }
 
-// R6 D-09: copyACMEAccounts copies the accounts of each ACME server that the folder of a site lacks, private, and
-// keeps the one it has; a copy cut halfway is replaced.
+// copyACMEAccounts copies the accounts of each ACME server that the folder of a site lacks, private, and keeps the one
+// it has; a copy cut halfway is replaced.
 func TestR6_D09_CopyACMEAccounts(t *testing.T) {
 	from, to := t.TempDir()+"/", t.TempDir()+"/"
 	for _, file := range []string{"acme.example/directory/account/regr.json", "acme.example/directory/account/private_key.json", "other.example/kept.json"} {
@@ -114,7 +111,7 @@ func TestR6_D09_CopyACMEAccounts(t *testing.T) {
 	copyACMEAccounts(t.TempDir()+"/missing/", to) // Without accounts yet: nothing
 }
 
-// R6 D-09: IT, the time an idle connection is kept, from 100 ms to 5 minutes, or 0 (that of RT).
+// IT, the time an idle connection is kept: from 100 ms to 5 minutes, or 0 (that of RT).
 func TestR6_D09_IdleTimeoutLimits(t *testing.T) {
 	initForTest(t)
 	for value, want := range map[string]string{
@@ -133,8 +130,8 @@ func TestR6_D09_IdleTimeoutLimits(t *testing.T) {
 	}
 }
 
-// R6 D-09: delRewrite deletes a rewrite by its source as the panel sends it (with the character replacements undone),
-// and delAlias an alias of the site, not another site's.
+// delRewrite deletes a rewrite by its source as the panel sends it (with the character replacements undone), and
+// delAlias an alias of the site, not another site's.
 func TestR6_D09_DeleteRewritesAndAliases(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -143,17 +140,17 @@ func TestR6_D09_DeleteRewritesAndAliases(t *testing.T) {
 		t.Fatalf("rewrite: %q", msg)
 	}
 	token := charReplacements["#"]
-	if ok, msg := subdomainContentDeleters["="](true, map[string]interface{}{"/a" + token + "b": ""}, "localhost", ""); !ok || msg != "Rewrite deleted" {
+	if ok, msg := subdomainContentDeleters["="]("/a"+token+"b", "localhost", ""); !ok || msg != "Rewrite deleted" {
 		t.Errorf("delRewrite with the replacement of #: %v %q", ok, msg)
 	}
-	if ok, msg := subdomainContentDeleters["="](true, map[string]interface{}{"/a#b": ""}, "localhost", ""); ok || msg != "Rewrite not found" {
+	if ok, msg := subdomainContentDeleters["="]("/a#b", "localhost", ""); ok || msg != "Rewrite not found" {
 		t.Errorf("delRewrite again: %v %q", ok, msg)
 	}
 	constructSiteWithoutIndex("other.test", "")
 	domainAliases["mine.example"], domainAliases["theirs.example"] = "localhost", "other.test"
 	defer delete(domainAliases, "theirs.example")
 	for alias, want := range map[string]string{"theirs.example": "Alias of another site", "missing.example": "Alias not found", "mine.example": "Alias deleted"} {
-		ok, msg := subdomainContentDeleters["&"](true, map[string]interface{}{alias: ""}, "localhost", "")
+		ok, msg := subdomainContentDeleters["&"](alias, "localhost", "")
 		if msg != want || ok != (want == "Alias deleted") {
 			t.Errorf("delAlias %s: %v %q; expected %q", alias, ok, msg, want)
 		}

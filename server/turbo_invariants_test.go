@@ -1,8 +1,7 @@
 package server
 
-// T21 (N18, DOC8): the conditions between settings (CIS/CII ≤ 66, CII ≤ CIS
-// and RHT ≤ RT/2) hold whichever setting is changed, and also when
-// turbo.config is loaded.
+// The conditions between settings (CIS/CII ≤ 66, CII ≤ CIS and RHT ≤ RT/2) hold whichever setting is changed, and also
+// when turbo.config is loaded.
 
 import (
 	"strings"
@@ -24,7 +23,7 @@ func TestN18_LimitInvariantsFromPanel(t *testing.T) {
 		{"CII", "100", false},   // Unchanged
 		{"CIS", "50000", false}, // 50000/100 > 66
 		{"CIS", "6600", true},   // Exactly 66
-		{"CIS", "6601", false},  // 66.01: integer division let it through
+		{"CIS", "6601", false},  // 66.01: an integer division would let it through
 		{"CII", "99", false},    // 6600/99 > 66
 		{"CIS", "1000", true},
 		{"CII", "1001", false}, // CII > CIS
@@ -45,8 +44,8 @@ func TestN18_LimitInvariantsFromPanel(t *testing.T) {
 	}
 }
 
-// A turbo.config that does not meet them is loaded with the dependent value
-// corrected and a warning, whatever the order of the keys.
+// A turbo.config that does not meet them is loaded with the dependent value corrected and a warning, whatever the order
+// of the keys.
 func TestN18_LimitInvariantsFromFile(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)

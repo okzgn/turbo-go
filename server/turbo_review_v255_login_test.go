@@ -1,8 +1,5 @@
 package server
 
-// The tests of B6 of the review of v2.5.5, a login that is being checked while the panel's credentials change: each
-// failed before its fix.
-
 import (
 	"net/url"
 	"os"
@@ -15,7 +12,6 @@ import (
 	"time"
 )
 
-// r255SessionsOf counts the sessions that ip has open.
 func r255SessionsOf(ip string) (open int) {
 	withReadLock(func() {
 		for key := range signedInTokens {
@@ -27,10 +23,9 @@ func r255SessionsOf(ip string) (open int) {
 	return open
 }
 
-// B6: a change of the credentials closes every session, and a login with the old ones, whose password had already been
-// checked, opened its own right after: whoever knew the old password went on in the panel. Here each change comes while
-// the login derives the key of its password. The login is checked again with the credentials that the change left: it
-// gets what one that comes later gets.
+// A login that is being checked while the credentials change is checked again with the ones the change left: whoever
+// knew the old password can't open a session after the change closed them all. Here each change comes while the login
+// derives the key of its password.
 func TestR255_B6_ALoginWhileTheCredentialsChange(t *testing.T) {
 	const client, admin, another = "198.51.100.90", "198.51.100.91", "Another-password-12"
 	type panel struct {
@@ -142,8 +137,8 @@ func TestR255_B6_ALoginWhileTheCredentialsChange(t *testing.T) {
 	}
 }
 
-// B6, with the password already checked before, as it usually is: then nothing is derived, and what is left between the
-// check and the opening is very short, but whoever signs in without a pause got a session in some of the changes.
+// The same with the password remembered from before, as it usually is: nothing is derived, and very little is left
+// between the check and the opening.
 func TestR255_B6_LoginsWithoutAPauseWhileThePasswordChanges(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
@@ -211,8 +206,8 @@ func TestR255_B6_TheDefaultPasswordFromElsewhereOpensNothing(t *testing.T) {
 	}
 }
 
-// B6: a login is compared with the credentials it is given, both of them, whatever the panel's are by then; and what is
-// remembered of it, which spares the next one its PBKDF2, is the pair that matched.
+// A login is compared with the credentials it is given, both of them, whatever the panel's are by then; and the pair
+// that matched is remembered, which spares the next one its PBKDF2.
 func TestR255_B6_ALoginIsComparedWithTheCredentialsGiven(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)

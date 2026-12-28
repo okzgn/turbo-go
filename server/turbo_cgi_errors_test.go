@@ -1,9 +1,7 @@
 package server
 
-// T16 (N44, N47, N48, F5): the 504 of a CGI that goes past WT reaches the
-// client, in HTTP/1 and in HTTP/2, and the CGI's errors (a malformed Status,
-// header lines or blocks that are too long, no headers) get Turbo's
-// template, never an empty 200 or a panic.
+// The 504 of a CGI that goes past WT reaches the client, in HTTP/1 and in HTTP/2, and the CGI's errors (a malformed
+// Status, header lines or blocks that are too long, no headers) get Turbo's template.
 
 import (
 	"bufio"
@@ -116,8 +114,8 @@ func TestN48_CGILongHeaders(t *testing.T) {
 	}
 }
 
-// N47: a CGI answer without Content-Type (a header that isn't one, nor Location) gets the 500 of the template,
-// and a chunked body reaches the CGI whole, with its length: Turbo reads it before the CGI starts.
+// A CGI answer without Content-Type (a header that isn't one, nor Location) gets the 500 of the template, and a chunked
+// body reaches the CGI whole, with its length: Turbo reads it before the CGI starts.
 func TestN47_CGIErrorsWithTemplate(t *testing.T) {
 	dir := cgiSite(t)
 	os.WriteFile(dir+"localhost/@/no-type.cgi", []byte("X-Other: 1\r\n\r\nbody\n"), 0644) // With raw=1, cgiecho writes the script as its answer
@@ -139,10 +137,10 @@ func TestN47_CGIErrorsWithTemplate(t *testing.T) {
 	}
 }
 
-// FuzzCGIResponse: whatever a CGI writes as its answer (cgiecho with raw=1 writes the script file as it is),
-// the client gets a well-formed HTTP/1.1 response with a status of 200-599, a single Server header and no CR or
-// LF inside a header; its body is the CGI's, as far as its headers say (all that it declares, and cut if there is
-// less); an answer without a line break gets the 500 of the template; nothing panics, and the server keeps serving.
+// FuzzCGIResponse: whatever a CGI writes as its answer (cgiecho with raw=1 writes the script file as it is), the client
+// gets a well-formed HTTP/1.1 response with a status of 200-599, a single Server header and no CR or LF inside a
+// header; its body is the CGI's, as far as its headers say, and cut if there is less; an answer without a line break
+// gets the 500 of the template; and the server keeps serving.
 func FuzzCGIResponse(f *testing.F) {
 	for _, seed := range []string{
 		"Content-Type: text/plain\r\n\r\nhola",
@@ -171,12 +169,10 @@ func FuzzCGIResponse(f *testing.F) {
 	}
 	dir := cgiSite(f)
 	script := dir + "localhost/@/x.cgi"
-	// Each input comes from another loopback address: at fuzzing speed, one address would be blocked by the
-	// per-IP limit (429, and then its new connections closed). They go round 65 536 of them: past
-	// ipReferenceLimit addresses, which a worker reaches in a long run, the new ones share the limiter's
-	// overflow entry and get the 429 too (the cleaning that frees the entries doesn't run in the tests).
-	// The client connects from each of them (on Windows, that also spreads the ports in TIME_WAIT) where the
-	// system has them; elsewhere (macOS has only 127.0.0.1), the server sees each connection as coming from one.
+	// Each input comes from another loopback address, as the per-IP limit would block a single one at fuzzing speed.
+	// They go round 65 536 of them: past ipReferenceLimit addresses, the new ones would share the limiter's overflow
+	// entry. Where the system has them, the client connects from each (on Windows, that also spreads the ports in
+	// TIME_WAIT); elsewhere (macOS has only 127.0.0.1), the server sees each connection as coming from one.
 	var client atomic.Uint32
 	nextAddress := func() net.IP {
 		n := client.Add(1)
@@ -271,10 +267,9 @@ func bodyWritten(output []byte) []byte {
 	}
 }
 
-// N83: the framing of a response is Turbo's: the hop-by-hop headers a CGI writes (Transfer-Encoding,
-// Connection...), a Content-Length given more than once and a header with control characters are dropped.
-// Before, a Transfer-Encoding of the CGI went out next to the server's chunked, and the client (or a proxy)
-// couldn't tell where the response ended; and a NUL in a header made the response unreadable.
+// The framing of a response is Turbo's: the hop-by-hop headers a CGI writes (Transfer-Encoding, Connection...), a
+// Content-Length given more than once and a header with control characters are dropped. With them, a client or a proxy
+// couldn't tell where the response ends.
 func TestN83_CGIHopByHopHeadersDropped(t *testing.T) {
 	dir := cgiSite(t)
 	base := startServer(t)

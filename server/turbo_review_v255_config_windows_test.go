@@ -2,8 +2,6 @@
 
 package server
 
-// What the tests of turbo.config of the review of v2.5.5 need of Windows.
-
 import (
 	"errors"
 	"os"
@@ -18,10 +16,9 @@ var (
 	r255UnlockFile = syscall.NewLazyDLL("kernel32.dll").NewProc("UnlockFileEx")
 )
 
-// r255HoldConfig keeps the file at path from being read, as a program that has it open only for itself, until the
-// function that it returns is called. Neither its date nor its size change. What it says is locked too: Windows lets the
-// others read a file that is open like that if who opened it may not write to it, and the CI's Windows reads it anyway.
-// Nothing reads what another one has locked.
+// r255HoldConfig keeps the file at path from being read until release, as a program that has it open only for itself.
+// Its date and size don't change. Its content is locked too: Windows lets others read a file open like that if its
+// opener may not write to it.
 func r255HoldConfig(t *testing.T, path string) (release func()) {
 	t.Helper()
 	const sharingViolation, exclusiveAtOnce, all = syscall.Errno(32), 2 | 1, 0xffffffff

@@ -1,7 +1,7 @@
 package server
 
-// C1 (H24): the redirect to HTTPS goes to the port of TURBO_HTTPS_ADDR, and the
-// www and root ones (W, R) keep the port of the Host.
+// The redirect to HTTPS goes to the port of TURBO_HTTPS_ADDR, and the www and root ones (W, R) keep the port of the
+// Host.
 
 import (
 	"crypto/tls"
@@ -18,7 +18,7 @@ func TestC1_RedirectPorts(t *testing.T) {
 	siteSSLConfig["localhost"].https = true // HTTPS on, with a certificate that covers localhost
 	certificatesByName.Store(&map[string]*tls.Certificate{"localhost": {}})
 	globalMutex.Unlock()
-	httpsListening.Store(true) // As if Turbo's HTTPS were open: nothing is redirected to one that isn't
+	httpsListening.Store(true) // As if Turbo's HTTPS were open
 	t.Cleanup(func() { certificatesByName.Store(&map[string]*tls.Certificate{}); httpsListening.Store(false) })
 
 	location := func(hostHeader string) string {

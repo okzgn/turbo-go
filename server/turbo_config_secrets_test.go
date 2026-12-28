@@ -1,11 +1,11 @@
 package server
 
-// R5-09 (production reviews of 2026-11-04): the credentials of turbo.config and the secrets around them.
-// - A plain "P" was hashed again, with PBKDF2 under the global lock, each time the file was read, and the new hash
-//   closed every session. It is hashed before the lock now, and the password in use keeps its hash.
-// - The message of an invalid turbo.config showed a "P" or "PH" that wasn't a string (a number, an array…).
-// - Certbot, and its hooks, got all of Turbo's environment, TURBO_PASSWORD included.
-// - An "E" with "+" (admin+certs@example.com) written in turbo.config was read as a space, and dropped.
+// The credentials of turbo.config and the secrets around them.
+// - A plain "P" is hashed (PBKDF2) before the global lock, and the password in use keeps its hash: a new one would close
+//   every session.
+// - The message of an invalid turbo.config hides a "P" or "PH" of any type.
+// - Certbot, and its hooks, don't get Turbo's secrets from its environment (TURBO_PASSWORD).
+// - An "E" with "+" (admin+certs@example.com) written in turbo.config is read as such.
 
 import (
 	"context"

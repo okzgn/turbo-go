@@ -1,9 +1,5 @@
 package server
 
-// Review of 6046dbe (R6), 7.2: the settings of a site are a struct with a field for each, not a map of any value
-// by a letter, where "C" was a bool or the text of a failure and "S" a number. What turbo.config and the panel get
-// of them is, byte by byte, what it was.
-
 import (
 	"net/url"
 	"reflect"
@@ -12,7 +8,8 @@ import (
 	"testing"
 )
 
-// mapSiteSettingsList is how the "!" member of a site's JSON was written from the map of its settings.
+// mapSiteSettingsList writes the "!" member of a site's JSON from a map of its settings, as versions before the struct
+// did: what turbo.config and the panel get must be the same.
 func mapSiteSettingsList(settings map[string]interface{}) string {
 	var jsonBuilder strings.Builder
 	jsonBuilder.WriteString("{")
@@ -39,8 +36,8 @@ func mapSiteSettingsList(settings map[string]interface{}) string {
 	return "\"!\":" + jsonBuilder.String()
 }
 
-// R6 7.2: for every combination of settings, the section that the checker of turbo.config gets and the "!" that
-// turbo.config and the panel get are what the map gave.
+// For every combination of settings, the section that the checker of turbo.config gets and the "!" that turbo.config
+// and the panel get are what the map gives.
 func TestR6_M72_SiteSettingsWrittenAsBefore(t *testing.T) {
 	initForTest(t)
 	certificates := []struct {
@@ -97,8 +94,7 @@ func TestR6_M72_SiteSettingsWrittenAsBefore(t *testing.T) {
 	}
 }
 
-// R6 7.2: what an attempt of Certbot leaves in "C", and how the next "Create SSL" answers a failure: once, with its
-// text, as when "C" held that text in place of its bool.
+// What an attempt of Certbot leaves in "C", and how the next "Create SSL" answers a failure: once, with its text.
 func TestR6_M72_CertificateStateOfAnAttempt(t *testing.T) {
 	for _, c := range []struct {
 		status   interface{}

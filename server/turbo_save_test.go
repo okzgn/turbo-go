@@ -1,9 +1,5 @@
 package server
 
-// T03 (N3, I15): saving turbo.config doesn't make the periodic reload apply it
-// again and undo what was changed afterwards; the write uses a temporary file
-// of its own.
-
 import (
 	"os"
 	"path/filepath"
@@ -13,8 +9,8 @@ import (
 	"time"
 )
 
-// N3: after setC, what is changed in the panel stays in use after the
-// periodic reload: the password, PA, a limit, HTTPS and a denied IP.
+// After setC, what is changed in the panel stays in use after the periodic reload, which doesn't apply the saved file
+// again: the password, PA, a limit, HTTPS and a denied IP.
 func TestN03_SaveDoesNotReload(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -60,10 +56,10 @@ func TestN03_SaveDoesNotReload(t *testing.T) {
 	}
 }
 
-// N3: a hand edit after saving does apply on the reload.
+// A hand edit after saving does apply on the reload.
 func TestN03_HandEditAfterSaveApplies(t *testing.T) {
 	dir := initForTest(t)
-	ok := saveDefaultConfig() // It takes the locks itself (T20)
+	ok := saveDefaultConfig()
 	if !ok {
 		t.Fatal("couldn't save")
 	}
@@ -83,8 +79,7 @@ func TestN03_HandEditAfterSaveApplies(t *testing.T) {
 	}
 }
 
-// I15: a turbo.config.tmp that already exists (a file or a link) isn't used as
-// the temporary file: it is neither overwritten nor followed.
+// A turbo.config.tmp that already exists (a file or a link) is neither overwritten nor followed.
 func TestI15_SaveIgnoresExistingTmp(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.config.tmp", []byte("foreign"), 0600)
@@ -92,7 +87,7 @@ func TestI15_SaveIgnoresExistingTmp(t *testing.T) {
 	os.WriteFile(outside, []byte("outside"), 0600)
 	link := filepath.Join(t.TempDir(), "turbo.config")
 	linked := os.Symlink(outside, link+".tmp") == nil
-	ok := saveDefaultConfig() // It takes the locks itself (T20)
+	ok := saveDefaultConfig()
 	if !ok {
 		t.Fatal("couldn't save")
 	}
@@ -115,8 +110,8 @@ func TestI15_SaveIgnoresExistingTmp(t *testing.T) {
 	}
 }
 
-// N94: after the first save of a Turbo started without turbo.config, the file holds the configuration in use: if it
-// disappears later, that configuration stays, as with one read at start, instead of the defaults.
+// After the first save of a Turbo started without turbo.config, the file holds the configuration in use: if it
+// disappears later, that configuration stays, as with one read at start.
 func TestN94_FirstSaveThenConfigRemoved(t *testing.T) {
 	dir := initForTest(t)
 	resetTestState(dir)
@@ -139,8 +134,8 @@ func TestN94_FirstSaveThenConfigRemoved(t *testing.T) {
 	}
 }
 
-// N95: saving from the panel over a turbo.config edited by hand since Turbo read or wrote it (a reload hasn't
-// applied it yet, it was rejected, or a later Turbo wrote it) first copies that edit to a .bak.
+// Saving from the panel over a turbo.config edited by hand since Turbo read or wrote it (a reload hasn't applied it
+// yet, it was rejected, or a later Turbo wrote it) first copies that edit to a .bak.
 func TestN95_SaveKeepsHandEdit(t *testing.T) {
 	for _, scenario := range []string{"not reloaded", "rejected", "later schema"} {
 		dir := initForTest(t)
@@ -174,8 +169,7 @@ func TestN95_SaveKeepsHandEdit(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, F8: two copies of turbo.config made within the same second are both kept (the second with
-// "-2"): before, the second replaced the first.
+// Two copies of turbo.config made within the same second are both kept (the second with "-2").
 func TestRL_F8_BackupsOfTheSameSecondKept(t *testing.T) {
 	dir := filepath.ToSlash(t.TempDir()) + "/"
 	path := dir + "turbo.config.20261104-150405.bak"

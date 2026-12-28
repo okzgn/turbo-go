@@ -1,6 +1,6 @@
 package server
 
-// O5: the JSON of the configuration ("sites", turbo.config) with 500 sites.
+// The JSON of the configuration ("sites", turbo.config) with 500 sites.
 
 import (
 	"strconv"

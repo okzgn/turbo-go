@@ -1,9 +1,5 @@
 package main
 
-// B8 (H14): -check also verifies Turbo's own files (0.*.go) and the Go sources
-// the package is regenerated from, and a patch hunk that matches in more than
-// one place is not applied.
-
 import (
 	"go/ast"
 	"go/build"
@@ -102,8 +98,8 @@ func TestB8_AmbiguousHunk(t *testing.T) {
 	}
 }
 
-// N50: -output deletes nothing it didn't generate: a directory with other files
-// is refused, and in one marked by an earlier output only its names are touched.
+// -output is refused in a directory with other files, and in one marked by an earlier output it only touches the files
+// of that output.
 func TestN50_OutputDeletesNothingElse(t *testing.T) {
 	if testing.Short() {
 		t.Skip("regenerates the fork")
@@ -121,7 +117,7 @@ func TestN50_OutputDeletesNothingElse(t *testing.T) {
 	if err := run("..", output, 1, false, false, false, func(string, ...any) {}); err != nil {
 		t.Fatalf("-output in an empty directory: %v", err)
 	}
-	os.WriteFile(foreign, []byte("package main\n"), 0o644) // Added after the first output: not one of its names
+	os.WriteFile(foreign, []byte("package main\n"), 0o644) // Not one of its names
 	if err := run("..", output, 2, false, false, false, func(string, ...any) {}); err != nil {
 		t.Fatalf("-output over an earlier output: %v", err)
 	}
@@ -130,8 +126,7 @@ func TestN50_OutputDeletesNothingElse(t *testing.T) {
 	}
 }
 
-// N50: -patches needs -output, and -update combines with neither and doesn't
-// downgrade without -allow-downgrade.
+// -patches needs -output, and -update combines with neither and doesn't downgrade without -allow-downgrade.
 func TestN50_IncompatibleOptions(t *testing.T) {
 	none := func(string, ...any) {}
 	if err := run("..", "", 3, false, false, false, none); err == nil || !strings.Contains(err.Error(), "-output") {
@@ -147,9 +142,8 @@ func TestN50_IncompatibleOptions(t *testing.T) {
 	}
 }
 
-// N51: the patch reader checks the @@ counts, treats "-- " as content, refuses
-// hunks without context and any line that is neither in a hunk nor in the git
-// header of a file (N71).
+// The patch reader checks the @@ counts, treats "-- " as content, and refuses hunks without context and any line that
+// is neither in a hunk nor in the git header of a file.
 func TestN51_PatchReader(t *testing.T) {
 	files := func() map[string]string { return map[string]string{"x.go": "a\n-- b\nc\nd\n"} }
 	cases := []struct {
@@ -159,7 +153,6 @@ func TestN51_PatchReader(t *testing.T) {
 		{"right counts", "--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@\n a\n--- b\n+B\n c\n", true},
 		{"counts that don't add up", "--- a/x.go\n+++ b/x.go\n@@ -1,4 +1,3 @@\n a\n--- b\n+B\n c\n", false},
 		{"no context", "--- a/x.go\n+++ b/x.go\n@@ -2,1 +2,1 @@\n--- b\n+B\n", false},
-		// An extra line after a hunk is not skipped, nor is the hunk that follows it (N71)
 		{"extra line after the hunk", "--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@\n a\n--- b\n+B\n c\n+X\n@@ -4,1 +4,1 @@\n-d\n+D\n", false},
 		{"git headers before the file", "diff --git a/x.go b/x.go\nindex 1..2 100644\n--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@\n a\n--- b\n+B\n c\n", true},
 		{"loose text before the file", "Subject: something\n--- a/x.go\n+++ b/x.go\n@@ -1,3 +1,3 @@\n a\n--- b\n+B\n c\n", false},
@@ -176,7 +169,7 @@ func TestN51_PatchReader(t *testing.T) {
 	}
 }
 
-// N51: without any patch there is nothing to check, and -check stops.
+// Without any patch there is nothing to check, and -check stops.
 func TestN51_WithoutPatches(t *testing.T) {
 	if testing.Short() {
 		t.Skip("regenerates the fork")
@@ -191,9 +184,8 @@ func TestN51_WithoutPatches(t *testing.T) {
 	}
 }
 
-// N108: a patch only changes generated files in place. A "new file" patch over one that exists (it replaced
-// it whole, without any context checked), a patch that touches an own file of Turbo (0.*) and a rename (it
-// copied the file under another name and kept the old one) are refused.
+// A patch only changes generated files in place: one that creates a file that exists, that touches an own file of Turbo
+// (0.*) or that renames is refused.
 func TestN108_RefusedPatches(t *testing.T) {
 	cases := []struct{ name, patch string }{
 		{"new file over a generated one", "--- /dev/null\n+++ b/x.go\n@@ -0,0 +1,1 @@\n+other\n"},
@@ -214,8 +206,7 @@ func TestN108_RefusedPatches(t *testing.T) {
 	}
 }
 
-// R6-04 (production review of 2026-11-04): the "go" line of go.mod is the version of UPSTREAM. With "go 1.26", a
-// build with an older Go 1.26.x mixed the fork's net/http with that Go's own crypto/tls and net/url.
+// The "go" line of go.mod is the version of UPSTREAM.
 func TestRP3_R604_GoModVersion(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "UPSTREAM"), []byte("go1.26.10\r\n"), 0o644); err != nil {
@@ -241,16 +232,14 @@ func TestRP3_R604_GoModVersion(t *testing.T) {
 	if err := goModVersion(goMod, dir, true); err == nil {
 		t.Error("a go.mod without a go line passed")
 	}
-	// The repository's own go.mod says the version of its UPSTREAM.
+	// The repository's own go.mod
 	if err := goModVersion(filepath.Join("..", "..", "go.mod"), "..", true); err != nil {
 		t.Error(err)
 	}
 }
 
-// R6 N-10: a deletion that doesn't remove the whole file, a name with folders, and the line break at the end of a
-// file as "\ No newline at end of file" says. A deletion deleted the file whatever its hunks covered, only the last
-// part of a path was taken ("sub/x.go" changed "x.go"), and the marker was skipped: the result kept the ending of the
-// original.
+// A deletion that doesn't remove the whole file and a name with folders are refused, and the line break at the end of a
+// file is what "\ No newline at end of file" says.
 func TestR6_N10_WhatAPatchSays(t *testing.T) {
 	cases := []struct {
 		name, patch string
@@ -278,7 +267,7 @@ func TestR6_N10_WhatAPatchSays(t *testing.T) {
 			t.Errorf("%s: x.go is %q (there %v); expected %q", c.name, got, kept, c.file)
 		}
 	}
-	// A file without a final line break: a hunk that reaches its end says so, and the result ends as it says
+	// A file without a final line break
 	for _, c := range []struct {
 		name, patch string
 		ok          bool
@@ -301,8 +290,7 @@ func TestR6_N10_WhatAPatchSays(t *testing.T) {
 	}
 }
 
-// R6 N-10: a patch that leaves customNetHttp with a type error stops the regeneration. Only the syntax and the
-// format were checked: the error was found when building.
+// A patch that leaves customNetHttp with a type error stops the regeneration.
 func TestR6_N10_TypesAfterThePatches(t *testing.T) {
 	if testing.Short() {
 		t.Skip("regenerates the fork")
@@ -331,10 +319,8 @@ func TestR6_N10_TypesAfterThePatches(t *testing.T) {
 	}
 }
 
-// What Go 1.27 brought to the merge: a field embedded through an alias of a type that is renamed (the field and its
-// uses follow the alias), a //go:linkname of a renamed name (the directive follows it) and one that gives a function
-// written in the package the symbol of another package, for Go's own tests, which goes away with its body kept: a
-// program that also links net/http had the symbol twice.
+// A field embedded through an alias of a renamed type and its uses follow the alias; a //go:linkname follows the
+// renaming of its name, and one that gives a function with a body the symbol of another package goes away.
 func TestGo127_AliasFieldsAndLinknames(t *testing.T) {
 	const text = `package small
 
@@ -402,8 +388,8 @@ func open() int { return 2 }
 	}
 }
 
-// R6 N-11: NOTICE names the Go release of UPSTREAM and the versions of golang.org/x/net and golang.org/x/text that it
-// vendors; -check verifies them and -update writes them, keeping the lines of NOTICE.
+// NOTICE names the Go release of UPSTREAM and the versions of golang.org/x/net and golang.org/x/text that it vendors:
+// -check verifies them and -update writes them, keeping the lines of NOTICE.
 func TestR6_N11_NoticeVersions(t *testing.T) {
 	dir := t.TempDir()
 	notice := "taken from the Go release\nnamed in the UPSTREAM file (go1.26.10: golang.org/x/net\nv0.47.0 and golang.org/x/text v0.31.0,\nas vendored by that release).\n"

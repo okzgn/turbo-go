@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about the mode dx and the CGI slots of the review of v2.5
-// (_revision/INFORME_REVISION_4cb626c.md, blocks 3 and 4): each failed before its fix.
-
 import (
 	"bufio"
 	"bytes"
@@ -20,8 +17,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// V2.5 review X-1: a request whose client went away while it waited for a slot reaches no worker: the worker that
-// waits goes on waiting for the next request, instead of being cut for that client.
+// A request whose client went away while it waited for a slot reaches no worker: the worker that waits goes on waiting
+// for the next request.
 func TestV25R_X1_AClientGoneWhileWaitingKeepsTheWorker(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	if ok, message := setting("CGP", "1"); !ok {
@@ -36,15 +33,14 @@ func TestV25R_X1_AClientGoneWhileWaitingKeepsTheWorker(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	request, _ := http.NewRequest("GET", base+"/x.dx", nil)
 	request.Host = "localhost"
-	(&http.Client{Timeout: 200 * time.Millisecond}).Do(request) // Gone while it waits for the slot
+	(&http.Client{Timeout: 200 * time.Millisecond}).Do(request)
 	holder := <-done
 	if after := pidAfter(t, base); holder != before || after != before {
 		t.Errorf("the worker: %s, then %s for the request that held the slot, then %s; expected the same worker", before, holder, after)
 	}
 }
 
-// V2.5 review E-10: the requests that wait for a slot get one in their order of arrival, each handed the slot that a
-// CGI frees (every end woke them all, and the first to run took it).
+// The requests that wait for a slot get one in their order of arrival, each handed the slot that a CGI frees.
 func TestV25R_E10_TheSlotsGoInOrder(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)
@@ -82,8 +78,8 @@ func TestV25R_E10_TheSlotsGoInOrder(t *testing.T) {
 	}
 }
 
-// V2.5 review E-4 (decision D1): a client that holds its share of the slots (a quarter) waits behind the requests of
-// others: another client is served as soon as a slot is free, instead of waiting behind its queue until 503.
+// A client that holds its share of the slots (a quarter) waits behind the requests of others: another client is served
+// as soon as a slot is free.
 func TestV25R_E4_OneClientDoesntTakeEveryTurn(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)
@@ -119,8 +115,8 @@ func TestV25R_E4_OneClientDoesntTakeEveryTurn(t *testing.T) {
 	}
 }
 
-// V2.5 review X-3: a first chunk larger than a worker may send is refused before the answer starts (500, and nothing
-// of it goes out), and an answer that breaks after it started leaves a line in the log.
+// A first chunk larger than a worker may send is refused before the answer starts (500, and nothing of it goes out),
+// and an answer that breaks after it started leaves a line in the log.
 func TestV25R_X3_AFirstChunkTooLargeIsA500(t *testing.T) {
 	const id = 0x0123456789abcdef
 	answer := append([]byte{0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01}, dxAnswer(200, [][2]string{{"Content-Type", "text/plain"}}, strings.Repeat("x", dxMaxChunk+1))...)
@@ -142,8 +138,8 @@ func TestV25R_X3_AFirstChunkTooLargeIsA500(t *testing.T) {
 	}
 }
 
-// V2.5 review X-4: an answer without a body (204, 304) whose worker sends one anyway goes out whole, and the worker is
-// used again: the body is read and dropped.
+// An answer without a body (204, 304) whose worker sends one anyway goes out whole, and the worker is used again: the
+// body is read and dropped.
 func TestV25R_X4_NoContentWithABodyKeepsTheWorker(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	before := pidAfter(t, base)
@@ -157,8 +153,8 @@ func TestV25R_X4_NoContentWithABodyKeepsTheWorker(t *testing.T) {
 	}
 }
 
-// V2.5 review X-5: the site's template, which answers an error that a worker sends without a body, goes without the
-// worker's headers that describe a body.
+// The site's template, which answers an error that a worker sends without a body, goes without the worker's headers
+// that describe a body.
 func TestV25R_X5_TheTemplateWithoutTheWorkersBodyHeaders(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	request, _ := http.NewRequest("GET", base+"/x.dx?status=404&empty=1&header=Content-Encoding:%20gzip&header=ETag:%20%22x%22&header=X-Own:%201", nil)
@@ -172,17 +168,15 @@ func TestV25R_X5_TheTemplateWithoutTheWorkersBodyHeaders(t *testing.T) {
 	if response.StatusCode != 404 || response.Header.Get("Content-Encoding") != "" || response.Header.Get("ETag") != "" || response.Header.Get("X-Own") != "1" || !strings.Contains(string(body), "404") {
 		t.Errorf("the template of a 404 without a body: %d, Content-Encoding %q, ETag %q, X-Own %q, %.60q", response.StatusCode, response.Header.Get("Content-Encoding"), response.Header.Get("ETag"), response.Header.Get("X-Own"), body)
 	}
-	// Second pass, D-2: the status is the script's, and so are its headers about keeping the answer, which the error
-	// pages of Turbo itself go without (E-5): a 404 that its script marks "no-store" went out without it.
+	// The status is the script's, and so are its headers about keeping the answer, which the error pages of Turbo
+	// itself go without.
 	code, header := v25ReviewHead(t, base, "/x.dx?status=404&empty=1&header=Cache-Control:%20no-store&header=Content-Range:%20bytes%200-1/2")
 	if code != 404 || header.Get("Cache-Control") != "no-store" || header.Get("Content-Range") != "" {
 		t.Errorf("the template of a worker's 404: %d, Cache-Control %q, Content-Range %q; expected the worker's Cache-Control, and no Content-Range", code, header.Get("Cache-Control"), header.Get("Content-Range"))
 	}
 }
 
-// V2.5 review, second pass, D-1: the status of a worker's answer is the one of the protocol; a header named Status is
-// one more header. Read as a CGI's, it made a 200 with a body a 204, which takes none: the connection was cut, and the
-// worker ended.
+// The status of a worker's answer is the one of the protocol; a header named Status is one more header.
 func TestV25R_D1_AWorkersStatusHeaderIsNoStatus(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	before := pidAfter(t, base)
@@ -194,8 +188,7 @@ func TestV25R_D1_AWorkersStatusHeaderIsNoStatus(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, D-3: the log says that the time of a request (WT) ended after its answer had started: the
-// connection is cut, and nothing told why.
+// The log says when the time of a request (WT) ended after its answer had started: the connection is cut.
 func TestV25R_D3_TheLogSaysThatTheTimeEndedAfterTheAnswerStarted(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	if ok, message := setting("WT", "1s"); !ok {
@@ -212,7 +205,7 @@ func TestV25R_D3_TheLogSaysThatTheTimeEndedAfterTheAnswerStarted(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, D-6: no worker is taken, nor started, for a request whose client is already gone.
+// No worker is taken, nor started, for a request whose client is already gone.
 func TestV25R_D6_NoWorkerStartsForAClientAlreadyGone(t *testing.T) {
 	setupDX(t, toolPath("dxecho"))
 	mode := preprocessorModes["dx"].(*dxMode)
@@ -235,7 +228,7 @@ func TestV25R_D6_NoWorkerStartsForAClientAlreadyGone(t *testing.T) {
 	}
 }
 
-// V2.5 review X-16: a worker gets of Turbo's environment what the CGI host gives a CGI.
+// A worker gets of Turbo's environment what the CGI host gives a CGI.
 func TestV25R_X16_AWorkerGetsTheEnvironmentOfACGI(t *testing.T) {
 	environment := strings.Join(dxEnvironment(), "\n")
 	for _, name := range customNetHttp.TurboInheritedEnvironment() {

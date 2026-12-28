@@ -1,10 +1,5 @@
 package server
 
-// Review of 6046dbe (R6), V-12: the minor points of the validators. An e-mail that can't be removed, headers that only
-// HTTP sets, ports that don't exist, a header deleted only in its own case, MIME types and index positions of
-// turbo.config, messages of "unchanged" that compared what wasn't normalized yet, sites named as an IP address, the
-// time of Certbot with a DNS adapter, and a way to change the sites directory that production doesn't use.
-
 import (
 	"net/url"
 	"os"
@@ -16,8 +11,7 @@ import (
 	"time"
 )
 
-// R6 V-12a: cfgE with an empty value removes the e-mail of a site: its certificate stays, and is no longer renewed.
-// No empty e-mail was accepted, so the only way to stop the renewal was to delete the certificate.
+// cfgE with an empty value removes the e-mail of a site: its certificate stays, and is no longer renewed.
 func TestR6_V12a_EmptyEmailStopsTheRenewal(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -47,7 +41,7 @@ func TestR6_V12a_EmptyEmailStopsTheRenewal(t *testing.T) {
 	if before == 0 {
 		t.Fatal("the certificate wasn't renewed with the e-mail: the test proves nothing")
 	}
-	if code, body := send("/admin:inside:cfgE?s=localhost&d=&a=&b=Admin"); code != 200 || body != "E-mail removed" { // It needs the current password (v2.5 review S-9)
+	if code, body := send("/admin:inside:cfgE?s=localhost&d=&a=&b=Admin"); code != 200 || body != "E-mail removed" { // It needs the current password
 		t.Errorf("cfgE with an empty value: %d %q; expected 200 \"E-mail removed\"", code, body)
 	}
 	globalMutex.RLock()
@@ -68,7 +62,7 @@ func TestR6_V12a_EmptyEmailStopsTheRenewal(t *testing.T) {
 	if !fileExists(dir + "localhost/" + certFileName) {
 		t.Error("removing the e-mail deleted the certificate")
 	}
-	// "Create SSL" still needs one
+	// "Create SSL" needs one
 	os.Remove(dir + "localhost/" + certFileName)
 	os.Remove(dir + "localhost/" + keyFileName)
 	if code, body := send("/admin:inside:cfgC?s=localhost&d=&a=1"); code != 400 || body != "E-mail required to create the certificate" {
@@ -76,8 +70,8 @@ func TestR6_V12a_EmptyEmailStopsTheRenewal(t *testing.T) {
 	}
 }
 
-// R6 V-12b: a site can't set the headers that HTTP itself sets for the connection and the length of the body, which
-// could cut or join responses. From turbo.config, they are discarded with a warning.
+// A site can't set the headers that HTTP itself sets for the connection and the length of the body, which could cut or
+// join responses. From turbo.config, they are discarded with a warning.
 func TestR6_V12b_HeadersThatHTTPSets(t *testing.T) {
 	dir := initForTest(t)
 	add := func(name string) (bool, string) {
@@ -106,7 +100,7 @@ func TestR6_V12b_HeadersThatHTTPSets(t *testing.T) {
 	}
 }
 
-// R6 V-12c: a port above 65535 isn't a host. It was taken as one, and a request with it was served.
+// A Host with a port above 65535 isn't one.
 func TestR6_V12c_PortsThatDontExist(t *testing.T) {
 	for host, want := range map[string]string{"localhost:65535": "localhost:65535", "[::1]:443": "[::1]:443", "localhost:00080": "localhost:00080"} {
 		if got, ok := canonicalHost(host); !ok || got != want {
@@ -127,8 +121,7 @@ func TestR6_V12c_PortsThatDontExist(t *testing.T) {
 	}
 }
 
-// R6 V-12d: delHeader deletes a header written in other capitals, as addHeader replaces it. It answered "Header not
-// found" for "x-test" when the site had "X-Test".
+// delHeader deletes a header written in other capitals, as addHeader replaces it.
 func TestR6_V12d_DelHeaderIgnoresCase(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -136,19 +129,19 @@ func TestR6_V12d_DelHeaderIgnoresCase(t *testing.T) {
 	if ok, msg := subdomainContentCheckers["."](true, map[string]interface{}{"X-Test": "1"}, false, "localhost", ""); !ok {
 		t.Fatalf("addHeader: %q", msg)
 	}
-	if ok, msg := subdomainContentDeleters["."](true, map[string]interface{}{"x-test": ""}, "localhost", ""); !ok || msg != "Header deleted" {
+	if ok, msg := subdomainContentDeleters["."]("x-test", "localhost", ""); !ok || msg != "Header deleted" {
 		t.Errorf("delHeader x-test of X-Test: %v %q; expected \"Header deleted\"", ok, msg)
 	}
 	if len(customHeaders["localhost"]) != 0 {
 		t.Errorf("headers left: %v", customHeaders["localhost"])
 	}
-	if ok, msg := subdomainContentDeleters["."](true, map[string]interface{}{"X-Missing": ""}, "localhost", ""); ok || msg != "Header not found" {
+	if ok, msg := subdomainContentDeleters["."]("X-Missing", "localhost", ""); ok || msg != "Header not found" {
 		t.Errorf("delHeader of a header that isn't there: %v %q", ok, msg)
 	}
 }
 
-// R6 V-12e: an extension written twice in the MIME types of a site of turbo.config (".HTML" and "html" are the same)
-// keeps the first one, with a warning, as the headers do. The second replaced the first without a word.
+// An extension written twice in the MIME types of a site of turbo.config (".HTML" and "html" are the same) keeps the
+// first one, with a warning, as the headers do.
 func TestR6_V12e_ExtensionTwiceInTurboConfig(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -164,8 +157,7 @@ func TestR6_V12e_ExtensionTwiceInTurboConfig(t *testing.T) {
 	}
 }
 
-// R6 V-12f: the position of an index in turbo.config can also be a JSON number. Only text was read: "b.html": 1
-// went last.
+// The position of an index in turbo.config can also be a JSON number.
 func TestR6_V12f_IndexPositionAsANumber(t *testing.T) {
 	dir := initForTest(t)
 	loadConfig(t, dir, `{"^":{"v":"2"},"localhost":{"":{"-":{"b.html":1,"a.html":"2","c.html":3}}}}`)
@@ -177,8 +169,8 @@ func TestR6_V12f_IndexPositionAsANumber(t *testing.T) {
 	}
 }
 
-// R6 V-12g: "unchanged" is decided on the values as they are kept, not as they were written: a date with a leading
-// zero, a rewrite to another host, and a CIL whose milliseconds overflowed into the value in use.
+// "unchanged" is decided on the values as they are kept, not as they were written: a date with a leading zero, a
+// rewrite to another host, and a CIL whose milliseconds overflow into the value in use.
 func TestR6_V12g_UnchangedAfterNormalizing(t *testing.T) {
 	initForTest(t)
 	until := time.Now().Add(time.Hour).Unix()
@@ -222,8 +214,8 @@ func TestR6_V12g_UnchangedAfterNormalizing(t *testing.T) {
 	}
 }
 
-// R6 V-12h: only the site "*" serves an IP address, so a site named as one is never reached. addSite refuses it;
-// a folder or a site of turbo.config named so is activated, as before, with a warning, once.
+// Only the site "*" serves an IP address, so a site named as one is never reached: addSite refuses it, and a folder or
+// a site of turbo.config named so is activated with a warning, once.
 func TestR6_V12h_SiteNamedAsAnIPAddress(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -262,8 +254,7 @@ func TestR6_V12h_SiteNamedAsAnIPAddress(t *testing.T) {
 	}
 }
 
-// R6 V-12i: Certbot has 10 minutes with a DNS adapter, which waits for the records to propagate, and 3 without one.
-// It had 3 in both cases.
+// Certbot has 10 minutes with a DNS adapter, which waits for the records to propagate, and 3 without one.
 func TestR6_V12i_CertbotTimeWithADNSAdapter(t *testing.T) {
 	if certbotTimeLimit != 3*time.Minute || certbotDNSTimeLimit != 10*time.Minute {
 		t.Errorf("the times of Certbot: %v and %v with an adapter; expected 3 and 10 minutes", certbotTimeLimit, certbotDNSTimeLimit)
@@ -300,8 +291,8 @@ func TestR6_V12i_CertbotTimeWithADNSAdapter(t *testing.T) {
 	}
 }
 
-// R6 V-12j: the sites directory changes only with setM (setSitesDir), which follows it with its configuration. The
-// validator of "M" also changed it, outside a reload, without reading anything there: only tests used that way.
+// The sites directory changes only with setM (setSitesDir), which follows it with its configuration, not with the
+// validator of "M".
 func TestR6_V12j_SitesDirectoryOnlyWithSetM(t *testing.T) {
 	dir := initForTest(t)
 	other := filepath.ToSlash(t.TempDir()) + "/"

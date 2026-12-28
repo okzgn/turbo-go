@@ -1,7 +1,7 @@
 package server
 
-// C2 (H25): with another issuance in progress, several "Create SSL" of the same
-// site leave a single pending issuance, and Certbot runs once.
+// With another issuance in progress, several "Create SSL" of the same site leave a single pending issuance, and Certbot
+// runs once.
 
 import (
 	"context"
@@ -39,9 +39,8 @@ func TestC2_OnePendingIssuancePerSite(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S13: an attempt removes the certificate of the previous one, but not the ACME account that
-// Certbot keeps in accounts/: with a new account on each attempt, Let's Encrypt (10 new accounts per IP every 3
-// hours) refused the next sites issued in a row.
+// An attempt removes the certificate of the previous one, but not the ACME account that Certbot keeps in accounts/:
+// Let's Encrypt allows an IP 10 new accounts every 3 hours.
 func TestRL_S13_CertbotKeepsTheACMEAccount(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	dir := initForTest(t)

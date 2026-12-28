@@ -2,8 +2,7 @@
 
 package server
 
-// The tests of I30 of the review of v2.5.5 with a file that another program works with: it opens, and a part of it can't be
-// read.
+// A file that another program works with: it opens, and a part of it can't be read.
 
 import (
 	"os"
@@ -16,7 +15,7 @@ import (
 	"unsafe"
 )
 
-// r255LockPart keeps a part of the file at path from being read, as a program that is writing it, until release is called.
+// r255LockPart keeps a part of the file at path from being read until release, as a program that is writing it.
 func r255LockPart(t *testing.T, path string, from, size uint32) (release func()) {
 	t.Helper()
 	const exclusiveAtOnce = 2 | 1
@@ -39,8 +38,8 @@ func r255LockPart(t *testing.T, path string, from, size uint32) (release func())
 
 const r255Locked = syscall.Errno(33) // ERROR_LOCK_VIOLATION
 
-// I30: a page of a site that another program keeps a part of for itself gets 503, as one that it has all of, and the page
-// again once it is free; the compressed copy of a file goes only if it can be read.
+// A page of which another program keeps a part gets 503, and the page once it is free; the compressed copy of a file
+// goes only if it can be read.
 func TestR255_I30_APartInAnotherProgram(t *testing.T) {
 	c := r255ContentsSite(t)
 	clock := r255Clock(t)
@@ -110,8 +109,8 @@ func TestR255_I30_APartInAnotherProgram(t *testing.T) {
 	}
 }
 
-// I30: nothing of the compressed copy that can't be read stays in the answer of the file that goes in its place, whatever it
-// is: neither its length in a 412, which has none, nor its date, where the file has none to say.
+// Nothing of the compressed copy that can't be read stays in the answer of the file that replaces it: neither its
+// length in a 412 nor its date.
 func TestR255_I30_NothingOfTheCopyStays(t *testing.T) {
 	c := r255ContentsSite(t)
 	if applied, answer := lockedCheck(func() (bool, string) { return siteSSLSettingCheckers["Z"](false, "1", "localhost", "") }); !applied {
@@ -140,7 +139,7 @@ func TestR255_I30_NothingOfTheCopyStays(t *testing.T) {
 	}
 }
 
-// I30: the same for the challenge of the certificate of the panel: with nothing of it, Certbot gave the fault to its content.
+// The same for the challenge of the panel's certificate: an empty one would make Certbot blame its content.
 func TestR255_I30_AChallengeInAnotherProgram(t *testing.T) {
 	c := r255ContentsSite(t)
 	r255PanelHost(t, "panel.r255.test")

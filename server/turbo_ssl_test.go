@@ -1,7 +1,6 @@
 package server
 
-// Certbot, certificates and TLS with the simulated Certbot (#10, #16, #41,
-// #43, #44, #45, #54).
+// Certbot, certificates and TLS with the simulated Certbot.
 
 import (
 	"crypto/ecdsa"
@@ -22,8 +21,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// #10, #54: the adapter accepts valid Certbot names and rejects arbitrary
-// options, both in cfgA and in the y parameter of cfgC.
+// The adapter accepts valid Certbot names and rejects arbitrary options, both in cfgA and in the y parameter of cfgC.
 func TestP10_AdapterValidator(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -41,8 +39,7 @@ func TestP10_AdapterValidator(t *testing.T) {
 	}
 }
 
-// #43: Certbot is not launched on its own at startup or when sites are
-// detected.
+// Certbot is not launched on its own at startup or when sites are detected.
 func TestW_SSL_AutoAttempt(t *testing.T) {
 	logf := useFakeCertbot(t, "fail")
 	initForTest(t)
@@ -55,7 +52,7 @@ func TestW_SSL_AutoAttempt(t *testing.T) {
 	}
 }
 
-// #43: "Delete SSL" without a certificate doesn't launch Certbot.
+// "Delete SSL" without a certificate doesn't launch Certbot.
 func TestW_SSL_DeleteWithoutFiles(t *testing.T) {
 	logf := useFakeCertbot(t, "fail")
 	initForTest(t)
@@ -63,7 +60,7 @@ func TestW_SSL_DeleteWithoutFiles(t *testing.T) {
 	waitIdle()
 	os.WriteFile(logf, nil, 0644)
 	globalMutex.Lock()
-	siteSSLConfig["localhost"].certificate = certificateState{} // The normal state of a site without a certificate
+	siteSSLConfig["localhost"].certificate = certificateState{}
 	ok, msg := siteSSLSettingCheckers["C"](false, "0", "localhost", "", "", "")
 	globalMutex.Unlock()
 	time.Sleep(1 * time.Second)
@@ -76,7 +73,7 @@ func TestW_SSL_DeleteWithoutFiles(t *testing.T) {
 	}
 }
 
-// #43: "Create SSL" without an e-mail doesn't launch Certbot.
+// "Create SSL" without an e-mail doesn't launch Certbot.
 func TestW_SSL_EmailRequired(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	initForTest(t)
@@ -93,8 +90,7 @@ func TestW_SSL_EmailRequired(t *testing.T) {
 	}
 }
 
-// Full flow: simulated issuance on request, loading into TLS, redirect to
-// HTTPS, versions and suites, and SNI.
+// Full flow: simulated issuance on request, loading into TLS, redirect to HTTPS, versions and suites, and SNI.
 func TestW_SSL_TLSFlow(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -145,7 +141,7 @@ func TestW_SSL_TLSFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	go srv.Serve(l)
-	// This listener stands for Turbo's HTTPS: nothing is redirected to an HTTPS that isn't open.
+	// This listener stands for Turbo's HTTPS.
 	httpsListening.Store(true)
 	t.Cleanup(func() { srv.Close(); httpsListening.Store(false) })
 	addr := l.Addr().String()
@@ -177,7 +173,7 @@ func TestW_SSL_TLSFlow(t *testing.T) {
 			"TLS 1.1": {MinVersion: tls.VersionTLS11, MaxVersion: tls.VersionTLS11},
 			"3DES":    {MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_3DES_EDE_CBC_SHA}},
 			"RSA kex": {MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}},
-			// R3 I-3 (decision D4): TLS 1.2 only with AEAD suites
+			// TLS 1.2 only with AEAD suites
 			"CBC": {MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
 				tls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA, tls.TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, tls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256, tls.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256}},
 		}
@@ -245,15 +241,14 @@ func TestW_SSL_TLSFlow(t *testing.T) {
 
 }
 
-// writeTestCertificate leaves in folder a self-signed fullchain.pem and
-// privkey.pem for the given names, valid for validFor.
+// writeTestCertificate leaves in folder a self-signed fullchain.pem and privkey.pem for the given names, valid for
+// validFor.
 func writeTestCertificate(t *testing.T, folder string, validFor time.Duration, names ...string) {
 	t.Helper()
 	writeAgedTestCertificate(t, folder, time.Hour, validFor, names...)
 }
 
-// writeAgedTestCertificate is writeTestCertificate with a certificate that
-// has been valid for age.
+// writeAgedTestCertificate is writeTestCertificate with a certificate that has been valid for age.
 func writeAgedTestCertificate(t *testing.T, folder string, age time.Duration, validFor time.Duration, names ...string) {
 	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -273,9 +268,8 @@ func writeAgedTestCertificate(t *testing.T, folder string, age time.Duration, va
 	os.WriteFile(folder+"privkey.pem", pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0600)
 }
 
-// #16, #45 (DP11), §5.2: a wildcard certificate covers the subdomains one
-// level down; an old "S" with a certificate index ("3") is loaded as enabled
-// and saved as "1".
+// A wildcard certificate covers the subdomains one level down; an "S" of schema 1 with a certificate index ("3") is
+// loaded as enabled and saved as "1" (§5.2).
 func TestW_SSL_WildcardAndLegacyS(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"w.test/@", 0755)
@@ -293,16 +287,15 @@ func TestW_SSL_WildcardAndLegacyS(t *testing.T) {
 			t.Errorf("certificateFor(%q) = %v; expected %v", name, got, want)
 		}
 	}
-	saveDefaultConfig() // Takes the locks itself (T20)
+	saveDefaultConfig()
 	raw := savedConfig(t, dir)
 	if got := raw["w.test"][""].(map[string]interface{})["!"].(map[string]interface{})["S"]; got != "1" {
 		t.Errorf("saved S = %v; expected \"1\"", got)
 	}
 }
 
-// DP5: the daily renewal asks Certbot for a new certificate only for those
-// issued by Turbo that are due (of 90 days, with less than 30 left), and
-// puts it in use without restarting.
+// The daily renewal asks Certbot for a new certificate only for those issued by Turbo that are due (of 90 days, with
+// less than 30 left), and puts it in use without restarting.
 func TestW_SSL_Renewal(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -348,9 +341,8 @@ func TestW_SSL_Renewal(t *testing.T) {
 	}
 }
 
-// Review of T1.17: each site has its folder in turbo.certificates. A
-// subdomain with a certificate put in by hand is not renewed because Turbo
-// issued the root's; one issued before in the domain's folder is.
+// Each site has its folder in turbo.certificates. A subdomain with a certificate put in by hand is not renewed because
+// Turbo issued the root's; one that an earlier version issued in the domain's folder is.
 func TestW_SSL_RenewalSubdomains(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -360,7 +352,7 @@ func TestW_SSL_RenewalSubdomains(t *testing.T) {
 		writeAgedTestCertificate(t, dir+"r.test/"+sub+"/", 80*24*time.Hour, 10*24*time.Hour, sub+".r.test")
 	}
 	writeTestCertificate(t, dir+"r.test/", 60*24*time.Hour, "r.test")
-	os.MkdirAll(dir+"turbo.certificates/r.test/archive/old.r.test", 0700) // Issued before, in the domain's folder
+	os.MkdirAll(dir+"turbo.certificates/r.test/archive/old.r.test", 0700) // Issued by an earlier version
 	updateSettings(false)
 	globalMutex.Lock()
 	for _, sub := range []string{"", "manual", "old"} {
@@ -383,10 +375,9 @@ func TestW_SSL_RenewalSubdomains(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S6, and production review, M-01: the error lines that anyone can make the servers or the CGIs
-// write, one per connection or per frame (failed TLS handshakes, bogus HTTP/2 prefaces, GOAWAY frames with an
-// error, a client gone from a CGI), are written once at once and then at most once a minute per kind, with the
-// count and the last one; kinds don't hide one another.
+// The error lines that anyone can make the servers or the CGIs write, one per connection or per frame (failed TLS
+// handshakes, bogus HTTP/2 prefaces, GOAWAY frames with an error, a client gone from a CGI), are written once at once
+// and then at most once a minute per kind, with the count and the last one; kinds don't hide one another.
 func TestRL_S6_ConnectionErrorsCounted(t *testing.T) {
 	logs := captureLog(t)
 	errorLog := &aggregatedLog{}
@@ -425,13 +416,13 @@ func TestRL_S6_ConnectionErrorsCounted(t *testing.T) {
 	}
 }
 
-// M-01: the kinds are the first words of a line, without the addresses and ports, and their number is bounded.
+// The kinds are the first words of a line, without the addresses and ports, and their number is bounded.
 func TestRP_M01_ErrorKinds(t *testing.T) {
 	for line, kind := range map[string]string{
 		"http: TLS handshake error from 192.0.2.1:1234: EOF":                        "http: TLS handshake error",
 		"http2: server: error reading preface from client [2001:db8::1]:443: bogus": "http2: server: error reading",
 		"timeout waiting for SETTINGS frames from 192.0.2.1:9":                      "timeout waiting for SETTINGS",
-		"http: panic serving 192.0.2.1:9: boom":                                     "http: panic serving boom", // V20: each panic its own kind
+		"http: panic serving 192.0.2.1:9: boom":                                     "http: panic serving boom", // Each panic its own kind
 	} {
 		if got := aggregatedLogKind(line); got != kind {
 			t.Errorf("aggregatedLogKind(%q) = %q; expected %q", line, got, kind)
@@ -440,7 +431,7 @@ func TestRP_M01_ErrorKinds(t *testing.T) {
 	logs := captureLog(t)
 	errorLog := &aggregatedLog{}
 	t.Cleanup(func() { errorLog.flush() })
-	for i := 0; i < 500; i++ { // 500 lines of kinds that differ in their words: at most aggregatedLogKinds are kept apart
+	for i := 0; i < 500; i++ { // 500 lines of different kinds: at most aggregatedLogKinds are kept apart
 		word := string(rune('a'+i%26)) + string(rune('a'+i/26%26))
 		errorLog.Write([]byte("cgi: bogus header " + word + ": X\n"))
 	}
@@ -455,9 +446,9 @@ func TestRP_M01_ErrorKinds(t *testing.T) {
 	}
 }
 
-// Production review, M-04: an "S" of 1 in turbo.config is kept when the certificate can't be loaded then (a copy that
-// brings @ before the .pem files, a key that can't be read yet): without a certificate there is no redirect, saving
-// keeps it, and a later look at the configuration (every 30 s) loads the certificate.
+// An "S" of 1 in turbo.config is kept when the certificate can't be loaded then (a copy that brings @ before the .pem
+// files, a key that can't be read yet): without a certificate there is no redirect, saving keeps it, and a later look
+// at the configuration (every 30 s) loads the certificate.
 func TestRP_M04_HTTPSKeptUntilCertificateLoads(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -465,7 +456,7 @@ func TestRP_M04_HTTPSKeptUntilCertificateLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(dir+"w.test/@/index.html", []byte("w"), 0644)
-	httpsListening.Store(true) // As if the HTTPS address were open: the redirect depends only on the certificate
+	httpsListening.Store(true) // As if the HTTPS address were open
 	t.Cleanup(func() { httpsListening.Store(false) })
 	loadConfig(t, dir, `{"^":{"v":"2"},"w.test":{"":{"!":{"S":"1"},"-":{"index.html":"1"}}}}`)
 	globalMutex.RLock()

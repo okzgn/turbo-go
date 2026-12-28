@@ -1,16 +1,15 @@
-//! Pure helpers that any engine gives its scripts: the query, the cookies, the forms (`multipart` too, in memory) and
-//! the escapes. Nothing here reads a file or the network.
+//! Pure helpers that any engine gives its scripts: the query, the cookies, the forms and the escapes.
 
 use std::borrow::Cow;
 
 /// Names and values, in order.
 pub type Pairs = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// The most pairs read of a query, a form or the cookies: the rest is ignored. A body of `a&a&a…` would cost a worker
-/// some 40 times its size in memory otherwise, before any script runs (PHP's `max_input_vars` is 1000 too).
+/// The most pairs read of a query, a form or the cookies: the rest is ignored, as `a&a&a…` would cost 40 times its size
+/// in memory.
 pub const MAX_PAIRS: usize = 1000;
 
-/// Decodes `%XX` and `+` (a space). A `%` not followed by two hexadecimal digits stays as it is.
+/// Decodes `%XX` and `+` (a space). A `%` without two hexadecimal digits stays as it is.
 pub fn url_decode(text: &[u8]) -> Vec<u8> {
     fn hex(c: u8) -> Option<u8> {
         match c {
@@ -39,7 +38,7 @@ pub fn url_decode(text: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Decodes `%XX` of a path: unlike in a query, `+` is a `+`.
+/// Decodes `%XX`: in a path, `+` is a `+`.
 pub fn path_decode(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for (i, piece) in text.split(|&c| c == b'+').enumerate() {
@@ -56,21 +55,20 @@ pub fn log_text(text: &[u8], max: usize) -> String {
     log_start(text, text.len(), max)
 }
 
-/// `log_text` of a text of `total` bytes of which `start` is the beginning: what a caller has that doesn't join a long
-/// text whole only to cut it. `start` must have the whole text, or more than `max` bytes of it.
+/// `log_text` of a text of `total` bytes of which only `start` is at hand: the whole text, or more than `max` bytes of
+/// it.
 pub fn log_start(start: &[u8], total: usize, max: usize) -> String {
     if total <= max || start.len() <= max {
         return escape_line(start);
     }
     let mut cut = max;
     while cut > 0 && cut + 3 > max && start[cut] & 0xC0 == 0x80 {
-        cut -= 1; // Not in the middle of a character of UTF-8: the byte after the cut isn't a continuation
+        cut -= 1; // Not in the middle of a character of UTF-8
     }
     format!("{}… ({} bytes more)", escape_line(&start[..cut]), total - cut)
 }
 
-/// A text as one line of a log: line breaks and the other control characters escaped, so that what a script writes
-/// can't pass for another line.
+/// A text with its line breaks and control characters escaped, so that it can't pass for another line of the log.
 pub fn escape_line(text: &[u8]) -> String {
     let text = String::from_utf8_lossy(text);
     let mut line = String::with_capacity(text.len());
@@ -86,7 +84,7 @@ pub fn escape_line(text: &[u8]) -> String {
     line
 }
 
-/// The pairs of a query or of a form `application/x-www-form-urlencoded`, decoded, in order (a name may repeat).
+/// The pairs of a query or of an `application/x-www-form-urlencoded` form, decoded, in order.
 pub fn parse_query(query: &[u8]) -> Pairs {
     query
         .split(|&c| c == b'&')
@@ -99,7 +97,7 @@ pub fn parse_query(query: &[u8]) -> Pairs {
         .collect()
 }
 
-/// The cookies of a header `Cookie` (`a=1; b=2`), in order, as they came: a cookie isn't encoded by HTTP.
+/// The cookies of a header `Cookie`, in order, as they came.
 pub fn parse_cookies(header: &[u8]) -> Pairs {
     header
         .split(|&c| c == b';')
@@ -121,18 +119,18 @@ pub fn parse_cookies(header: &[u8]) -> Pairs {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part<'a> {
     pub name: Vec<u8>,
-    /// The name of the file, for a file: a name as the client gave it, never a path to use.
+    /// The name of the file as the client gave it: never a path to use.
     pub filename: Option<Vec<u8>>,
     pub content_type: Vec<u8>,
-    /// Its content, in the body: not copied, so that a form doesn't take twice its size.
+    /// Its content, not copied from the body.
     pub data: &'a [u8],
 }
 
 /// The most parts of a form that are read: the rest is ignored.
 pub const MAX_PARTS: usize = 1000;
 
-/// The parts of a form `multipart/form-data`, given its `Content-Type` and its body. `None` when it isn't such a form,
-/// or it is broken: a script then sees no form, as with any other body.
+/// The parts of a `multipart/form-data` form, given its `Content-Type` and its body. `None` when it isn't one, or is
+/// broken.
 pub fn parse_multipart<'a>(content_type: &[u8], body: &'a [u8]) -> Option<Vec<Part<'a>>> {
     let (kind, mut params) = split_header_value(content_type, true);
     if !kind.eq_ignore_ascii_case(b"multipart/form-data") {
@@ -144,7 +142,7 @@ pub fn parse_multipart<'a>(content_type: &[u8], body: &'a [u8]) -> Option<Vec<Pa
     }
     let mut delimiter = b"\r\n--".to_vec();
     delimiter.extend_from_slice(&boundary);
-    // The first delimiter may start the body, without the line break before it.
+    // The first delimiter may start the body, without its line break
     let mut rest = if body.starts_with(&delimiter[2..]) && ends_delimiter(&body[delimiter.len() - 2..]) {
         &body[delimiter.len() - 2..]
     } else {
@@ -174,8 +172,7 @@ pub fn parse_multipart<'a>(content_type: &[u8], body: &'a [u8]) -> Option<Vec<Pa
     }
 }
 
-/// Where the next delimiter starts: `delimiter` followed by `--`, or by spaces and a line break. Otherwise those bytes
-/// are content (`--XyZnot` isn't the boundary `XyZ`).
+/// Where the next delimiter starts: `delimiter` followed by `--`, or by spaces and a line break.
 fn find_delimiter(text: &[u8], delimiter: &[u8]) -> Option<usize> {
     let mut from = 0;
     loop {
@@ -203,8 +200,7 @@ fn make_part<'a>(headers: &[u8], data: &'a [u8]) -> Option<Part<'a>> {
         let Some(colon) = line.iter().position(|&c| c == b':') else { continue };
         let (name, value) = (line[..colon].trim_ascii(), line[colon + 1..].trim_ascii());
         if name.eq_ignore_ascii_case(b"content-disposition") {
-            // As browsers write the names of a form (HTML, RFC 7578): between quotes, with `"`, CR and LF as %22, %0D
-            // and %0A, and a `\` as it is, not an escape: `filename="a\b.txt"` is `a\b.txt`.
+            // As browsers write them: `"`, CR and LF as %22, %0D and %0A, and a `\` as it is, not an escape
             let (kind, params) = split_header_value(value, false);
             if !kind.eq_ignore_ascii_case(b"form-data") {
                 return None;
@@ -224,7 +220,7 @@ fn make_part<'a>(headers: &[u8], data: &'a [u8]) -> Option<Part<'a>> {
     has_name.then_some(part)
 }
 
-/// `%22`, `%0D` and `%0A` of a name of a form back to `"`, CR and LF: what browsers write for them.
+/// `%22`, `%0D` and `%0A` of a name of a form back to `"`, CR and LF.
 fn form_name_decode(name: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(name.len());
     let mut i = 0;
@@ -249,17 +245,15 @@ fn form_name_decode(name: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A header value with parameters (`kind; a=1; b="x"`): the first part, and the parameters, to read one by one.
-/// With `escapes`, a `\` between quotes escapes the next byte, as in the quoted strings of HTTP (the `Content-Type` of
-/// the request); without, a value between quotes is what is up to the next quote, as browsers write the names of a form.
+/// A header value with parameters (`kind; a=1; b="x"`): the first part, and the parameters. With `escapes`, a `\`
+/// between quotes escapes the next byte, as in HTTP; browsers write the names of a form without them.
 fn split_header_value(value: &[u8], escapes: bool) -> (&[u8], Params<'_>) {
     let kind_end = value.iter().position(|&c| c == b';').unwrap_or(value.len());
     (value[..kind_end].trim_ascii(), Params { rest: &value[kind_end..], escapes })
 }
 
-/// The parameters of a header value, with their quotes taken out: each one is read when it is asked for, and is a piece
-/// of the header. In a list, which had no limit, a header of `;a;a;a…` took a worker some 40 times its size in memory,
-/// before any script ran.
+/// The parameters of a header value, without their quotes. They are read one by one, not in a list, whose memory a
+/// header such as `;a;a;a…` would multiply.
 struct Params<'a> {
     rest: &'a [u8],
     escapes: bool,
@@ -305,7 +299,7 @@ impl<'a> Iterator for Params<'a> {
     }
 }
 
-/// The text of a quoted string of HTTP: a `\` gives the byte that follows it, or itself at the end.
+/// The text of a quoted string of HTTP, without its escapes.
 fn unescape(quoted: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(quoted.len());
     let mut bytes = quoted.iter().copied();
@@ -315,8 +309,7 @@ fn unescape(quoted: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Writes a line to the standard error, the log of a worker. A standard error that fails (closed, or full) loses the line
-/// and nothing else: `eprintln!` would panic, and end the worker in the middle of an answer.
+/// Writes a line to the standard error. If that fails, the line is lost: `eprintln!` would panic.
 pub fn log_line(line: &str) {
     use std::io::Write;
     let mut stderr = std::io::stderr().lock();
@@ -341,7 +334,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     None
 }
 
-/// The length of a text once escaped by [`html_escape`]: an engine checks it against its memory before the text is made.
+/// The length of a text once escaped by [`html_escape`], to check it against a memory limit before.
 pub fn html_escaped_len(text: &[u8]) -> usize {
     text.iter().fold(0usize, |length, &c| {
         length.saturating_add(match c {
@@ -369,7 +362,7 @@ pub fn html_escape(text: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The length of a text once escaped by [`json_escape`]: an engine checks it against its memory before the text is made.
+/// The length of a text once escaped by [`json_escape`].
 pub fn json_escaped_len(text: &[u8]) -> usize {
     text.iter().fold(0usize, |length, &c| {
         length.saturating_add(match c {
@@ -380,8 +373,7 @@ pub fn json_escaped_len(text: &[u8]) -> usize {
     })
 }
 
-/// Escapes a text for a JSON string (without its quotes): `"`, `\`, the control characters, and `<`, `>` and `&` as
-/// `\u00XX`, so that the string can't end a `<script>` it is written in.
+/// Escapes a text for a JSON string, without its quotes. `<`, `>` and `&` too, so that it can't end a `<script>`.
 pub fn json_escape(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(json_escaped_len(text));
     for &c in text {
@@ -442,7 +434,7 @@ mod tests {
         assert!(long.starts_with(&"x".repeat(100)) && long.ends_with("(9900 bytes more)"), "{long}");
         let accented = log_text("é".repeat(100).as_bytes(), 101);
         assert!(accented.starts_with(&"é".repeat(50)) && !accented.contains('\u{fffd}'), "{accented}");
-        // Of the start of a text, as from the whole text
+        // From the start of a text, as from the whole text
         assert_eq!(log_start(&b"x".repeat(101), 10_000, 100), long);
         assert_eq!(log_start(b"short\n", 6, 100), "short\\n");
     }
@@ -459,13 +451,13 @@ mod tests {
         );
     }
 
-    /// The value of a name as a script reads it of a query: the first, after parse_query (REQUEST.params of dx-lua).
+    /// What REQUEST.params of dx-lua gives: the first value of the name.
     fn first_value(query: &[u8], name: &[u8]) -> Vec<u8> {
         parse_query(query).into_iter().find(|(n, _)| n == name).map(|(_, v)| v).unwrap_or_default()
     }
 
-    /// The same cases as `queryAsTheScriptsReadIt` of Turbo (server/turbo_review_ggch_expressions_test.go): QUERY() of
-    /// an expression reads a query as a script does, and a guard decides on what the script gets.
+    /// The same cases as `queryAsTheScriptsReadIt` of Turbo (server/turbo_review_ggch_expressions_test.go): the QUERY()
+    /// of an expression must read a query as the scripts do.
     #[test]
     fn query_as_the_expressions_read_it() {
         let cases: [(&str, &str, &str); 15] = [
@@ -494,13 +486,12 @@ mod tests {
         assert_eq!(first_value(format!("{many}&&&q=1").as_bytes(), b"q"), b"1");
     }
 
-    /// A cookie as a script reads it: the first of its name, after parse_cookies (REQUEST.cookies of dx-lua).
+    /// What REQUEST.cookies of dx-lua gives: the first cookie of the name.
     fn first_cookie(header: &[u8], name: &[u8]) -> Option<Vec<u8>> {
         parse_cookies(header).into_iter().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 
-    /// The column of dx-lua of `cookieAsTheScriptsReadIt` of Turbo (server/turbo_review_ggch_expressions_test.go):
-    /// COOKIE() of an expression gives a cookie where dx-lua and PHP read the same value.
+    /// The column of dx-lua of `cookieAsTheScriptsReadIt` of Turbo (server/turbo_review_ggch_expressions_test.go).
     #[test]
     fn cookies_as_the_expressions_read_them() {
         let cases: &[(&str, &str, Option<&str>)] = &[
@@ -552,7 +543,7 @@ mod tests {
                 "{header:?} {name:?}"
             );
         }
-        // The first MAX_PAIRS cookies with "=" and a name: one without "=" doesn't count, and one that PHP drops does
+        // The first MAX_PAIRS cookies with "=" and a name
         let many: String = (1..MAX_PAIRS).map(|i| format!("x{i}=1;")).collect();
         for (last, want) in
             [("a=1", Some("1")), ("y;a=1", Some("1")), ("=v;a=1", Some("1")), (" ;a=1", Some("1")), ("[z]=1;a=1", None)]
@@ -587,8 +578,7 @@ Content-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.bin\"\r\nCon
         assert_eq!(twice.unwrap()[0].data, b"1", "the first boundary of two");
     }
 
-    /// The names of a form as browsers write them: a `\` is part of the name, not an escape (`a\b.txt` was `ab.txt`,
-    /// and `name="a\"; filename="f.txt"` took the file for a field), and `"`, CR and LF come as %22, %0D and %0A.
+    /// The names of a form as browsers write them.
     #[test]
     fn multipart_names_as_browsers_write_them() {
         let form = b"--b\r\nContent-Disposition: form-data; name=\"up\"; filename=\"C:\\docs\\a\\b.txt\"\r\n\r\n1\r\n\
@@ -598,7 +588,7 @@ Content-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.bin\"\r\nCon
         assert_eq!(parts[0].filename.as_deref(), Some(&b"C:\\docs\\a\\b.txt"[..]));
         assert_eq!((parts[1].name.as_slice(), parts[1].filename.as_deref()), (&b"a\\"[..], Some(&b"f.txt"[..])));
         assert_eq!(parts[2].name, b"x\r\ny\"");
-        // The boundary of the Content-Type is a quoted string of HTTP: a \ escapes there
+        // The boundary is a quoted string of HTTP: a \ escapes there
         assert_eq!(parse_multipart(b"multipart/form-data; boundary=\"\\b\"", form).unwrap().len(), 3);
     }
 
@@ -615,7 +605,7 @@ Content-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.bin\"\r\nCon
             (r#"x; name=a; name="b=c""#, false, &[("name", "a"), ("name", "b=c")]),
             (r#"x; name="a; y=1"#, false, &[("name", "a; y=1")]),
             (r#"x; name=""#, false, &[("name", "")]),
-            // A \ is a character of a name of a form, and an escape in a quoted string of HTTP
+            // In a name of a form, a \ is a character
             (r#"x; a="1\"; b="\\""#, false, &[("a", r"1\"), ("b", r"\\")]),
             (r#"x; a="1\"; b="\\""#, true, &[("a", "1\"; b=")]),
             (r#"x; a="\\"; b="\1\"2"; c=\3"#, true, &[("a", r"\"), ("b", "1\"2"), ("c", r"\3")]),
@@ -651,8 +641,7 @@ Content-Disposition: form-data; name=\"file\"; filename=\"a %22b%22.bin\"\r\nCon
         assert_eq!(parse_multipart(b"multipart/form-data; boundary=b", &many).unwrap().len(), MAX_PARTS);
     }
 
-    /// Random bytes, and the forms of the tests cut and changed at random, in every parser of what a client sends: none
-    /// panics, whatever comes (a fuzzing without the tools of nightly, as the CI runs it).
+    /// Random bytes, and forms cut and changed at random, in every parser of what a client sends: none panics.
     #[test]
     fn parsers_never_panic() {
         let mut state = 0x9e37_79b9_7f4a_7c15u64;

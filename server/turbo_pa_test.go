@@ -1,8 +1,6 @@
 package server
 
-// T29 (N28, N29): PA rejects entries that never match and a value that would
-// leave out the request itself, accepts a literal IPv6, and Turbo doesn't start
-// with an empty TURBO_USER or TURBO_PASSWORD.
+// PA rejects entries that never match and a value that would leave out the request itself.
 
 import (
 	"net/url"
@@ -43,7 +41,7 @@ func TestN28_PanelAccessRules(t *testing.T) {
 	}
 }
 
-// N28: an IPv6 literal in PA matches Host: [::1].
+// An IPv6 literal in PA matches Host: [::1].
 func TestN28_PanelAccessIPv6Literal(t *testing.T) {
 	initForTest(t)
 	for _, value := range []string{"[::1]", "::1"} {
@@ -64,7 +62,7 @@ func TestN28_PanelAccessIPv6Literal(t *testing.T) {
 	panelAccess.Store(&panelAccessList{})
 }
 
-// N29: TURBO_PASSWORD or TURBO_USER set but empty keep Turbo from starting.
+// TURBO_PASSWORD or TURBO_USER set but empty keep Turbo from starting.
 func TestN29_EmptyEnvCredentials(t *testing.T) {
 	bin := turboBinary(t)
 	for _, variable := range []string{"TURBO_PASSWORD=", "TURBO_USER="} {

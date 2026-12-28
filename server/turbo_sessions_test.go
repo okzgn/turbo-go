@@ -1,11 +1,5 @@
 package server
 
-// T10 (N25, N27, N30, I16): an expired session isn't valid even if the cleanup
-// hasn't run yet; the renewal doesn't undo a sign-out; signing out with the
-// cookie requires the same origin; a foreign cookie with the same name doesn't
-// block the panel; setP and setU close every session and give the request a
-// new one; and only the requests from the same origin renew the session.
-
 import (
 	"crypto/tls"
 	"net/url"
@@ -36,8 +30,8 @@ func signedIn(rec *responseRecorder) bool {
 	return rec.code == 200 && !strings.Contains(rec.body.String(), "http-equiv")
 }
 
-// newSession opens a session for ip directly, as a correct login does: the default password signs in only from
-// this machine (O4), and the tests of the login use a password of their own (useTestPassword).
+// newSession opens a session for ip directly, as a correct login does: the default password signs in only from this
+// machine.
 func newSession(t *testing.T, ip string) string {
 	t.Helper()
 	var token string
@@ -52,8 +46,8 @@ func sessionExpiry(ip, token string) (int64, bool) {
 	return expiry, found
 }
 
-// N30, I16: an expired session is rejected even if the periodic cleanup hasn't
-// removed it, and a panel request doesn't go through the sessions of others.
+// An expired session is rejected even if the periodic cleanup hasn't removed it, and a panel request doesn't go through
+// the sessions of others.
 func TestN30_ExpiredSessionRejected(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.60"
@@ -74,8 +68,7 @@ func TestN30_ExpiredSessionRejected(t *testing.T) {
 	}
 }
 
-// N25: a request that already saw the session as valid doesn't create it
-// again if it is closed in the meantime.
+// A request that already saw the session as valid doesn't create it again if it is closed in the meantime.
 func TestN25_SignoutDuringRequest(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.62"
@@ -91,8 +84,7 @@ func TestN25_SignoutDuringRequest(t *testing.T) {
 	}
 }
 
-// N25: signing out with the cookie requires the request to come from the same
-// origin; with the "ok" header it isn't needed.
+// Signing out with the cookie requires the request to come from the same origin; with the "ok" header it isn't needed.
 func TestN25_SignoutSameOrigin(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.63"
@@ -111,8 +103,8 @@ func TestN25_SignoutSameOrigin(t *testing.T) {
 	}
 }
 
-// N27: a cookie with the same name set by another subdomain (sent before the
-// panel's) doesn't prevent getting in; over TLS, the cookie is __Host-.
+// A cookie with the same name set by another subdomain (sent before the panel's) doesn't prevent getting in; over TLS,
+// the cookie is __Host-.
 func TestN27_ForeignCookieFirst(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.64"
@@ -132,9 +124,8 @@ func TestN27_ForeignCookieFirst(t *testing.T) {
 	}
 }
 
-// I16, and production review M-08: setP and setU close every session, the request's own too, and open a new one
-// for its client, whose token comes in the answer (the cookie, and the "ok" header): a copy of the old token is
-// worth nothing.
+// setP and setU close every session, the request's own too, and open a new one for its client, whose token comes in the
+// answer (the cookie, and the "ok" header): a copy of the old token is worth nothing.
 func TestI16_PasswordChangeClosesOtherSessions(t *testing.T) {
 	initForTest(t)
 	for _, change := range []string{"/admin:inside:setP?a=NewPassword1&b=Admin", "/admin:inside:setU?a=Other&b=NewPassword1"} {
@@ -160,8 +151,8 @@ func TestI16_PasswordChangeClosesOtherSessions(t *testing.T) {
 	}
 }
 
-// I16: a request from another origin (a resource another page loads) doesn't
-// renew the session; one from the same origin does.
+// A request from another origin (a resource another page loads) doesn't renew the session; one from the same origin
+// does.
 func TestI16_RenewOnlySameOrigin(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.67"
@@ -177,10 +168,8 @@ func TestI16_RenewOnlySameOrigin(t *testing.T) {
 	}
 }
 
-// N76: when the credentials change by setM (those of the other directory's
-// turbo.config) or by a reload of the file, the sessions opened with the old
-// ones are closed, as with setU and setP; the client that did setM gets a new
-// one (production review, M-08).
+// When the credentials change by setM (those of the other directory's turbo.config) or by a reload of the file, the
+// sessions opened with the old ones are closed; the client that did setM gets a new one.
 func TestN76_SessionsEndWhenCredentialsChange(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -215,9 +204,9 @@ func TestN76_SessionsEndWhenCredentialsChange(t *testing.T) {
 	}
 }
 
-// Production review, M-08: closeSessions, with the password, closes every session, the request's own too (a copy of
-// its token, taken from the same IP, is worth nothing), and gives its client a new one; without the password, a
-// stolen session can't close the administrator's.
+// closeSessions, with the password, closes every session, the request's own too (a copy of its token, taken from the
+// same IP, is worth nothing), and gives its client a new one; without the password, a stolen session can't close the
+// administrator's.
 func TestRP_M08_CloseEverySession(t *testing.T) {
 	initForTest(t)
 	mine := newSession(t, "198.51.100.76")
@@ -250,7 +239,7 @@ func TestRP_M08_CloseEverySession(t *testing.T) {
 	}
 }
 
-// Production review, M-08: a session can't be renewed past sessionMaxLifetime from its login.
+// A session can't be renewed past sessionMaxLifetime from its login.
 func TestRP_M08_SessionMaxLifetime(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.78"

@@ -2,8 +2,6 @@
 
 package server
 
-// What the tests of what can't be read (B17 of the review of v2.5.5) need of Windows.
-
 import (
 	"errors"
 	"os/exec"
@@ -13,7 +11,7 @@ import (
 	"time"
 )
 
-// r255Ways are the ways that there are here to keep a file or a folder from being opened.
+// r255Ways are the ways to keep a file or a folder from being opened here.
 var r255Ways = []r255Way{{"open in another program", r255OpenElsewhere}, {"without permission", r255Denied}}
 
 // r255OpenElsewhere opens it as a program that wants it only for itself.
@@ -35,7 +33,7 @@ func r255OpenElsewhere(t *testing.T, path string) (release func()) {
 	}
 }
 
-// r255Denied denies everyone its content: with more than that, not even its owner could delete it.
+// r255Denied denies everyone its content only: with more, not even its owner could delete it.
 func r255Denied(t *testing.T, path string) (release func()) {
 	t.Helper()
 	icacls := func(arguments ...string) {

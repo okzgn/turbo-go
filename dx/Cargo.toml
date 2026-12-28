@@ -8,8 +8,7 @@ edition = "2021"
 rust-version = "1.88"
 license = "AGPL-3.0-or-later"
 
-# Without panic = "abort": an error that a function of Rust gives a script (a wrong argument of turbox, the time that
-# is over) crosses frames of Rust on its way to Lua, and would end the worker with it.
+# Without panic = "abort": an error that Rust gives a script crosses its frames on its way to Lua
 [profile.release]
 opt-level = 3
 lto = true

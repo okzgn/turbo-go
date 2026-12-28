@@ -2,9 +2,8 @@
 
 package server
 
-// P15 (A1): the certificates are read without the global lock. fullchain.pem is
-// a FIFO, which can't be read until someone writes to it: a really slow disk,
-// without replacing any function.
+// The certificates are read without the global lock. fullchain.pem is a FIFO, which can't be read until someone writes
+// to it: a really slow disk.
 
 import (
 	"os"

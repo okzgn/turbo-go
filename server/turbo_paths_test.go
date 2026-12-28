@@ -1,8 +1,7 @@
 package server
 
-// A1 (H1, H2, H48), A2 (H3, H47), B2 (H11): the requested path is decoded,
-// cleaned and never leaves @; what is rejected answers 404, whether it exists
-// or not; extensions ignore case.
+// The requested path is decoded, cleaned and never leaves @; what is rejected answers 404, whether it exists or not;
+// extensions ignore case.
 
 import (
 	"bufio"
@@ -17,8 +16,7 @@ import (
 	"time"
 )
 
-// rawRequest sends a request line as is (without an HTTP client normalizing
-// it) with Host: localhost and returns the code and the body.
+// rawRequest sends a request line as is with Host: localhost and returns the code and the body.
 func rawRequest(t *testing.T, base, requestLine string) (int, string) {
 	t.Helper()
 	c, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
@@ -37,8 +35,8 @@ func rawRequest(t *testing.T, base, requestLine string) (int, string) {
 	return res.StatusCode, string(b)
 }
 
-// servingFixture sets up localhost with a CGI (cgiecho) and files outside @:
-// localhost/x.cgi, localhost/secret.txt and <dir>/outside.txt.
+// servingFixture sets up localhost with a CGI (cgiecho) and files outside @: localhost/x.cgi, localhost/secret.txt and
+// <dir>/outside.txt.
 func servingFixture(t *testing.T) (dir, base string) {
 	t.Helper()
 	dir = initForTest(t)
@@ -53,8 +51,7 @@ func servingFixture(t *testing.T) (dir, base string) {
 	return dir, startServer(t)
 }
 
-// H1, H2: no path leaves @. What is outside is neither run nor served, and the
-// response is 404 whether the file exists or not.
+// No path leaves @. What is outside is neither run nor served, and the response is 404 whether the file exists or not.
 func TestA1_PathTraversal(t *testing.T) {
 	_, base := servingFixture(t)
 	for _, path := range []string{
@@ -67,7 +64,6 @@ func TestA1_PathTraversal(t *testing.T) {
 			t.Errorf("GET %s: %d %.80q; expected 404 without running or serving anything from outside @", path, code, body)
 		}
 	}
-	// Inside @ everything keeps working.
 	if code, body := rawRequest(t, base, "GET /inside.cgi HTTP/1.1"); code != 200 || !strings.Contains(body, "SCRIPT_FILENAME=") {
 		t.Errorf("GET /inside.cgi: %d %.80q", code, body)
 	}
@@ -76,7 +72,7 @@ func TestA1_PathTraversal(t *testing.T) {
 	}
 }
 
-// A1: a symbolic link inside @ that points outside isn't followed.
+// A symbolic link inside @ that points outside isn't followed.
 func TestA1_SymlinkOutside(t *testing.T) {
 	dir, base := servingFixture(t)
 	if err := os.Symlink(dir+"outside.txt", dir+"localhost/@/link.txt"); err != nil {
@@ -87,9 +83,8 @@ func TestA1_SymlinkOutside(t *testing.T) {
 	}
 }
 
-// H3, H47: with capitals, a dot or a space at the end, an alternate data
-// stream or a Windows reserved name, a preprocessed file is run or gives 404;
-// its code is never served.
+// With capitals, a dot or a space at the end, an alternate data stream or a Windows reserved name, a preprocessed file
+// is run or gives 404; its code is never served.
 func TestA2_ExtensionsAndSpecialNames(t *testing.T) {
 	dir, base := servingFixture(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("SOURCE"), 0644)
@@ -115,9 +110,8 @@ func TestA2_ExtensionsAndSpecialNames(t *testing.T) {
 	}
 }
 
-// H55: on Windows, an 8.3 short name (INDEX~1.PHT for index.phtml) would open
-// the file with another extension, without its preprocessor: those segments
-// are rejected there; on other systems they are ordinary names.
+// On Windows, an 8.3 short name (INDEX~1.PHT for index.phtml) would open the file with another extension, without its
+// preprocessor: those segments are rejected there; on other systems they are ordinary names.
 func TestH55_WindowsShortNames(t *testing.T) {
 	dir, base := servingFixture(t)
 	os.WriteFile(dir+"localhost/@/page.cgix", []byte("SOURCE"), 0644)
@@ -139,8 +133,7 @@ func TestH55_WindowsShortNames(t *testing.T) {
 	}
 }
 
-// H47: the file upload discards Windows reserved names, alternate data
-// streams and names that end in a dot or a space.
+// The file upload discards Windows reserved names, alternate data streams and names that end in a dot or a space.
 func TestA2_UploadedNames(t *testing.T) {
 	for name, ok := range map[string]bool{
 		"site/a.txt": true, "site/css/b.css": true, "site/CON": false, "site/con.txt": false, "site/x/aux.html": false,
@@ -153,8 +146,8 @@ func TestA2_UploadedNames(t *testing.T) {
 	}
 }
 
-// H11 (D5): percent-encoded paths are decoded; an encoded slash doesn't
-// separate folders; rewrite keys are compared with the decoded path.
+// Percent-encoded paths are decoded; an encoded slash doesn't separate folders; rewrite keys are compared with the
+// decoded path.
 func TestB2_PercentEncodedPaths(t *testing.T) {
 	dir, base := servingFixture(t)
 	os.WriteFile(dir+"localhost/@/a b.txt", []byte("with space"), 0644)
@@ -179,8 +172,8 @@ func TestB2_PercentEncodedPaths(t *testing.T) {
 	}
 }
 
-// H58: {REWRITE_COMPLEMENT} is what follows the key in the already decoded and
-// cleaned path the key is compared with, plus the query.
+// {REWRITE_COMPLEMENT} is what follows the key in the already decoded and cleaned path the key is compared with, plus
+// the query.
 func TestH58_RewriteComplementDecoded(t *testing.T) {
 	_, base := servingFixture(t)
 	globalMutex.Lock()
@@ -200,7 +193,7 @@ func TestH58_RewriteComplementDecoded(t *testing.T) {
 	}
 }
 
-// H48: for any input, the clean path stays inside the root or is rejected.
+// For any input, the clean path stays inside the root or is rejected.
 func FuzzServePath(f *testing.F) {
 	for _, s := range []string{"/", "/a/b", "/../x", "/%2e%2e/x", "/..%2fx", "//x", "/a/./b/../c", "/x%00", "/..\\x", "/CON", "/a.", "/a ", "/a::$DATA", "/%"} {
 		f.Add(s)
@@ -225,9 +218,7 @@ func FuzzServePath(f *testing.F) {
 	})
 }
 
-// N97: a subdomain serves its own host only; deeper levels are served by a wildcard ("*.api", or "*"), as the
-// API says. Before, "api" also served x.api.example.test, as if it were "*.api", and a site with that host was
-// refused as a coincidence.
+// A subdomain serves its own host only; deeper levels are served by a wildcard ("*.api", or "*").
 func TestN97_SubdomainServesOnlyItsHost(t *testing.T) {
 	dir := initForTest(t)
 	ok, msg := addSiteFromPanel("example.test", "")
@@ -265,9 +256,8 @@ func TestN97_SubdomainServesOnlyItsHost(t *testing.T) {
 	}
 }
 
-// N99: a folder's rewrite ("/private/") also takes the folder named without its final "/", which would serve its
-// index, and where the file system ignores case (Windows, macOS) a path in another case, which opens the same
-// files. Before, "/private" and "/PRIVATE/" got past a rewrite used to keep the folder out.
+// A folder's rewrite ("/private/") also takes the folder named without its final "/", which would serve its index, and,
+// where the file system ignores case (Windows, macOS), a path in another case, which opens the same files.
 func TestN99_FolderRewriteCannotBeSidestepped(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/private", 0755)

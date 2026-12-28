@@ -1,16 +1,12 @@
 package server
 
-// The tests of the findings about the rewrites of the review of v2.5.1: each failed before its fix.
-
 import (
 	"strings"
 	"testing"
 )
 
-// V2.5.1 review SR-1: where names fold (Windows, macOS, a sites directory that folds them), rewrite() folds the path
-// once and looks each of its folders up as a prefix of what it gave. It folded each folder by itself, a text as long
-// as it for each one with a capital: a path of 10 KiB in capitals made thousands of them, some 27 MiB, with the
-// global lock held.
+// Where names fold, rewrite() folds the path once and looks each of its folders up as a prefix of what it gave: a text
+// for each folder of a path of 10 KiB in capitals would take some 27 MiB, with the global lock held.
 func TestR251_SR1_ALongPathInCapitalsIsFoldedOnce(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector allocates on its own")
@@ -18,7 +14,7 @@ func TestR251_SR1_ALongPathInCapitalsIsFoldedOnce(t *testing.T) {
 	initForTest(t)
 	foldForTest(t, true)
 	previousCheck := keptViewCheck
-	keptViewCheck = nil // What is kept is compared with the state at each use, and that allocates
+	keptViewCheck = nil // The check allocates
 	t.Cleanup(func() { keptViewCheck = previousCheck })
 	foldSite(t, "/private/")
 	path := strings.Repeat("/A", 5120)[:10238]
@@ -37,10 +33,9 @@ func TestR251_SR1_ALongPathInCapitalsIsFoldedOnce(t *testing.T) {
 	}
 }
 
-// V2.5.1 review SR-1: for any path, folded as on macOS and not, the key of each of its folders is the start of the
-// key of the whole path, up to the "/" of that folder, when both have as many "/" (rewrite() looks each folder up
-// so, and otherwise folds each as before): folding goes character by character, none folds to "/", and "/" composes
-// with nothing in NFC.
+// For any path, folded as on macOS and not, the key of each of its folders is the start of the key of the whole path,
+// up to the "/" of that folder, when both have as many "/": folding goes character by character, none folds to "/", and
+// "/" composes with nothing in NFC.
 func FuzzFoldKeyPrefixes(f *testing.F) {
 	for _, sample := range foldSamples {
 		f.Add("/" + sample + "/" + strings.ToUpper(sample) + "/x")
@@ -49,7 +44,7 @@ func FuzzFoldKeyPrefixes(f *testing.F) {
 	f.Add("/́/á́/\xcc/\x81")
 	f.Fuzz(func(t *testing.T, path string) {
 		if !strings.HasPrefix(path, "/") {
-			path = "/" + path // As every path of a request
+			path = "/" + path
 		}
 		for _, normalize := range []bool{false, true} {
 			normalizeForTest(t, normalize)

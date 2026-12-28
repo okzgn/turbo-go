@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the sites directory and saving of the review of v2.5.0: each failed before its fix.
-
 import (
 	"os"
 	"path/filepath"
@@ -10,8 +8,7 @@ import (
 	"testing"
 )
 
-// V2.5.0 review CF-2: setM to a directory whose turbo.config leads back to the directory in use (a copy of this one,
-// whose "M" still names it) is refused: followed, the reload came back here and answered "Sites directory set".
+// setM to a directory whose turbo.config leads back to the directory in use is refused.
 func TestR250_CF2_SetMToADirectoryThatLeadsBackIsRefused(t *testing.T) {
 	dirA := initForTest(t)
 	loadConfig(t, dirA, `{"^":{"v":"2"},".":{"M":"`+dirA+`","CII":"40"},"_":{}}`)
@@ -34,9 +31,8 @@ func TestR250_CF2_SetMToADirectoryThatLeadsBackIsRefused(t *testing.T) {
 	}
 }
 
-// The realistic case of CF-2: Turbo runs in its sites folder with the turbo.config that every save writes ("M":
-// "{TURBO_CURRENT_DIR}"), the folder is copied, and M is set to the copy. It was refused, as one that leads back here;
-// that "M" is the directory of its file (B19 of the review of v2.5.5), and the copy is set.
+// Turbo runs in its sites folder with the turbo.config that every save writes ("M": "{TURBO_CURRENT_DIR}"), the folder
+// is copied, and M is set to the copy: that "M" is the directory of its file, so the copy doesn't lead back here.
 func TestR250_CF2_SetMToACopyOfTheFolder(t *testing.T) {
 	dirA := initForTest(t)
 	old, _ := os.Getwd()
@@ -62,8 +58,7 @@ func TestR250_CF2_SetMToACopyOfTheFolder(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CF-3: saving doesn't replace a turbo.config that is there and can't be read: no copy of it could be
-// kept, and what someone wrote in it was lost while the answer said "Configuration saved".
+// Saving doesn't replace a turbo.config that is there and can't be read: no copy of it could be kept.
 func TestR250_CF3_AnUnreadableConfigIsNotOverwritten(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("a file that its owner can't read: Unix, without root")
@@ -89,8 +84,8 @@ func TestR250_CF3_AnUnreadableConfigIsNotOverwritten(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CF-4: a turbo.config whose "M" names a directory that isn't there yet (a disk not mounted) is tried
-// again in the next reloads, and followed once the directory is there, as its message asks; the error is logged once.
+// A turbo.config whose "M" names a directory that isn't there yet (a disk not mounted) is tried again in the next
+// reloads, and followed once the directory is there; the error is logged once.
 func TestR250_CF4_AnMThatWaitsForItsDirectoryIsTriedAgain(t *testing.T) {
 	dirA := initForTest(t)
 	loadConfig(t, dirA, `{"^":{"v":"2"},".":{"M":"`+dirA+`","CII":"40"},"_":{}}`)
@@ -121,9 +116,8 @@ func TestR250_CF4_AnMThatWaitsForItsDirectoryIsTriedAgain(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CF-5: with TURBO_DIR, the "M": "{TURBO_CURRENT_DIR}" that a save wrote when Turbo was started from its
-// sites folder isn't followed to the working directory of the service: the directory of TURBO_DIR stays, with its
-// sites, and the log says so.
+// With TURBO_DIR, the "M": "{TURBO_CURRENT_DIR}" that a save wrote when Turbo was started from its sites folder isn't
+// followed to the working directory of the service: the directory of TURBO_DIR stays, and the log says so.
 func TestR250_CF5_CurrentDirInMWithTurboDirIsNotFollowed(t *testing.T) {
 	dirA := initForTest(t)
 	os.MkdirAll(dirA+"example.com/@", 0755)
@@ -151,7 +145,7 @@ func TestR250_CF5_CurrentDirInMWithTurboDirIsNotFollowed(t *testing.T) {
 	if !strings.Contains(logs.String(), "it is taken for the directory of that file") {
 		t.Errorf("no warning: %s", logs.String())
 	}
-	// In one that only points to another directory it is the working directory, as always: setM to it leaves that
+	// In one that only points to another directory it is the working directory
 	os.WriteFile(cwd+"turbo.config", []byte(`{"^":{"v":"2"},".":{"M":"{TURBO_CURRENT_DIR}","CII":"50"},"_":{}}`), 0600)
 	os.WriteFile(dirA+"turbo.config", []byte(`{"^":{"v":"2"},".":{"M":"{TURBO_CURRENT_DIR}"}}`), 0600)
 	resetTestState(dirA)
@@ -163,8 +157,8 @@ func TestR250_CF5_CurrentDirInMWithTurboDirIsNotFollowed(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CF-6: the port of TURBO_HTTPS_ADDR is kept as a number writes it: "+443" or "0443" listened on 443,
-// and went as they came into the redirections to HTTPS.
+// The port of TURBO_HTTPS_ADDR is kept as a number writes it ("+443" and "0443" are 443), for the redirections to
+// HTTPS.
 func TestR250_CF6_ThePortOfAListeningAddressIsNormalized(t *testing.T) {
 	for value, want := range map[string]string{"+443": ":443", "0443": ":443", "127.0.0.1:08443": "127.0.0.1:8443", "8443": ":8443", ":443": ":443"} {
 		t.Setenv("TURBO_HTTPS_ADDR", value)

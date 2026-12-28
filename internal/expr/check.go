@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,8 +22,8 @@ For commercial licensing, please visit one of the following:
 
 package expr
 
-// What Compile checks once the expression is read: the kind of each element (a text, a condition or a list), and
-// then, by the classes of what reaches the result, the rules of its target.
+// What Compile checks once the expression is read: the kind of each element, and then, by the classes of what reaches
+// the result, the rules of its target.
 
 import (
 	"regexp"
@@ -32,7 +32,6 @@ import (
 	"strings"
 )
 
-// kind is what an element of an expression gives.
 type kind uint8
 
 const (
@@ -57,16 +56,10 @@ type checker struct {
 	headers     []string // What the expression reads, for Vary
 	cookies     bool
 	patternCost int // The instructions of the patterns of matches, in all
-	labelsAt    int // Where the last Labels placed in the host of a redirection is, for the errors
-	// The texts of the expression may leave a "." and one label alone after Labels, to the end of the host
-	// ("SUBDOMAIN + '.com'", "SUBDOMAIN + '.' + 'com/'"): allowed, and worth a warning of the caller
-	// (Program.LabelsBeforeOneLabel)
-	labelsOneLabel bool
-	// FIRST_DOMAIN or FIRST_SITE may come right after Labels and a ".": allowed, and worth a warning of the caller
-	// (Program.LabelsBeforeAnAliasName)
+	labelsAt    int // Where the last Labels in the host of a redirection is, for the errors
+	// For the warnings that Program gives the caller: these three are allowed
+	labelsOneLabel  bool
 	labelsAliasName bool
-	// A value that may give nothing for a request may leave two texts together as "//" or "..": allowed, and worth a
-	// warning of the caller (Program.ValueMayJoinTexts)
 	valueJoinsTexts bool
 }
 
@@ -198,8 +191,8 @@ func (c *checker) kindOf(n *node) (kind, *Error) {
 		if err != nil {
 			return 0, c.errorAt(pattern.pos, "invalid pattern: "+strings.TrimPrefix(err.Error(), "error parsing regexp: "))
 		}
-		// What matching costs follows the instructions of the pattern, not its bytes (\pL{1000} has thousands): they
-		// are counted, as regexp compiles them, for all the patterns of the expression.
+		// What matching costs follows the instructions of the pattern as regexp compiles it, not its bytes: \pL{1000}
+		// has thousands.
 		parsed, err := syntax.Parse(pattern.text, syntax.Perl)
 		if err != nil {
 			return 0, c.errorAt(pattern.pos, "invalid pattern")
@@ -217,8 +210,7 @@ func (c *checker) kindOf(n *node) (kind, *Error) {
 	return 0, c.errorAt(n.pos, "unknown element") // No node is made with another op
 }
 
-// readName checks the name that HEADER, QUERY or COOKIE reads: one text written in the expression, and neither a
-// credential nor a name that can't be one.
+// readName checks the name that HEADER, QUERY or COOKIE reads: one text written in the expression, and no credential.
 func (c *checker) readName(n *node) *Error {
 	if len(n.args) != 1 || n.args[0].op != opText {
 		return c.errorAt(n.pos, n.name+" takes a name written between quotes: "+n.name+"('…')")
@@ -275,9 +267,8 @@ func describe(n *node) string {
 	return n.name + "(…)"
 }
 
-// headerParts checks the rules of a header: no text of the request as it came reaches the value (it could carry
-// what the client wants into a header: a reflected origin, a parameter of its own), and with NoLabels, no labels
-// that the client chose either (noLabelsIn). Only what reaches the result is looked at: a condition reads anything.
+// headerParts checks that no text of the request as it came reaches the value of a header, where the client would write
+// what it wants, nor, with NoLabels, the labels that it chose.
 func (c *checker) headerParts(n *node) *Error {
 	switch n.op {
 	case opText, opOneOf:
@@ -311,9 +302,8 @@ func (c *checker) headerParts(n *node) *Error {
 	return c.errorAt(n.pos, "a header can't carry "+describe(n)+", which the request sends as it wants: pass it through oneOf, token, quoted or urlencode")
 }
 
-// noLabelsIn checks, with NoLabels, that no SUBDOMAIN nor FIRST_SUBDOMAIN of n reaches the value of the header: by
-// itself, through what changes a text (token, urlencode, quoted, lower, upper) or through either branch of ? :.
-// oneOf gives a text of its list, and a condition no text.
+// noLabelsIn checks, with NoLabels, that no SUBDOMAIN nor FIRST_SUBDOMAIN of n reaches the value of the header, by
+// itself or through what changes a text. oneOf gives a text of its list, and a condition no text.
 func (c *checker) noLabelsIn(n *node) *Error {
 	if !c.options.NoLabels {
 		return nil
@@ -339,52 +329,45 @@ func (c *checker) noLabelsIn(n *node) *Error {
 	return nil
 }
 
-// labelsInANavigationHeader is why a header that a browser follows (NoLabels) can't carry the labels that the client
-// chose.
 const labelsInANavigationHeader = "SUBDOMAIN and FIRST_SUBDOMAIN can't be used in this header: a browser goes where its value says, and a wildcard subdomain lets the client choose them; redirect with a rewrite, whose host is checked"
 
-// position is where the next part of a rewrite's target goes, as the caller places it: before anything (the start,
-// which only a text of the expression can begin), in the host of a redirection, in the path, in the query or in the
-// fragment. A set of them is a bit mask, with what may be right before it.
+// position is where the next part of a rewrite's target goes, as the caller places it. A set of them is a bit mask,
+// with what may be right before that part.
 type position uint16
 
 const (
 	positionStart     position = 1 << iota
-	positionHostStart          // Right after the scheme: nothing of the host is written yet
+	positionHostStart          // Right after the scheme
 	positionHost
 	positionPath
 	positionQuery
-	positionFragment // After a "#": the rest is the fragment, which nothing moves
-	// What may be right before the next part, besides where it goes: a text of the expression that ends in "/" or "."
-	// (a text that starts with one of them would make "//" or ".." with it), and labels that the client may choose at
-	// the end of the host (Labels), alone or with a "." after them.
+	positionFragment // Nothing leaves it
+	// What may be right before the next part: a text that ends in "/" or "." (one that starts with the same would make
+	// "//" or ".."), and labels that the client may choose at the end of the host, alone or with a "." after them.
 	afterSlash
 	afterDot
 	afterLabels
 	afterLabelsDot
-	// The same "/" or "." of a text, with values between that may give nothing for a request (mayBeEmpty): "'/' + EXT +
-	// '/x'" gives "//x" for a request without an extension. Allowed, as the value is meant to be there, and worth a
-	// warning of the caller.
+	// The same "/" or ".", with values between that may give nothing (mayBeEmpty): allowed, for valueJoinsTexts.
 	maybeAfterSlash
 	maybeAfterDot
-	// After labels that the client may choose and a ".", the host has one label so far, without or with a final "."
-	// (afterOneLabelDot): if the host ends there, the visitor chooses the whole domain (labelsOneLabel).
+	// After those labels and a ".", the host has one label so far, without or with a final ".": if it ends there, the
+	// visitor chooses the whole domain (labelsOneLabel).
 	afterOneLabel
 	afterOneLabelDot
 )
 
-// positions are the bits of where the next part goes.
 const positions = positionStart | positionHostStart | positionHost | positionPath | positionQuery | positionFragment
 
 // rewriteParts checks the rules of a rewrite's target (flow), and what only its end tells: a redirection without a
-// host whatever it gives, or a host that may end with labels that the client chose.
+// host, or a host that may end with labels that the client chose.
 func (c *checker) rewriteParts(root *node) *Error {
 	out, err := c.flow(root, positionStart)
 	switch {
 	case err != nil:
 		return err
-	case out&positions&^positionStart == positionHostStart: // Each target it gives (none for positionStart) is a scheme alone
-		return &Error{Message: "the target needs a host"} // Of the whole expression
+	case out&positions&^positionStart == positionHostStart: // Every target it gives is a scheme alone
+		return &Error{Message: "the target needs a host"}
 	case out&(afterLabels|afterLabelsDot) != 0:
 		return c.errorAt(c.labelsAt, labelsAtTheEnd)
 	}
@@ -394,12 +377,10 @@ func (c *checker) rewriteParts(root *node) *Error {
 	return nil
 }
 
-// labelsAtTheEnd is why the host of a redirection can't end with SUBDOMAIN or FIRST_SUBDOMAIN: under a wildcard the
-// client chooses them ("evil.example" of "evil.example.mysite.com"), and would choose where its visitors go.
+// labelsAtTheEnd is the error of a host that the client would choose whole: "evil.example" of
+// "evil.example.mysite.com".
 const labelsAtTheEnd = "SUBDOMAIN and FIRST_SUBDOMAIN, which a wildcard lets the client choose, can't end the host of a redirection: write a \".\" and the rest of the host after them"
 
-// rewriteInTheHost is why REWRITE, the key of the rewrite, can't be in the host of a redirection: it always starts
-// with "/", and encoded there it gave no URL ("https://new.example.com%2Fblog%2F/blog/a").
 const rewriteInTheHost = `REWRITE starts with "/": it can't be in the host of a redirection; write the host alone (the path asked for is added) or the path after it`
 
 // labelStart is a character that can start a label of a host after the "." that follows Labels.
@@ -407,16 +388,14 @@ func labelStart(c byte) bool {
 	return c > ' ' && strings.IndexByte(`/\?#.:@`, c) == -1
 }
 
-// hostStarters are what a host can't start with: a browser skips "/" and "\" after the scheme, and takes what follows
-// for the host; "?" and "#" leave it empty. Compile refuses a text that would surely start the host with one of them;
-// where an earlier part may have written the host or not (oneOf, ? :), the caller refuses it as it places the parts.
+// hostStarters are what a host can't start with: a browser skips "/" and "\" after the scheme, and "?" and "#" leave
+// the host empty. Where an earlier part may have written the host or not, it is the caller who refuses them.
 const hostStarters = `/\?#`
 
-// flow checks the rules of a rewrite's target, from the positions where n may start (in), and returns those where
-// it may end. Its texts move the position as the caller does when it places them ("/" from the host to the path,
-// "?" to the query); the other parts are encoded there, and don't move it. The target starts with a text of the
-// expression ("/", "http://" or "https://"), and the host of a redirection only gets texts of the expression, of the
-// configuration or hosts that Turbo serves.
+// flow checks the rules of a rewrite's target, from the positions where n may start (in), and returns those where it
+// may end. Only the texts of the expression move the position, as when the caller places them; the other parts are
+// encoded there. The host of a redirection only gets texts of the expression, of the configuration or hosts that Turbo
+// serves.
 func (c *checker) flow(n *node, in position) (position, *Error) {
 	switch n.op {
 	case opText:
@@ -444,7 +423,7 @@ func (c *checker) flow(n *node, in position) (position, *Error) {
 		}
 		whenFalse, err := c.flow(n.args[2], in)
 		return whenTrue | whenFalse, err
-	case opLower, opUpper: // Each part as it was, in other capitals: neither "/" nor "?" changes
+	case opLower, opUpper: // Neither "/" nor "?" changes
 		return c.flow(n.args[0], in)
 	}
 	class := Clean // token, quoted and urlencode
@@ -470,8 +449,7 @@ func (c *checker) flow(n *node, in position) (position, *Error) {
 	if inHost && in&afterLabelsDot != 0 && n.op == opVariable && (n.variable == FirstDomain || n.variable == FirstSite) {
 		c.labelsAliasName = true // Nothing without an alias: the caller answers 500 then
 	}
-	// A value: what follows has no text of the expression right before it, unless the value gives nothing for the
-	// request, which the evaluation drops. Not refused (the value is meant to be there): kept, for the warnings.
+	// What follows has no text right before it, unless the value gives nothing for the request (for the warnings).
 	out := in &^ (afterSlash | afterDot | afterLabels | afterLabelsDot | maybeAfterSlash | maybeAfterDot | afterOneLabel | afterOneLabelDot)
 	if mayBeEmpty(n) {
 		out |= in & (maybeAfterSlash | maybeAfterDot | afterOneLabel | afterOneLabelDot)
@@ -492,11 +470,11 @@ func (c *checker) flow(n *node, in position) (position, *Error) {
 	return out, nil
 }
 
-// advance moves the positions in by a text of the expression, which the caller places as it is, and checks it with
-// what may be right before it: a text that ends in "/" or ".", or labels at the end of the host.
+// advance moves the positions in by a text of the expression, which the caller places as it is, and checks it with what
+// may be right before it.
 func (c *checker) advance(n *node, in position, text string) (position, *Error) {
 	if text == "" {
-		return in, nil // Nothing placed: what was before is before what follows
+		return in, nil // What was before is before what follows
 	}
 	var out position
 	for _, from := range [...]position{positionStart, positionHostStart, positionHost, positionPath, positionQuery, positionFragment} {
@@ -504,14 +482,14 @@ func (c *checker) advance(n *node, in position, text string) (position, *Error) 
 			continue
 		}
 		rest, at := text, from
-		if from == positionStart && text != "" {
+		if from == positionStart {
 			lower := strings.ToLower(text)
 			switch {
 			case strings.HasPrefix(lower, "https://"):
 				rest, at = text[8:], positionHostStart
 			case strings.HasPrefix(lower, "http://"):
 				rest, at = text[7:], positionHostStart
-			case text[0] == '/': // Kept: "//" at its start would be refused as well
+			case text[0] == '/': // With its "/": "//" is refused below
 				rest, at = text, positionPath
 			default:
 				return 0, c.errorAt(n.pos, "a target starts with /, http:// or https://")
@@ -524,8 +502,8 @@ func (c *checker) advance(n *node, in position, text string) (position, *Error) 
 			at = positionHost
 		}
 		if at == positionHost && strings.IndexByte(hostOf(rest), '\\') != -1 {
-			// A browser ends the host there, and what was after it, the rest of the host for the rule of the labels,
-			// was the path: "SUBDOMAIN + '.com\\.example.com'" went to the client's labels and ".com"
+			// A browser ends the host at a "\": "SUBDOMAIN + '.com\\.example.com'" would go to the client's labels and
+			// ".com"
 			return 0, c.errorAt(n.pos, `the host of a redirection can't have a \`)
 		}
 		if strings.Contains(rest, "..") || strings.Contains(rest, "//") {
@@ -548,8 +526,8 @@ func (c *checker) advance(n *node, in position, text string) (position, *Error) 
 		c.valueJoinsTexts = true
 	}
 	if in&(afterLabels|afterLabelsDot|afterOneLabel|afterOneLabelDot) != 0 {
-		host := hostOf(text)           // What of the text is still the host
-		ended := len(host) < len(text) // A "/", "?" or "#" after it: the host ends in this text
+		host := hostOf(text)
+		ended := len(host) < len(text) // The host ends in this text
 		switch {
 		case in&afterLabels != 0 && (host == "" || host[0] != '.'):
 			return 0, c.errorAt(n.pos, labelsAtTheEnd)
@@ -561,9 +539,8 @@ func (c *checker) advance(n *node, in position, text string) (position, *Error) 
 		case in&afterLabels != 0 && !labelStart(host[1]), in&afterLabelsDot != 0 && (host == "" || !labelStart(host[0])):
 			return 0, c.errorAt(n.pos, labelsAtTheEnd)
 		}
-		// One label after the labels and their "." may end the host, however its texts are written: "SUBDOMAIN + '.com'",
-		// "SUBDOMAIN + '.' + 'com/'", "SUBDOMAIN + '.' + oneOf(EXT, ['com', 'org'])". Followed to where the host ends:
-		// "SUBDOMAIN + '.app.' + DOMAIN" is a domain of the site's.
+		// One label after the labels and their "." may end the host, however its texts are written ("SUBDOMAIN + '.' +
+		// 'com/'"): followed to where the host ends, as "SUBDOMAIN + '.app.' + DOMAIN" is a domain of the site's.
 		if in&afterLabels != 0 && host != "." {
 			out |= c.oneLabel(host[1:], ended)
 		}
@@ -573,18 +550,16 @@ func (c *checker) advance(n *node, in position, text string) (position, *Error) 
 		if in&afterOneLabel != 0 && (host == "" || host == "." || host[0] != '.') { // The same label goes on, or the host ends
 			out |= c.oneLabel(host, ended)
 		}
-		if in&afterOneLabelDot != 0 && (host == "" || host[0] == ':') { // After its final ".", the host ends, or its port
+		if in&afterOneLabelDot != 0 && (host == "" || host[0] == ':') { // The host ends after its final ".", or only its port follows
 			out |= c.oneLabel(host, ended)
 		}
 	}
 	return out, nil
 }
 
-// oneLabel follows the host of a redirection after the labels that the client may choose and their ".": name is what
-// of a text is still the host from there on, and ended whether the host ends in that text. With one label only where
-// the host ends (without its port, nor the "." that may end a host, which is no label more), the visitor chooses the
-// whole domain: it marks the warning. Where the host may go on in the next part, it returns what that part starts
-// after.
+// oneLabel follows the host of a redirection after the client's labels and their ".": name is what a text adds to the
+// host, and ended whether the host ends in that text. One label only, without the port nor a final ".", marks the
+// warning; if the host may go on, it returns what the next part starts after.
 func (c *checker) oneLabel(name string, ended bool) position {
 	name, _, hasPort := strings.Cut(name, ":")
 	if strings.IndexByte(strings.TrimSuffix(name, "."), '.') != -1 {
@@ -600,10 +575,7 @@ func (c *checker) oneLabel(name string, ended bool) position {
 	return afterOneLabel
 }
 
-// mayBeEmpty reports whether a value placed in a target (a variable, a header, a parameter or a cookie of the request,
-// or what token, quoted and urlencode give) may give nothing for a request, which the evaluation drops: the texts
-// around it then meet. DOMAIN, SITE, WILDCARD_DOMAIN, WILDCARD_SITE, REWRITE, FIRST_REQUEST, IP and METHOD always give
-// something.
+// mayBeEmpty reports whether a value placed in a target may give nothing for a request: the texts around it then meet.
 func mayBeEmpty(n *node) bool {
 	if n.op != opVariable {
 		return true
@@ -623,9 +595,7 @@ func hostOf(text string) string {
 	return text
 }
 
-// advancePosition is where a text placed as it is from at leaves the next part: a "/" goes from the host to the
-// path, a "?" from either to the query, and a "#" from any of them to the fragment, which nothing leaves. The caller
-// places texts the same way.
+// advancePosition is where a text placed as it is from at leaves the next part. The caller places texts the same way.
 func advancePosition(at position, text string) position {
 	for i := 0; i < len(text) && at != positionFragment; i++ {
 		switch text[i] {

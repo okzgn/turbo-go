@@ -2,9 +2,6 @@
 
 package customNetHttp
 
-// The Job Object of a program on Windows (0.turbo.cgi_windows.go): the program is in it before it runs, and ends with
-// Turbo also while Turbo starts it.
-
 import (
 	"bytes"
 	"context"
@@ -42,11 +39,11 @@ func r255Helper(what, file string) {
 			os.Exit(0)
 		}
 	case "Turbo, starting a program":
-		turboStarting(1) // It has started another one before
+		turboStarting(1) // As if it had started another one before
 		turboStarting(-1)
 		launcher := r255As(context.Background(), "a launcher", file+".launcher")
-		turboCGIJob = func(uintptr) (syscall.Handle, string, error) { // Started, suspended still
-			turboStarting(1) // Another program is started meanwhile
+		turboCGIJob = func(uintptr) (syscall.Handle, string, error) { // Started, still suspended
+			turboStarting(1)
 			turboStarting(-1)
 			os.WriteFile(file, []byte(strconv.Itoa(launcher.Process.Pid)), 0o644)
 			time.Sleep(30 * time.Second)
@@ -64,7 +61,7 @@ func r255Helper(what, file string) {
 			os.Exit(1)
 		}
 		group.release(launcher)
-		os.Rename(file+".launcher", file) // Now Turbo can be killed
+		os.Rename(file+".launcher", file)
 	}
 	time.Sleep(30 * time.Second)
 	os.Exit(0)
@@ -83,7 +80,7 @@ func r255Launcher(t *testing.T, ctx context.Context) (cmd *exec.Cmd, file string
 	return cmd, file
 }
 
-// r255Process waits for the process whose ID is written in a file, which ends with the test at the latest.
+// r255Process waits for the process whose ID is written in a file, which is ended with the test.
 func r255Process(t *testing.T, file string) syscall.Handle {
 	t.Helper()
 	for start := time.Now(); time.Since(start) < 20*time.Second; time.Sleep(20 * time.Millisecond) {
@@ -112,7 +109,6 @@ func r255Ends(process syscall.Handle, within time.Duration) bool {
 	return state == syscall.WAIT_OBJECT_0
 }
 
-// r255Log is what is logged until the end of the test.
 func r255Log(t *testing.T) *bytes.Buffer {
 	lines, before := new(bytes.Buffer), slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(lines, nil)))
@@ -124,15 +120,15 @@ func r255Log(t *testing.T) *bytes.Buffer {
 	return lines
 }
 
-// r255Job puts job in the place of what puts a program in its Job Object, until the end of the test, and returns it.
+// r255Job puts job in the place of what puts a program in its Job Object, until the end of the test, and returns the
+// one that was there.
 func r255Job(t *testing.T, job func(process uintptr) (syscall.Handle, string, error)) (before func(process uintptr) (syscall.Handle, string, error)) {
 	before, turboCGIJob = turboCGIJob, job
 	t.Cleanup(func() { turboCGIJob = before })
 	return before
 }
 
-// B29: a program is in its Job Object before it runs, however long that takes: what it starts first of all ends with it.
-// It ran from Start, and with the processor busy it had time to start others before it was in its Job Object.
+// A program is in its Job Object before it runs, however long that takes: what it starts first of all ends with it.
 func TestR255_B29_AProgramIsInItsJobObjectBeforeItRuns(t *testing.T) {
 	if what := os.Getenv("TURBO_B29_AS"); what != "" {
 		r255Helper(what, os.Getenv("TURBO_B29_FILE"))
@@ -177,8 +173,8 @@ func TestR255_B29_AProgramIsInItsJobObjectBeforeItRuns(t *testing.T) {
 	group.release(cmd)
 }
 
-// B29: nothing is left of a program that is ended before it is let run, whoever ends it: its context (its client went away,
-// or its time ran out), as soon as Start returned or while it goes in its Job Object, or someone else.
+// Nothing is left of a program that is ended before it is let run, whoever ends it: its context, as soon as Start
+// returned or while it goes in its Job Object, or someone else.
 func TestR255_B29_AProgramEndedBeforeItRuns(t *testing.T) {
 	r255Log(t)
 	for _, when := range []string{"its context ended", "its context ends meanwhile", "someone else ended it"} {
@@ -191,7 +187,7 @@ func TestR255_B29_AProgramEndedBeforeItRuns(t *testing.T) {
 			switch when {
 			case "its context ended":
 				t.Errorf("%s: it goes in a Job Object all the same", when)
-			case "its context ends meanwhile": // What it is ended with waits for the Job Object, instead of finding none
+			case "its context ends meanwhile": // The kill waits for the Job Object, instead of finding none
 				ending.Go(group.kill)
 				time.Sleep(200 * time.Millisecond)
 			case "someone else ended it":
@@ -201,7 +197,7 @@ func TestR255_B29_AProgramEndedBeforeItRuns(t *testing.T) {
 			return inJob(process)
 		}
 		if when == "its context ended" {
-			group.kill() // The first thing that cmd.Cancel does
+			group.kill()
 		}
 		err := group.start(cmd)
 		turboCGIJob = inJob
@@ -227,13 +223,13 @@ func TestR255_B29_AProgramEndedBeforeItRuns(t *testing.T) {
 	}
 }
 
-// B29: a program that can't go in a Job Object runs all the same, and that is logged; also if Turbo couldn't either.
+// A program that can't go in a Job Object runs all the same, and that is logged; also if Turbo couldn't either.
 func TestR255_B29_AProgramWithoutAJobObjectRuns(t *testing.T) {
 	lines := r255Log(t)
 	r255Job(t, func(uintptr) (syscall.Handle, string, error) {
 		return 0, "AssignProcessToJobObject", syscall.ERROR_ACCESS_DENIED
 	})
-	turboStarting(1) // Turbo's own is made with the first program
+	turboStarting(1)
 	turboStarting(-1)
 	own := turboOwnJob.job
 	turboOwnJob.job = 0
@@ -251,8 +247,7 @@ func TestR255_B29_AProgramWithoutAJobObjectRuns(t *testing.T) {
 	}
 }
 
-// B29: a program that can't be resumed is ended, instead of being left suspended, and the next ones don't wait for their
-// Job Object: they run from Start.
+// A program that can't be resumed is ended, and the next ones don't start suspended.
 func TestR255_B29_AProgramThatCantBeResumedIsEnded(t *testing.T) {
 	lines, resume := r255Log(t), turboResume
 	turboResume = func(uintptr) error { return errors.New("the system refuses") }
@@ -286,8 +281,8 @@ func TestR255_B29_AProgramThatCantBeResumedIsEnded(t *testing.T) {
 	}
 }
 
-// B29: a program that Turbo is starting when it is killed ends with it, instead of being left suspended for good; and what
-// a program that had ended left running goes on, as without a kill.
+// A program that Turbo is starting when it is killed ends with it, instead of staying suspended for good; what a
+// program that had ended left running goes on.
 func TestR255_B29_TurboKilled(t *testing.T) {
 	for as, goesOn := range map[string]bool{"Turbo, starting a program": false, "Turbo, once a program has ended": true} {
 		file := filepath.Join(t.TempDir(), "process")

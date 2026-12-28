@@ -1,7 +1,6 @@
 package server
 
 // Fuzzing of the functions that parse external or configuration input.
-// Each target only checks that the function doesn't panic.
 
 import (
 	"net"
@@ -14,8 +13,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// initFuzz leaves the global state clean, with the sites localhost,
-// example.com and *.example.com in a temporary directory.
+// initFuzz leaves the global state clean, with the sites localhost, example.com and *.example.com in a temporary
+// directory.
 func initFuzz(f *testing.F) {
 	resetTestState(filepath.ToSlash(f.TempDir()) + "/")
 	globalMutex.Lock()
@@ -33,15 +32,15 @@ func FuzzHost(f *testing.F) {
 	f.Fuzz(func(t *testing.T, h string) {
 		globalMutex.RLock()
 		defer globalMutex.RUnlock()
-		// A host accepted for a request has only the characters of a host name (or is an IP): nothing else
-		// reaches the sites nor the placeholders of the rewrites.
+		// A host accepted for a request has only the characters of a host name (or is an IP): nothing else reaches the
+		// sites nor the placeholders of the rewrites.
 		if valid, wildcard, subdomain, domain := host(h); valid && !(validHostChars(subdomain) && validHostChars(domain) && (wildcard == "" || validHostChars(strings.TrimPrefix(wildcard, "*.")) || wildcard == "*")) {
 			if _, err := netip.ParseAddr(domain); err != nil {
 				t.Fatalf("host(%q) accepted: %q %q %q", h, wildcard, subdomain, domain)
 			}
 		}
-		hostOk(h, true)
-		// A Host accepted for a request has a port that exists, if it has one (R6 V-12c)
+		hostOk(h)
+		// And it has a port that exists, if it has one
 		if canonical, ok := canonicalHost(h); ok {
 			if _, port, err := net.SplitHostPort(canonical); err == nil {
 				if number, err := strconv.Atoi(port); err != nil || number > 65535 {
@@ -116,9 +115,8 @@ func FuzzValidators(f *testing.F) {
 	})
 }
 
-// Adding and deleting denied IPs, responses per HTTP code and character
-// replacements: they also run when turbo.config is loaded, so a panic would
-// bring the startup down.
+// Denied IPs, responses per HTTP code and character replacements, added and deleted: they also run when turbo.config is
+// loaded, where a panic would bring the startup down.
 func FuzzAdminHandlers(f *testing.F) {
 	f.Add("@", "203.0.113.7", "9999999999")
 	f.Add("@", "::", "9999999999")
@@ -138,7 +136,7 @@ func FuzzAdminHandlers(f *testing.F) {
 	})
 }
 
-// R6 D-09: the name of a Host, without its port, is in lower case.
+// The name of a Host, without its port, is in lower case.
 func FuzzRequestHostName(f *testing.F) {
 	for _, s := range []string{"localhost", "Example.COM.:80", "[::1]:443", "[::1]", "a:b:c", "", "[", "x]:80", "A..", "[FE80::1%25eth0]:80"} {
 		f.Add(s)
@@ -150,8 +148,8 @@ func FuzzRequestHostName(f *testing.F) {
 	})
 }
 
-// R6 D-09: a query without the parameters of another keeps what it doesn't drop, as it was, and drops all of them; and,
-// for who separates them by "&" alone, it has none that wasn't there (review of v2.5.5, M9), but by a name with a ";".
+// A query without the parameters of another keeps the rest as it was; and, for who separates them by "&" alone, it has
+// none that wasn't there, but by a name with a ";".
 func FuzzWithoutParametersOf(f *testing.F) {
 	for _, s := range [][2]string{{"a=1&b=2", "b=3"}, {"a=1;b=2&a=3", "a"}, {"%61=1&a=2", "a=0"}, {"", "a"}, {"a=1", ""}, {"&&;", "&"}, {"a=1&b;c", "b"}, {"b[;]=1", "b=2"}} {
 		f.Add(s[0], s[1])
@@ -182,7 +180,7 @@ func FuzzWithoutParametersOf(f *testing.F) {
 	})
 }
 
-// R6 D-09: an accepted "PA" is read again as it was saved.
+// An accepted "PA" is read again as it was saved.
 func FuzzParsePanelAccess(f *testing.F) {
 	for _, s := range []string{"", "*", "panel.test", "panel.test, 10.0.0.0/8", "[::1],127.0.0.1", "a,,b", "*.x", "x/99", "PANEL.test"} {
 		f.Add(s)
@@ -202,7 +200,7 @@ func FuzzParsePanelAccess(f *testing.F) {
 	})
 }
 
-// R6 D-09: an address of TURBO_HTTP_ADDR that is accepted is a host and a port from 1 to 65535, and reads the same.
+// An address of TURBO_HTTP_ADDR that is accepted is a host and a port from 1 to 65535, and reads the same.
 func FuzzListenAddress(f *testing.F) {
 	for _, s := range []string{"80", ":8080", "127.0.0.1:8080", "[::1]:443", "0", "65536", "a:b:c", "[::1]", "host:"} {
 		f.Add(s)

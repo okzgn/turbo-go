@@ -1,9 +1,7 @@
 package server
 
-// T20 (N30, N16, O2, O4): no slow I/O under the global lock: with a slow Stat
-// of the site folders, checkSites doesn't hold up the requests (even while
-// someone else waits for the write lock), and saving writes turbo.config
-// without the global lock.
+// No slow I/O under the global lock: with a slow Stat of the site folders, checkSites doesn't hold up the requests
+// (even while someone else waits for the write lock).
 
 import (
 	"bytes"
@@ -88,7 +86,7 @@ func TestN30_SaveWritesWithoutGlobalLock(t *testing.T) {
 	}
 }
 
-// slowStatOf makes siteDirStat take 600 ms for the paths for which slow says so, until the test ends.
+// slowStatOf makes siteDirStat take 600 ms for the paths for which slow says so.
 func slowStatOf(t *testing.T, slow func(path string) bool) {
 	t.Helper()
 	previous := siteDirStat
@@ -101,8 +99,8 @@ func slowStatOf(t *testing.T, slow func(path string) bool) {
 	t.Cleanup(func() { siteDirStat = previous })
 }
 
-// requestWhileLockWaits runs action and, while it runs, has someone wait for the global write lock (a panel
-// action: new readers wait behind it) and then times a request. It returns how long the request took.
+// requestWhileLockWaits runs action and, while it runs, has someone wait for the global write lock (new readers wait
+// behind it) and then returns how long a request takes.
 func requestWhileLockWaits(t *testing.T, base string, action func()) time.Duration {
 	t.Helper()
 	var wg sync.WaitGroup
@@ -126,8 +124,8 @@ func requestWhileLockWaits(t *testing.T, base string, action func()) time.Durati
 	return elapsed
 }
 
-// P15 (A1): the validators of turbo.config look at the disk (certificate files, preprocessor executables) before the
-// reload takes the global lock, so a slow disk doesn't hold requests.
+// The validators of turbo.config look at the disk (certificate files, preprocessor executables) before the reload takes
+// the global lock.
 func TestP15_SlowDiskReloadDoesNotHoldRequests(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", 90*24*time.Hour, "localhost")
@@ -153,7 +151,7 @@ func TestP15_SlowDiskReloadDoesNotHoldRequests(t *testing.T) {
 	}
 }
 
-// P15 (A1): cfgC, cfgS and setM look at the disk before taking the global lock.
+// cfgC, cfgS and setM look at the disk before taking the global lock.
 func TestP15_SlowDiskPanelDoesNotHoldRequests(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", 90*24*time.Hour, "localhost")
@@ -176,9 +174,8 @@ func TestP15_SlowDiskPanelDoesNotHoldRequests(t *testing.T) {
 	}
 }
 
-// N87: a redirect is written after releasing the global read lock: a client that doesn't read it (here, over
-// HTTP/2 with a window of 0) can't hold the lock, so a pending Lock (a reload, a panel action) doesn't stop every
-// other request until WT.
+// A redirect is written after releasing the global read lock: a client that doesn't read it (here, over HTTP/2 with a
+// window of 0) would hold the lock, and with a pending Lock stop every other request until WT.
 func TestN87_RedirectWrittenWithoutGlobalLock(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"example.com/@", 0755)

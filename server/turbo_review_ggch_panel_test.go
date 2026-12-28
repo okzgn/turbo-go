@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about the panel of the external review of v2.5.2 (GGCH): each failed before its fix, but
-// those that say they keep what already worked.
-
 import (
 	"bytes"
 	"fmt"
@@ -16,9 +13,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// GGCH H-02: the body of hardUpload is bounded as a whole. A part without a name (or one that isn't form-data) wasn't
-// counted, and was read to its end without a limit while the session was renewed: past MBB it now answers 413. An
-// upload that fits in MBB goes on as always.
+// The body of hardUpload is bounded as a whole: a part without a name, or one that isn't form-data, counts too, and
+// past MBB it answers 413.
 func TestGGCH_H02_TheBodyOfAnUploadIsBounded(t *testing.T) {
 	dir := initForTest(t)
 	maxBodySize.Store(64 << 10)
@@ -43,7 +39,7 @@ func TestGGCH_H02_TheBodyOfAnUploadIsBounded(t *testing.T) {
 			t.Errorf("%s, 1 MiB: %d %q; expected 413", disposition, code, answer)
 		}
 	}
-	if code, answer := upload(`form-data; name="f"; filename="fits.bin"`, 60<<10); code != 200 { // Keeps what worked
+	if code, answer := upload(`form-data; name="f"; filename="fits.bin"`, 60<<10); code != 200 {
 		t.Errorf("a file that fits in MBB: %d %q", code, answer)
 	}
 	if !fileExists(dir + "localhost/@/fits.bin") {
@@ -51,8 +47,8 @@ func TestGGCH_H02_TheBodyOfAnUploadIsBounded(t *testing.T) {
 	}
 }
 
-// GGCH H-15.b: a POST to the login without its credentials, or to the API without an action, answers 400 (API §10),
-// not the page with 200. A GET still gets the page.
+// A POST to the login without its credentials, or to the API without an action, answers 400 (API §10). A GET gets the
+// page.
 func TestGGCH_H15b_APostWithoutWhatItNeedsAnswers400(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -75,8 +71,8 @@ func TestGGCH_H15b_APostWithoutWhatItNeedsAnswers400(t *testing.T) {
 	}
 }
 
-// GGCH H-15.a: an index that the site already has keeps its place, and the answer says so (400 "Index unchanged",
-// as for a header or a preprocessor): "Index assigned" made the panel move it to the end of its list.
+// An index that the site already has keeps its place, and the answer says so (400 "Index unchanged"), or the panel
+// would move it to the end of its list.
 func TestGGCH_H15a_AnIndexAlreadyThereIsUnchanged(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -113,8 +109,7 @@ func loginFailureEntries() int {
 	return len(loginFailuresByIP)
 }
 
-// GGCH H-13: an attempt that a block of its /48 refuses adds no entry for its /64: each /64 of a blocked /48 (65 536 of
-// them) added one, which stayed until the next cleanup.
+// An attempt that a block of its /48 refuses adds no entry for its /64: a /48 has 65 536 of them.
 func TestGGCH_H13_ABlockedNetworkAddsNoEntries(t *testing.T) {
 	initForTest(t)
 	useTestPassword(t)
@@ -138,10 +133,9 @@ func TestGGCH_H13_ABlockedNetworkAddsNoEntries(t *testing.T) {
 	}
 }
 
-// GGCH H-13: the failed logins keep at most loginFailuresLimit clients: beyond it, a new client's attempts count
-// together with those of every other new client (loginOverflowKey), as the limiter's entries do. And the map is made
-// anew once it holds far fewer than it once did: Go never gives back the room of a map, and a burst of addresses kept
-// it for good.
+// The failed logins keep at most loginFailuresLimit clients: beyond it, a new client's attempts count together with
+// those of every other new client (loginOverflowKey). And the map is made anew once it holds far fewer than it once
+// did: Go never gives back the room of a map.
 func TestGGCH_H13_TheFailedLoginsAreBounded(t *testing.T) {
 	initForTest(t)
 	useTestPassword(t)

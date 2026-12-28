@@ -1,18 +1,16 @@
 package server
 
-// Review of 6046dbe (R6), O-8: where names fold, the rewrite that a path takes in other capitals is found by a key
-// that is the same for both (foldKey), among those of its site kept by that key. Before, each lookup compared the
-// path with every rewrite of the site, and a request makes one for each folder of its path. Those folders are looked
-// up as parts of the path, without a text made for each, and a site without rewrites looks nothing up.
+// Where names fold, the rewrite that a path takes in other capitals is found by a key that is the same for both
+// (foldKey), among those of its site kept by that key.
 
 import (
 	"strings"
 	"testing"
 )
 
-// foldSamples are texts that strings.EqualFold takes for equal to others here, in every way it does: ASCII letters,
-// the characters outside ASCII that fold to one (the Kelvin sign, the long s), those with three forms, those that
-// change length, and what isn't UTF-8.
+// foldSamples are texts that strings.EqualFold takes for equal to others here, in every way it does: ASCII letters, the
+// characters outside ASCII that fold to one (the Kelvin sign, the long s), those with three forms, those that change
+// length, and what isn't UTF-8.
 var foldSamples = []string{
 	"", "/", "/a", "/A", "/section/", "/Section/", "/SECTION/", "/sectioN/x", "k", "K", "K", "s", "S", "ſ",
 	"Ǆ", "ǅ", "ǆ", "σ", "ς", "Σ", "ß", "ẞ", "ss", "İ", "i", "I", "ı",
@@ -20,8 +18,7 @@ var foldSamples = []string{
 }
 
 // namesFoldEqual says whether two names are one where names fold, which is what foldKey stands for: strings.EqualFold
-// takes them for equal, and on macOS (foldNormalizes) it does with both in NFC, as its file system opens a name written
-// in NFC and in NFD as one.
+// takes them for equal, and on macOS (foldNormalizes) it does with both in NFC, as its file system does.
 func namesFoldEqual(a, b string) bool {
 	if foldNormalizes {
 		return strings.EqualFold(nfcOf(a), nfcOf(b))
@@ -29,8 +26,8 @@ func namesFoldEqual(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
-// linearRewriteKey is how a rewrite was looked up before: as written, or else the first, in byte order, of those
-// that strings.EqualFold takes for the key, and on macOS of both in NFC (namesFoldEqual).
+// linearRewriteKey is the simple lookup that the tests compare with: the rewrite written as the key, or else the first,
+// in byte order, of those that namesFoldEqual takes for it.
 func linearRewriteKey(rewrites map[string]string, key string, fold bool) (string, bool) {
 	if _, found := rewrites[key]; found || !fold {
 		return key, found
@@ -44,8 +41,8 @@ func linearRewriteKey(rewrites map[string]string, key string, fold bool) (string
 	return match, match != ""
 }
 
-// linearRewrite is how the rewrite of a path was found before: the path, the folder named without its final "/",
-// each folder that contains it and "/", each a text made for it and looked up by linearRewriteKey.
+// linearRewrite is the simple way of finding the rewrite of a path: the path, the folder named without its final "/",
+// each folder that contains it and "/", each looked up by linearRewriteKey.
 func linearRewrite(rewrites map[string]string, path string, fold bool) (string, string) {
 	if key, found := linearRewriteKey(rewrites, path, fold); found {
 		return rewrites[key], key
@@ -87,18 +84,16 @@ func foldForTest(tb testing.TB, fold bool) {
 	})
 }
 
-// normalizeForTest sets whether foldKey takes a name in NFC and in NFD for one (foldNormalizes, set on macOS),
-// whatever the system of the test, until it ends. It is set with the write lock, so that what is kept by foldKey (the
-// rewrites of each site by it) is made again.
+// normalizeForTest sets whether foldKey takes a name in NFC and in NFD for one (foldNormalizes, set on macOS) until the
+// test ends. It is set with the write lock, so that what is kept by foldKey is made again.
 func normalizeForTest(tb testing.TB, on bool) {
 	previous := foldNormalizes
 	withGlobalLock(func() { foldNormalizes = on })
 	tb.Cleanup(func() { withGlobalLock(func() { foldNormalizes = previous }) })
 }
 
-// R6 O-8: two texts have the same foldKey exactly when strings.EqualFold takes them for equal, and on macOS of both in
-// NFC (namesFoldEqual), and ASCII without capitals is its own, without a copy. Both ways are tried on every system:
-// the oracle was EqualFold alone, and it failed only on macOS (v2.5.2).
+// Two texts have the same foldKey exactly when namesFoldEqual takes them for one, normalizing as on macOS and not; and
+// ASCII without capitals is its own, without a copy.
 func TestR6_O8_FoldKeyIsEqualFold(t *testing.T) {
 	for _, normalize := range []bool{false, true} {
 		normalizeForTest(t, normalize)
@@ -124,7 +119,7 @@ func TestR6_O8_FoldKeyIsEqualFold(t *testing.T) {
 	}
 }
 
-// R6 O-8: any two texts, normalizing as on macOS and not.
+// Any two texts, normalizing as on macOS and not.
 func FuzzFoldKey(f *testing.F) {
 	for i, a := range foldSamples {
 		f.Add(a, foldSamples[(i+1)%len(foldSamples)])
@@ -158,9 +153,9 @@ func foldSiteKey(key string) (match string, found bool) {
 	return match, found
 }
 
-// R6 O-8: where names fold, a path takes the rewrite written like it, or else the first in byte order of those that
-// differ from it only in case; where they don't, only the one written like it. A rewrite added or removed counts
-// from the next request, and for who has the write lock, at once.
+// Where names fold, a path takes the rewrite written like it, or else the first in byte order of those that differ from
+// it only in case; where they don't, only the one written like it. A rewrite added or removed counts from the next
+// request, and for who has the write lock, at once.
 func TestR6_O8_RewriteInOtherCapitals(t *testing.T) {
 	initForTest(t)
 	foldForTest(t, true)
@@ -204,9 +199,9 @@ func TestR6_O8_RewriteInOtherCapitals(t *testing.T) {
 	}
 }
 
-// R6 O-8: the rewrite of a path is the one that was found before, when each of its folders was a text made for it
-// and compared with every rewrite: with names that fold and that don't, normalizing as on macOS and not, in a site
-// without rewrites, and for paths that are a rewrite, are under one, differ from one in case, or end in "/".
+// The rewrite of a path is the one that linearRewrite finds: with names that fold and that don't, normalizing as on
+// macOS and not, in a site without rewrites, and for paths that are a rewrite, are under one, differ from one in case,
+// or end in "/".
 func TestR6_O8_RewriteOfAPathAsBefore(t *testing.T) {
 	initForTest(t)
 	sites := [][]string{
@@ -240,14 +235,14 @@ func TestR6_O8_RewriteOfAPathAsBefore(t *testing.T) {
 	}
 }
 
-// R6 O-8: a site without rewrites looks nothing up, and the folders of a path are looked up as parts of it. Before,
-// each was a text made for it, in every site and for every request: only the path with a "/" added is one now.
+// The folders of a path are looked up as parts of it, without a text made for each: only the path with a "/" added is
+// one.
 func TestR6_O8_RewriteMakesNoTextForAFolder(t *testing.T) {
 	if raceEnabled {
 		return // The race detector allocates on its own
 	}
 	initForTest(t)
-	foldForTest(t, false) // Where names fold, the tests compare what is kept with the state at each use, and that allocates
+	foldForTest(t, false) // Where names fold, the tests compare what is kept with the state at each use, which allocates
 	count := func(path string) (allocations float64) {
 		withReadLock(func() {
 			allocations = testing.AllocsPerRun(100, func() { rewrite(path, "fold.test", "") })
@@ -267,9 +262,8 @@ func TestR6_O8_RewriteMakesNoTextForAFolder(t *testing.T) {
 	}
 }
 
-// R6 O-8: for any rewrites and any key, with names that fold and that don't, and normalizing as on macOS and not, the
-// lookup gives what comparing the key with each rewrite gave, and so does the lookup of the key as a whole request
-// path.
+// For any rewrites and any key, with names that fold and that don't, and normalizing as on macOS and not, the lookup
+// gives what linearRewriteKey gives, and so does the lookup of the key as a whole request path.
 func FuzzRewriteLookup(f *testing.F) {
 	f.Add("/section/\n/Section/\n/SECTION/\n/other/", "/sEcTiOn/", true)
 	f.Add("/a\n/A\n/K\n/k\n/K", "/k", true)
@@ -299,7 +293,7 @@ func FuzzRewriteLookup(f *testing.F) {
 				}
 				path := asked
 				if !strings.HasPrefix(path, "/") {
-					path = "/" + path // As every path of a request
+					path = "/" + path
 				}
 				var target, matched string
 				withReadLock(func() { target, matched = rewrite(path, "fold.test", "") })

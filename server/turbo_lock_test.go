@@ -1,7 +1,6 @@
 package server
 
-// B3 (H12), B5 (H16): the global lock is not held while a panel response is written
-// nor while PBKDF2 is computed.
+// The global lock is not held while a panel response is written nor while PBKDF2 is computed.
 
 import (
 	"strings"
@@ -11,8 +10,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// blockingWriter is a ResponseWriter whose Write stops (as with a client that
-// doesn't read) until release is closed.
+// blockingWriter is a ResponseWriter whose Write stops (as with a client that doesn't read) until release is closed.
 type blockingWriter struct {
 	responseRecorder
 	writing chan struct{}
@@ -25,9 +23,8 @@ func (w *blockingWriter) Write(b []byte) (int, error) {
 	return w.responseRecorder.Write(b)
 }
 
-// H12: "sites", "subdomains" and "subdomainData" don't hold the global lock
-// while they write the response: a client that doesn't read doesn't leave the
-// rest of the server waiting behind a pending Lock.
+// "sites", "subdomains" and "subdomainData" don't hold the global lock while they write the response: with a client
+// that doesn't read, a pending Lock would stop the rest of the server.
 func TestB3_PanelWritesWithoutLock(t *testing.T) {
 	initForTest(t)
 	handler := serverHandlerFn(false)
@@ -59,10 +56,10 @@ func TestB3_PanelWritesWithoutLock(t *testing.T) {
 	}
 }
 
-// newPanelRequest prepares a POST to the panel from remoteAddr, without the
-// network and, like the server's, with a body (empty).
+// newPanelRequest prepares a POST to the panel from remoteAddr, without the network and, like the server's, with a body
+// (empty, never nil).
 func newPanelRequest(path, remoteAddr string) *customNetHttp.Request {
-	req, _ := customNetHttp.NewRequest("POST", "http://localhost"+path, customNetHttp.NoBody) // As the server gives it: never a nil body
+	req, _ := customNetHttp.NewRequest("POST", "http://localhost"+path, customNetHttp.NoBody)
 	req.RequestURI = path
 	req.RemoteAddr = remoteAddr
 	return req
@@ -92,8 +89,7 @@ func latencyLimit() time.Duration {
 	return 60 * time.Millisecond
 }
 
-// H16: setP computes PBKDF2 without the global lock: during a password
-// change, GET / answers in milliseconds.
+// setP computes PBKDF2 without the global lock: during a password change, GET / answers in milliseconds.
 func TestB5_SetPasswordDoesNotBlock(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)

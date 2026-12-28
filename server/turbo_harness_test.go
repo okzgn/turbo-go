@@ -1,11 +1,11 @@
 package server
 
-// Test harness: reproduces the initialization of Main() in a temporary
-// directory and starts servers on 127.0.0.1:0.
+// Test harness: reproduces the initialization of Main() in a temporary directory and starts servers on 127.0.0.1:0.
 
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"io"
@@ -27,13 +27,12 @@ import (
 	"turbo/customNetHttp"
 )
 
-// programPackage is the package of Turbo's program, the one of the module's root: what the tests that need the
-// binary build (the tests run in the folder of the package server), and under which the test tools are.
+// programPackage is the package of Turbo's program, the module's root: what the tests that need the binary build, and
+// under which the test tools are.
 const programPackage = "turbo"
 
-// TestMain builds the helper tools (the echo CGI and the fake Certbot) in
-// TOOLS_BIN, or in a temporary folder if it isn't set. On Windows it must be
-// a short path: Turbo rejects preprocessor paths longer than 128 characters.
+// TestMain builds the helper tools (the echo CGI, the echo worker and the fake Certbot) in TOOLS_BIN, or in a temporary
+// folder. On Windows it must be a short path: Turbo rejects preprocessor paths longer than 128 characters.
 func TestMain(m *testing.M) {
 	toolsDir := os.Getenv("TOOLS_BIN")
 	cleanup := false
@@ -76,34 +75,33 @@ func TestMain(m *testing.M) {
 	if cleanup {
 		os.RemoveAll(toolsDir)
 	}
-	if turboBinaryPath != "" { // The binary that turboBinary built, in a temporary folder of its own
+	if turboBinaryPath != "" {
 		os.RemoveAll(filepath.Dir(turboBinaryPath))
 	}
 	os.Exit(code)
 }
 
-// resetTestState leaves the global state as Main() leaves it before reading
-// the configuration, with the sites directory in dir.
+// resetTestState leaves the global state as Main() leaves it before reading the configuration, with the sites directory
+// in dir.
 func resetTestState(dir string) {
-	// A certificate issuance from the previous test would write into the maps
-	// just created.
+	// A certificate issuance of the previous test would write into the maps just created.
 	waitIdle()
-	stopPreprocessorModes(time.Second) // The workers of the previous test's programs end with it
+	stopPreprocessorModes(time.Second)
 
 	serverSetLogState(visitsLogName, nil)
 	serverSetLogState(denialsLogName, nil)
-	errorLines.reopen() // Grouped again, as at the start, also after a test that ran the shutdown
+	errorLines.reopen() // Grouped again, also after a test that ran the shutdown
 	scriptLines.reopen()
 
 	panelUser.Set("Turbo")
 	setPanelPassword("Admin")
-	panelCertEmail, panelCertAdapter = "", "" // Only a turbo.config read changes them otherwise (loadPanelCertSettings)
+	panelCertEmail, panelCertAdapter = "", "" // Otherwise only a turbo.config read changes them (loadPanelCertSettings)
 	userFromEnv, passwordFromEnv = false, false
 	sitesDir.Set(dir)
 	sitesDirValue.Set(dir)
 	startDir = dir
 	settingsUpdateMutex.Lock()
-	sitesDirHops = 0 // The start directory, as at the start
+	sitesDirHops = 0
 	settingsUpdateMutex.Unlock()
 
 	resetSettings()
@@ -125,9 +123,9 @@ func resetTestState(dir string) {
 	publishDeniedIPs(map[string]int64{}) // With its /64s, which a test's denial of an IPv6 would leave behind
 	configFileStamp = configStamp{}
 	clear(sitesLeaving)
-	panelCertStatus = false // Why the last attempt failed is kept until it is answered: the next test would get this one's
+	panelCertStatus = false // Otherwise the next test would get why the last attempt failed
 	globalMutex.Unlock()
-	certbotStopping.Store(false) // Certbot starts again, also after a test that stopped it (stopCertbot)
+	certbotStopping.Store(false) // Also after a test that stopped it (stopCertbot)
 	certbotContextMutex.Lock()
 	certbotContext, certbotStop = context.WithCancel(context.Background())
 	certbotContextMutex.Unlock()
@@ -136,8 +134,7 @@ func resetTestState(dir string) {
 	for level := range ipReferenceCounts {
 		ipReferenceCounts[level].Store(0)
 	}
-	// One test's failed logins, trusted clients (V15) and wrong current passwords of a session (V14) must not
-	// carry over to the next one.
+	// One test's failed logins, trusted clients and wrong current passwords must not carry over to the next one.
 	loginFailuresMutex.Lock()
 	clear(loginFailuresByIP)
 	clear(loginTrusted)
@@ -147,16 +144,15 @@ func resetTestState(dir string) {
 	globalRequestWindow.Store(0)
 }
 
-// initForTest creates a temporary sites directory with the site localhost
-// (index.html = "hello") and loads the default configuration.
+// initForTest creates a temporary sites directory with the site localhost (index.html = "hello") and loads the default
+// configuration.
 func initForTest(t testing.TB) string {
 	t.Helper()
 	dir := filepath.ToSlash(t.TempDir()) + "/"
 	resetTestState(dir)
-	// Registered after TempDir, so it runs before the directory is deleted:
-	// Windows doesn't let an open log be deleted.
-	// What the test changed before this call (useFakeCertbot, for one) is put back by cleanups that run after this
-	// one: it isn't this one's to judge, and if it is left, the end of the run says so.
+	// Registered after TempDir, so it runs before the directory is deleted: Windows doesn't let an open log be deleted.
+	// What the test changed before this call (useFakeCertbot, for one) is put back by later cleanups: it isn't judged
+	// here, but at the end of the run.
 	changedBefore := make(map[string]bool)
 	for _, hook := range testHooks {
 		changedBefore[hook.name] = hook.changed()
@@ -180,7 +176,7 @@ func initForTest(t testing.TB) string {
 	os.WriteFile(dir+"localhost/@/index.html", []byte("hello"), 0644)
 	updateSettings(false)
 	globalMutex.Lock()
-	addIndex("localhost", "index.html") // Activating the site found on disk already adds it; it is kept explicit
+	addIndex("localhost", "index.html")
 	globalMutex.Unlock()
 	return dir
 }
@@ -194,7 +190,7 @@ func ownAction() *panelAction {
 	return &panelAction{responseWriter: &responseRecorder{}, request: newPanelRequest("/admin:inside:", client+":40000"), session: sessionKey(client, token), renewed: time.Now()}
 }
 
-// What the actions of the panel with the same names apply, each one from a session of its own.
+// These apply what the actions of the panel with the same names do, each one from a session of its own.
 func setSitesDir(value string, _ string) (bool, string) { return ownAction().setSitesDir(value) }
 
 func addSiteFromPanel(domain string, subdomain string) (bool, string) {
@@ -209,8 +205,8 @@ func hardUpload(domain string, subdomain string, baseDir string, siteDir string,
 	return ownAction().hardUpload(domain, subdomain, baseDir, siteDir, files)
 }
 
-// testHook is a variable of Turbo that the tests change (a function that they replace, a limit or a wait that they
-// move), with how to know that it isn't as it was at the start of the run, and how to leave it so.
+// testHook is a variable of Turbo that the tests change (a function, a limit or a wait), with how to know that it isn't
+// as it was at the start of the run, and how to restore it.
 type testHook struct {
 	name    string
 	changed func() bool
@@ -222,18 +218,16 @@ func hookOf[T any](name string, variable *T) testHook {
 	initial := *variable
 	same := func(a, b T) bool {
 		if value := reflect.ValueOf(a); value.Kind() == reflect.Func {
-			return value.Pointer() == reflect.ValueOf(b).Pointer() // The same function: one put in its place is another
+			return value.Pointer() == reflect.ValueOf(b).Pointer()
 		}
 		return reflect.DeepEqual(a, b)
 	}
 	return testHook{name, func() bool { return !same(*variable, initial) }, func() { *variable = initial }}
 }
 
-// testHooks are the variables of Turbo that the tests change, as they were when the run started. A test that
-// changes one puts it back when it ends; one that doesn't made the tests after it run with a slow disk, a clock
-// that had stopped or a Certbot without time, and whether they passed depended on the order. Every test that starts
-// with initForTest fails if it ends with one that it changed after that call (and it is put back), and the run fails
-// if any is left at its end.
+// testHooks are the variables of Turbo that the tests change, as they were when the run started. One that a test
+// doesn't put back would make the next ones depend on the order (a slow disk, a stopped clock). A test that starts with
+// initForTest fails if it leaves one that it changed after that call, and the run fails if any is left at its end.
 var testHooks []testHook
 
 func notedTestHooks() []testHook {
@@ -278,14 +272,14 @@ func restoreTestHooks(except map[string]bool) []string {
 }
 
 // staleSiteViews counts what was taken from what is kept of the sites (siteViewOf, foldedRewritesOf) and wasn't what
-// the state gives: something changed a site without the write lock, or changed what was kept. Every test that starts
-// with initForTest fails if it left any, and the whole run if any is left at the end.
+// the state gives: something changed a site without the write lock, or changed what was kept. A test that starts with
+// initForTest fails if it left any, and the whole run if any is left at the end.
 var (
 	staleSiteViews     atomic.Int64
 	firstStaleSiteView atomicString
 )
 
-// checkKeptView is keptViewCheck for the whole run: each thing kept is compared with one made at that moment.
+// checkKeptView is keptViewCheck for the whole run: it compares each thing kept with one made at that moment.
 func checkKeptView(name string, kept any, fresh func() any) {
 	if now := fresh(); !reflect.DeepEqual(now, kept) {
 		if staleSiteViews.Add(1) == 1 {
@@ -294,8 +288,7 @@ func checkKeptView(name string, kept any, fresh func() any) {
 	}
 }
 
-// syncBuffer collects the server's ErrorLog (warnings such as "superfluous
-// response.WriteHeader").
+// syncBuffer collects the server's ErrorLog (warnings such as "superfluous response.WriteHeader").
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -325,17 +318,15 @@ func startServer(t testing.TB) string {
 	return base
 }
 
-// startServerLog starts an HTTP server like the one of Main() and returns its
-// base URL and the server's ErrorLog.
+// startServerLog starts an HTTP server like the one of Main() and returns its base URL and the server's ErrorLog.
 func startServerLog(t testing.TB) (string, *syncBuffer) {
 	t.Helper()
 	return startServerAs(t, nil)
 }
 
-// startServerAs is startServerLog for a server that sees each connection as
-// coming from the address that remote gives it (with the connection's own
-// port), or from where it comes if remote is nil. It shares everything else
-// with the other servers of the test: the CGI slots, the limits per client…
+// startServerAs is startServerLog for a server that sees each connection as coming from the address that remote gives
+// it (with the connection's own port), or from where it comes if remote is nil. It shares everything else with the
+// other servers of the test.
 func startServerAs(t testing.TB, remote func() net.IP) (string, *syncBuffer) {
 	t.Helper()
 	errLog := &syncBuffer{}
@@ -361,11 +352,8 @@ func startServerAs(t testing.TB, remote func() net.IP) (string, *syncBuffer) {
 	return "http://" + address, errLog
 }
 
-// remoteAsListener presents each connection it accepts as coming from the
-// address that remote gives. The server takes a client's address from its
-// connection, before reading anything (the RemoteAddr of the request, and
-// connHandler), so a test can be another client, or many, without the
-// loopback addresses of the system: macOS has only 127.0.0.1.
+// remoteAsListener presents each connection it accepts as coming from the address that remote gives, so that a test can
+// be another client, or many, without the loopback addresses of the system: macOS has only 127.0.0.1.
 type remoteAsListener struct {
 	net.Listener
 	remote func() net.IP
@@ -391,9 +379,8 @@ type remoteAsConn struct {
 
 func (c remoteAsConn) RemoteAddr() net.Addr { return c.remote }
 
-// clientTimeout is how long a test request waits for its response. With the race
-// detector, password checks (PBKDF2, 600 000 iterations) are about ten times
-// slower, so a loaded machine needs more margin.
+// clientTimeout is how long a test request waits for its response. With the race detector, password checks (PBKDF2) are
+// about ten times slower.
 func clientTimeout() time.Duration {
 	if raceEnabled {
 		return 15 * time.Second
@@ -401,15 +388,12 @@ func clientTimeout() time.Duration {
 	return 3 * time.Second
 }
 
-// The tests' clients share Go's default transport, which keeps 2 idle connections per host. The tests that send
-// requests from many goroutines then open a new connection for almost each one: some 9 000 in the 6 s of
-// TestR_RealisticRace, each left in TIME_WAIT. macOS has 16 384 ephemeral ports and keeps them about 30 s, so its
-// runner ran out of them ("can't assign requested address"), in that test and in the next ones. With more idle
-// connections, the requests reuse them; a test that wants a new connection still makes its own transport.
+// The tests' clients share Go's default transport, which keeps 2 idle connections per host: the tests with many
+// goroutines would open a connection for almost each request, each left in TIME_WAIT, and macOS would run out of its 16
+// 384 ephemeral ports. A test that wants a new connection makes its own transport.
 //
-// And each is let go after a second without requests, before the server closes it (IT, 2 s): a request sent just as
-// the server closes its connection fails, and Go doesn't send a POST again, which may have been received. A test
-// that sends one about 2 s after the one before failed on that runner.
+// Each is let go after a second without requests, before the server closes it (IT, 2 s): a request sent just as the
+// server closes its connection fails, and Go doesn't send a POST again.
 func init() {
 	transport := http.DefaultTransport.(*http.Transport)
 	transport.MaxIdleConnsPerHost, transport.IdleConnTimeout = 64, time.Second
@@ -419,8 +403,8 @@ func get(base, path string, hdr map[string]string) (int, string, error) {
 	return getWithin(clientTimeout(), base, path, hdr)
 }
 
-// getWithin is get for a request that takes seconds by itself (a script that sleeps, or that waits for its turn),
-// which clientTimeout doesn't count: its client waits for limit.
+// getWithin is get for a request that takes seconds by itself (a script that sleeps, or that waits for its turn): its
+// client waits for limit instead of clientTimeout.
 func getWithin(limit time.Duration, base, path string, hdr map[string]string) (int, string, error) {
 	req, _ := http.NewRequest("GET", base+path, nil)
 	req.Host = "localhost"
@@ -430,7 +414,7 @@ func getWithin(limit time.Duration, base, path string, hdr map[string]string) (i
 	c := &http.Client{Timeout: limit}
 	res, err := c.Do(req)
 	if err != nil {
-		return 0, err.Error(), err // Its text in the place of the body too: many tests only say the status and the body
+		return 0, err.Error(), err // Many tests only print the status and the body
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)
@@ -458,9 +442,9 @@ func postWithin(limit time.Duration, base, path, token string) (int, string, err
 	return res.StatusCode, string(b), nil
 }
 
-// postSession is post for the actions that renew the session (setU, setP, and setM with other credentials): it
-// returns the token to go on with, the new one if the answer carries it in the "ok" header. A request whose session
-// has ended gets 401 instead of the 200 of the login page.
+// postSession is post for the actions that renew the session (setU, setP, and setM with other credentials): it returns
+// the token to go on with, the new one if the answer carries it in the "ok" header. A request whose session has ended
+// gets 401.
 func postSession(base, path, token string) (int, string, string, error) {
 	req, _ := http.NewRequest("POST", base+path, nil)
 	req.Host = "localhost"
@@ -528,9 +512,8 @@ func rawGet(base, host, path string) (*http.Response, string, error) {
 	return res, string(b), nil
 }
 
-// useFakeCertbot puts the fake Certbot in the PATH and returns the file where
-// it logs each invocation. Mode "ok" issues a self-signed certificate; "refused"
-// fails as when the authority refuses it, in several lines, "silent" without
+// useFakeCertbot puts the fake Certbot in the PATH and returns the file where it logs each invocation. Mode "ok" issues
+// a self-signed certificate; "refused" fails as when the authority refuses it, in several lines, "silent" without
 // writing anything, "broken" even with --version, and any other in one line.
 func useFakeCertbot(t *testing.T, mode string) string {
 	t.Helper()
@@ -539,7 +522,7 @@ func useFakeCertbot(t *testing.T, mode string) string {
 	t.Setenv("FAKE_CERTBOT_LOG", logf)
 	t.Setenv("FAKE_CERTBOT_MODE", mode)
 	previous := certRetryDelay
-	t.Cleanup(func() { // Once nothing is left to retry: the tests that follow get the delay of production again
+	t.Cleanup(func() { // Once nothing is left to retry
 		waitIdle()
 		withGlobalLock(func() { certRetryDelay = previous })
 	})
@@ -547,9 +530,8 @@ func useFakeCertbot(t *testing.T, mode string) string {
 	return logf
 }
 
-// waitIdle waits until no certificate issuance is in progress and no retry is
-// pending, and gives whatever that issuance left running 300 ms more; with
-// nothing in progress, the usual case, it doesn't wait.
+// waitIdle waits until no certificate issuance is in progress and no retry is pending, and gives whatever that issuance
+// left running 300 ms more.
 func waitIdle() {
 	busy := func() bool {
 		globalMutex.RLock()
@@ -564,14 +546,13 @@ func waitIdle() {
 	if waited {
 		time.Sleep(300 * time.Millisecond)
 	}
-	if busy() { // The next test starts with it anyway: said, so that what it then finds can be explained
+	if busy() { // The next test starts with it anyway: said, to explain what it may find
 		fmt.Fprintln(os.Stderr, "waitIdle: a certificate issuance is still in progress after 10 s")
 	}
 }
 
 // testEnviron is the environment of the process without the variables of Turbo (TURBO_*, in any case, as Windows
-// doesn't tell them apart), for the copies of Turbo that the tests start: a TURBO_DIR or TURBO_PASSWORD of whoever
-// runs the tests changed what they started.
+// doesn't tell them apart), for the copies of Turbo that the tests start.
 func testEnviron() []string {
 	var kept []string
 	for _, variable := range os.Environ() {
@@ -587,4 +568,61 @@ func testEnviron() []string {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// bufferedRequestBody is bufferedRequestBodyOf without a client: the budgets alone, without the share of each one.
+func bufferedRequestBody(body io.Reader, expected int64) (io.ReadCloser, int64, func(), error) {
+	return bufferedRequestBodyOf(nil, body, expected)
+}
+
+// probeNameFolding is what probeNameFoldingKnown finds, and false if it couldn't look.
+func probeNameFolding(baseDir string, sites []diskSite) bool {
+	folds, _ := probeNameFoldingKnown(baseDir, sites)
+	return folds
+}
+
+// shortcutWords is the target that shortcutWordsChecked gives.
+func shortcutWords(request *customNetHttp.Request, input string, site siteMatch, rewriteMatch string, requestPath string) string {
+	target, _ := shortcutWordsChecked(request, input, site, rewriteMatch, requestPath)
+	return target
+}
+
+// perIPNotAvailable is perIPRejected without the seconds to wait.
+func perIPNotAvailable(client clientAddress) bool {
+	rejected, _ := perIPRejected(client)
+	return rejected
+}
+
+// reopen groups the lines again, as at the start, with nothing counted.
+func (l *aggregatedLog) reopen() {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+	l.closed, l.kinds = false, nil
+}
+
+// resetSettings leaves Turbo as at the start: without sites, certificates or logs.
+func resetSettings() {
+	globalMutex.Lock()
+	defer globalMutex.Unlock()
+	resetSitesLocked()
+	certificatesByName.Store(&map[string]*tls.Certificate{})
+	logMutex.Lock()
+	for _, logFile := range []*os.File{visitsLogFile, denialsLogFile} {
+		if logFile != nil {
+			closeLog(logFile)
+		}
+	}
+	visitsLogFile = nil
+	denialsLogFile = nil
+	logsOpenLocked()
+	logMutex.Unlock()
+}
+
+// loadPanelCertificate puts in use the certificate in <sites>/turbo.panel/. Callers hold the global lock.
+func loadPanelCertificate(baseDir string) {
+	applyPanelCertificate(baseDir, lookAtPanelCertificate(baseDir, panelCertificateStamp))
 }

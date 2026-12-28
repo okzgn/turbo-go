@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about the expressions and the targets of the rewrites of the external review of v2.5.2
-// (GGCH): each failed before its fix.
-
 import (
 	"os"
 	"path/filepath"
@@ -15,8 +12,8 @@ import (
 )
 
 // queryAsTheScriptsReadIt are queries, a name, and the value that a preprocessor reads for it: dx-core's parse_query
-// (REQUEST.params of dx-lua) and PHP's $_GET (the same separator and decoding). The same cases are in the tests of
-// dx-core (util.rs, query_as_the_expressions_read_it): the two sides read a query alike.
+// (REQUEST.params of dx-lua) and PHP's $_GET. The same cases are in the tests of dx-core (util.rs,
+// query_as_the_expressions_read_it): the two sides read a query alike.
 var queryAsTheScriptsReadIt = []struct{ query, name, want string }{
 	{"id=123;x=1", "id", "123;x=1"}, // ";" separates nothing
 	{"a=1;rol=admin", "rol", ""},
@@ -35,8 +32,7 @@ var queryAsTheScriptsReadIt = []struct{ query, name, want string }{
 	{"", "q", ""},
 }
 
-// GGCH H-01: QUERY() reads the query as the preprocessors do. A guard in an expression saw "123" in "id=123;x=1", where
-// the script got "123;x=1", and "" for a value with a "%" that can't be decoded, which the script got as it was.
+// QUERY() reads the query as the preprocessors do: the guard of an expression must see what the script gets.
 func TestGGCH_H01_QueryReadsAsTheScripts(t *testing.T) {
 	for _, c := range queryAsTheScriptsReadIt {
 		uri := "/x"
@@ -49,7 +45,7 @@ func TestGGCH_H01_QueryReadsAsTheScripts(t *testing.T) {
 		}
 	}
 	// As many parameters as a preprocessor reads (dx-core's MAX_PAIRS, PHP's max_input_vars): one after them isn't
-	// there for it, nor for the expression.
+	// there.
 	many := strings.Repeat("a=1&", 999)
 	for _, c := range []struct{ query, want string }{{many + "q=1", "1"}, {many + "b=2&q=1", ""}, {many + "&&&q=1", "1"}} {
 		read := &expressionRequest{request: &customNetHttp.Request{RequestURI: "/x?" + c.query, Header: customNetHttp.Header{}}}
@@ -59,9 +55,9 @@ func TestGGCH_H01_QueryReadsAsTheScripts(t *testing.T) {
 	}
 }
 
-// Review of v2.5.3 (M-2): where the preprocessors could read different values of a name, QUERY() is "". With the
-// first value of a repeated name, a guard checked "1" in "id=1&id=x", and PHP's $_GET (the last) got "x"; PHP takes
-// "id.x", "id x" and "id_x" as one variable, "id[]" as an array of "id", and a name up to a NUL byte.
+// Where the preprocessors could read different values of a name, QUERY() is "": dx-lua takes the first value of a
+// repeated name and PHP's $_GET the last; and PHP takes "id.x", "id x" and "id_x" as one variable, "id[]" as an array
+// of "id", and a name up to a NUL byte.
 func TestGGCH_H01_QueryWhereTheScriptsDisagree(t *testing.T) {
 	for _, c := range []struct{ query, name, want string }{
 		{"id=1&id=x", "id", ""}, // dx-lua reads "1", PHP "x"
@@ -104,7 +100,7 @@ func TestGGCH_H01_QueryWhereTheScriptsDisagree(t *testing.T) {
 	}
 }
 
-// GGCH H-01, through a request: the guard of an expression decides with what the script would get.
+// Through a request: the guard of an expression decides with what the script would get.
 func TestGGCH_H01_QueryGuardThroughARequest(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/ok.html", []byte("ok"), 0644)
@@ -118,12 +114,12 @@ func TestGGCH_H01_QueryGuardThroughARequest(t *testing.T) {
 	}
 }
 
-// GGCH H-01: the parameters of the client that a rewrite's query sets are dropped by the name a script reads.
+// The parameters of the client that a rewrite's query sets are dropped by the name a script reads.
 func TestGGCH_H01_DroppedByTheNameTheScriptReads(t *testing.T) {
 	for _, c := range []struct{ query, other, want string }{
 		{"role=admin&z=1", "role=user", "z=1"},
 		{"r%6fle=admin&z=1", "role=user", "z=1"},
-		{"a=1;role=admin", "role=user", "a=1"}, // ";" still separates here: a library that takes it gets no role of the client's
+		{"a=1;role=admin", "role=user", "a=1"}, // ";" separates here: a library that takes it gets no role of the client's
 		{"role%zz=1&z=1", "role%zz=2", "z=1"},
 		{"role+x=1&z=1", "role x=2", "z=1"},
 	} {
@@ -140,10 +136,10 @@ const (
 	phpArray = "\x00array"
 )
 
-// cookieAsTheScriptsReadIt are headers Cookie (as a script receives them), a name, and what each preprocessor reads
-// for it: dx-lua's REQUEST.cookies (dx-core's parse_cookies, the first of a name) and PHP's $_COOKIE (as php-cgi 8.5
-// read each one), and what COOKIE() gives: the value where both read the same, or "". The column of dx-lua is in the
-// tests of dx-core too (util.rs, cookies_as_the_expressions_read_them).
+// cookieAsTheScriptsReadIt are headers Cookie (as a script receives them), a name, and what each preprocessor reads for
+// it: dx-lua's REQUEST.cookies (dx-core's parse_cookies, the first of a name) and PHP's $_COOKIE (as php-cgi 8.5 reads
+// it), and what COOKIE() gives: the value where both read the same, or "". The column of dx-lua is in the tests of
+// dx-core too (util.rs, cookies_as_the_expressions_read_them).
 var cookieAsTheScriptsReadIt = []struct{ header, name, dxLua, php, want string }{
 	{"a=1; b=2", "a", "1", "1", "1"},
 	{"a=1;b=2", "b", "2", "2", "2"},
@@ -158,7 +154,7 @@ var cookieAsTheScriptsReadIt = []struct{ header, name, dxLua, php, want string }
 	{`a=""`, "a", "", `""`, ""},
 	{`a="`, "a", `"`, `"`, `"`},
 	{`a=x"y`, "a", `x"y`, `x"y`, `x"y`},
-	{`a=x\y; a=1`, "a", `x\y`, `x\y`, `x\y`}, // Go's reader (RFC 6265) skipped the first one, and gave "1"
+	{`a=x\y; a=1`, "a", `x\y`, `x\y`, `x\y`}, // Go's reader (RFC 6265) would skip the first one
 	{"a=é", "a", "é", "é", "é"},
 	{"a=%61dmin", "a", "%61dmin", "admin", ""},
 	{"a=x+y", "a", "x+y", "x+y", "x+y"},
@@ -189,10 +185,8 @@ var cookieAsTheScriptsReadIt = []struct{ header, name, dxLua, php, want string }
 	{"turbo_session=s; turbo.session=1", "turbo.session", "1", "1", "1"},
 }
 
-// GGCH H-01 (COOKIE(), review of v2.5.3): COOKIE() reads the cookies as the preprocessors do, and gives "" where they
-// read different values, as QUERY(). Go's reader (RFC 6265) skipped a cookie with a byte that RFC 6265 doesn't take,
-// and a guard saw "1" in "a=x\; a=1", where the scripts got "x\"; it took the double quotes away, which PHP keeps, and
-// decoded nothing, where PHP decodes "%XX" ("role=%61dmin" is "admin" for PHP).
+// COOKIE() reads the cookies as the preprocessors do, and gives "" where they read different values. Go's reader (RFC
+// 6265) skips the cookies it doesn't take and removes the double quotes, which PHP keeps; and PHP decodes "%XX".
 func TestGGCH_H01_CookieReadsAsTheScripts(t *testing.T) {
 	check := func(lines []string, name, dxLua, php, want string) {
 		t.Helper()
@@ -224,8 +218,8 @@ func TestGGCH_H01_CookieReadsAsTheScripts(t *testing.T) {
 	}
 	check(nil, "a", notThere, notThere, "")
 	check([]string{"a=1", "b=2; a=3"}, "b", "2", "2", "2") // Lines joined with "; ", as a CGI and a worker get them
-	// As many cookies as a preprocessor reads (dx-core's MAX_PAIRS, PHP's max_input_vars), which they count apart: PHP
-	// counts a cookie without "=" and one whose name it drops, and dx-lua doesn't count the first
+	// As many cookies as a preprocessor reads (dx-core's MAX_PAIRS, PHP's max_input_vars): PHP counts one without "="
+	// and one whose name it drops; dx-lua doesn't count the first
 	var many strings.Builder
 	for i := 1; i < 1000; i++ {
 		many.WriteString("x" + strconv.Itoa(i) + "=1;")
@@ -241,7 +235,7 @@ func TestGGCH_H01_CookieReadsAsTheScripts(t *testing.T) {
 	}
 }
 
-// GGCH H-01 (COOKIE()), through a request: the guard of an expression decides with what the script would get.
+// Through a request: the guard of an expression decides with what the script would get.
 func TestGGCH_H01_CookieGuardThroughARequest(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/ok.html", []byte("ok"), 0644)
@@ -255,9 +249,8 @@ func TestGGCH_H01_CookieGuardThroughARequest(t *testing.T) {
 	}
 }
 
-// GGCH H-15.e: with TURBO_DIR, only the "M" that is {TURBO_CURRENT_DIR} (what a save wrote when Turbo was started from
-// that folder) means that folder; one with a folder after it ("{TURBO_CURRENT_DIR}/sub") was taken for it too, and the
-// sites directory stayed where nothing named it. It is followed, as without TURBO_DIR.
+// With TURBO_DIR, only an "M" that is just {TURBO_CURRENT_DIR} (what a save writes when Turbo is started from that
+// folder) means that folder; one with a folder after it ("{TURBO_CURRENT_DIR}/sub") is followed.
 func TestGGCH_H15e_ACurrentDirWithAFolderAfterItIsFollowed(t *testing.T) {
 	dirA := initForTest(t)
 	cwd := filepath.ToSlash(t.TempDir()) + "/" // The working directory of the service
@@ -281,9 +274,9 @@ func TestGGCH_H15e_ACurrentDirWithAFolderAfterItIsFollowed(t *testing.T) {
 	}
 }
 
-// GGCH H-06: a value before a "." that gives nothing for a request (SUBDOMAIN in the site's root) left the host of a
-// redirection starting with "." or with "..": "https://.example.com/" went out as a Location. It answers 500, for a
-// target written as a text and for an expression, and the log warns of the rewrite when it is added.
+// A value before a "." that gives nothing for a request (SUBDOMAIN in the site's root) would leave the host of a
+// redirection starting with "." or with "..": it answers 500, for a target written as a text and for an expression, and
+// the log warns of the rewrite when it is added.
 func TestGGCH_H06_ARedirectionHostLeftWithADotAnswers500(t *testing.T) {
 	initForTest(t)
 	logs := captureLog(t)
@@ -313,8 +306,8 @@ func TestGGCH_H06_ARedirectionHostLeftWithADotAnswers500(t *testing.T) {
 	}
 }
 
-// GGCH H-06: in the path, the texts that meet where a value gives nothing stay as they are in a redirection (a value
-// of the request may put "//" there too: "{DIR}" is "/a"), and a path of the site is cleaned as a request's.
+// In the path of a redirection, the texts that meet where a value gives nothing stay as they are ("//" included), and a
+// path of the site is cleaned as a request's.
 func TestGGCH_H06_ThePathKeepsWhatTheValuesLeave(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/file", []byte("file"), 0644)
@@ -354,10 +347,8 @@ func TestGGCH_H06_ThePathKeepsWhatTheValuesLeave(t *testing.T) {
 	}
 }
 
-// GGCH H-07: the warning of a host made of the client's labels and one label follows the host to its end, however its
-// texts are written: the "." apart, or the label chosen with ? :, warned of nothing, and a label followed by DOMAIN
-// warned of one. (With oneOf after the ".", the expression doesn't compile: oneOf may give nothing, and the host
-// would end with the labels and the ".".)
+// The warning of a host made of the client's labels and one label follows the host to its end, however its texts are
+// written: with the "." apart, or the label chosen with ? :. A label followed by DOMAIN gives no warning.
 func TestGGCH_H07_OneLabelIsFollowedToTheEndOfTheHost(t *testing.T) {
 	for source, want := range map[string]bool{
 		`'https://' + SUBDOMAIN + '.' + 'com/'`:                                 true,
@@ -389,8 +380,8 @@ func TestGGCH_H07_OneLabelIsFollowedToTheEndOfTheHost(t *testing.T) {
 	}
 }
 
-// GGCH H-08: a "#" starts the fragment of a target, where nothing else starts: a redirection with one isn't "only a
-// domain", the request's query goes before it, and a "?" in it is no query. A path of the site is served without it.
+// A "#" starts the fragment of a target: a redirection with one isn't "only a domain", the request's query goes before
+// it, and a "?" in it is no query. A path of the site is served without it.
 func TestGGCH_H08_TheFragmentOfATarget(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/index.html", []byte("index"), 0644)
@@ -402,9 +393,8 @@ func TestGGCH_H08_TheFragmentOfATarget(t *testing.T) {
 		"/i":     "/index.html#section",
 		"/f":     "https://example.com/p#{FILE}",
 		"/q":     "='https://example.com/p#' + QUERY('s')",
-		// Review of v2.5.3 (M-1): a value in the fragment goes as in the path, and REWRITE_COMPLEMENT with the
-		// request's query after its path, as in v2.5.2 (the route of a page's router: "#a/b?x=1"); written as one
-		// value, it was "#a%2Fb%3Fx=1"
+		// A value in the fragment goes as in the path, and REWRITE_COMPLEMENT with the request's query after its path,
+		// as the route of a page's router needs ("#a/b?x=1")
 		"/legacy/": "https://example.com/#{REWRITE_COMPLEMENT}",
 		"/e/":      "='https://example.com/#' + REWRITE_COMPLEMENT",
 		"/m/":      "https://example.com/#{REWRITE_COMPLEMENT}/more",
@@ -422,7 +412,7 @@ func TestGGCH_H08_TheFragmentOfATarget(t *testing.T) {
 		"/legacy/a/b?x=1":   "https://example.com/#a/b?x=1",
 		"/legacy/a/b":       "https://example.com/#a/b",
 		"/e/a/b?x=1&y=%2F":  "https://example.com/#a/b?x=1&y=%2F",
-		"/m/a/b?x=1":        "https://example.com/#a/b/more?x=1", // At the end of the fragment, as in v2.5.2
+		"/m/a/b?x=1":        "https://example.com/#a/b/more?x=1", // At the end of the fragment
 		"/t/a?x=1":          "https://example.com/#/r?tab=1/a&x=1",
 	} {
 		if response, _ := requestWithHeaders(t, "GET", base, "localhost", path, nil); response.StatusCode != 302 || response.Header.Get("Location") != want {

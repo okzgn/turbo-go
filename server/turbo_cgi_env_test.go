@@ -1,8 +1,7 @@
 package server
 
-// T17 (N37, I8, I10): a CGI's environment carries in SCRIPT_NAME the URL path
-// of the script, not its path on disk, and the site's headers win over the
-// CGI's headers with the same name.
+// A CGI gets in SCRIPT_NAME the URL path of the script, not its path on disk, and the site's headers win over those of
+// the CGI with the same name.
 
 import (
 	"bytes"
@@ -34,7 +33,7 @@ func TestN37_CGIScriptName(t *testing.T) {
 	base := startServer(t)
 	for _, c := range []struct{ path, scriptName, requestURI, query string }{
 		{"/app/x.cgi?a=1", "/app/x.cgi", "/app/x.cgi?a=1", "a=1"},
-		{"/r?a=1", "/app/x.cgi", "/r?a=1", "a=1&b=2"}, // What the client asked for, without the parameters that the rewrite sets (review of v2.5.1, CP-1)
+		{"/r?a=1", "/app/x.cgi", "/r?a=1", "a=1&b=2"}, // What the client asked for, without the parameters that the rewrite sets
 		{"/r?b=9&a=1", "/app/x.cgi", "/r?a=1", "a=1&b=2"},
 		{"/r", "/app/x.cgi", "/r", "b=2"},
 	} {
@@ -80,9 +79,8 @@ func TestI08_SiteHeadersWinOverCGI(t *testing.T) {
 	}
 }
 
-// N90: an HTTP/2 request may carry a host field besides :authority, which chose the site. One that names another
-// host is malformed (RFC 9113, 8.3.1) and gets 400; the same host is dropped. Before, it reached the CGI, where
-// its HTTP_HOST, the last one in the environment, won over the host that chose the site.
+// An HTTP/2 request may carry a host field besides :authority, which chooses the site. One that names another host is
+// malformed (RFC 9113, 8.3.1) and gets 400; the same host is dropped, so that the CGI gets a single HTTP_HOST.
 func TestN90_HTTP2HostFieldDifferentFromAuthority(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)
@@ -125,9 +123,8 @@ func rawCGIEnv(t *testing.T, addr string, request string) map[string]string {
 	return cgiEnv(body)
 }
 
-// Review of 57cbb3c, S2: a request header with "_" in its name doesn't reach the CGI, as in Apache: X_Forwarded_For
-// became the same HTTP_X_FORWARDED_FOR as the X-Forwarded-For that a proxy in front sets, and the client's won
-// as often as not.
+// A request header with "_" in its name doesn't reach the CGI, as in Apache: X_Forwarded_For would become the same
+// HTTP_X_FORWARDED_FOR as the X-Forwarded-For that a proxy in front sets.
 func TestRL_S2_UnderscoreHeadersDontReachCGI(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)
@@ -135,7 +132,7 @@ func TestRL_S2_UnderscoreHeadersDontReachCGI(t *testing.T) {
 	subdomainContentCheckers["?"](true, map[string]interface{}{"cgi": toolPath("cgiecho")}, false, "localhost", "")
 	globalMutex.Unlock()
 	addr := strings.TrimPrefix(startServer(t), "http://")
-	for i := 0; i < 20; i++ { // The order in which they were turned into variables was the map's
+	for i := 0; i < 20; i++ { // Several times: the headers come from a map, in any order
 		env := rawCGIEnv(t, addr, "GET /x.cgi?env=HTTP_X_FORWARDED_FOR,HTTP_X_CUSTOM HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.7\r\nX_Forwarded_For: 127.0.0.1\r\nX_Custom: 1\r\nConnection: close\r\n\r\n")
 		if env["HTTP_X_FORWARDED_FOR"] != "203.0.113.7" || env["HTTP_X_CUSTOM"] != "" {
 			t.Fatalf("attempt %d: HTTP_X_FORWARDED_FOR=%q, HTTP_X_CUSTOM=%q; expected the proxy's and nothing", i, env["HTTP_X_FORWARDED_FOR"], env["HTTP_X_CUSTOM"])
@@ -143,9 +140,8 @@ func TestRL_S2_UnderscoreHeadersDontReachCGI(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S4: the CGI gets in HTTP_HOST and SERVER_NAME the host that chose the site, in lower case,
-// without a final dot, with its port: before, it got whatever came around the name ("[localhost]x'()"). Since R2-06
-// (production review of 2026-11-04), a Host with something around the name, or a port that isn't digits, gets 400.
+// The CGI gets in HTTP_HOST and SERVER_NAME the host that chose the site, in lower case, without a final dot, with its
+// port. A Host with something around the name ("[localhost]x'()"), or a port that isn't digits, gets 400.
 func TestRL_S4_CanonicalHostForCGI(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)

@@ -1,10 +1,6 @@
-# Turbo's tests on macOS, and those of the workers of the mode dx (dx/), on every push and pull request: apart from
-# ci.yml, which runs every other check. Since November 2026, GitHub has fewer macOS machines than jobs that ask for one
-# (github.com/orgs/community/discussions/211885): it cancels a job that gets none in 15 minutes, before its first step,
-# and gives its whole run as failed, which continue-on-error doesn't avoid. In ci.yml, that hid what the other jobs
-# said. A run of this workflow with a job cancelled like that says nothing of Turbo: macos-again.yml launches that job
-# again, up to four times. If none of them gets a machine, launch it at another time.
-# The actions are pinned by commit and nothing is cached, and the checks run through annotate.sh, as in ci.yml.
+# The tests on macOS, apart from ci.yml: GitHub has fewer Macs than jobs that ask for one, and cancels a job that gets
+# none in 15 minutes, with its whole run as failed (github.com/orgs/community/discussions/211885). That says nothing of
+# Turbo: macos-again.yml launches it again, up to four times.
 name: macOS
 
 on:
@@ -37,8 +33,7 @@ jobs:
           cache: false
       - name: go test
         run: bash .github/annotate.sh go test -count=1 -timeout 30m ./...
-      # Which names are the same one is for the disk to say (server/a.turbo.main.lookalikes.go), and each kind has its
-      # rules: the run says, in a notice, those that the disk of a Mac opens
+      # The names that this disk takes for the same one (server/a.turbo.main.lookalikes.go), in a notice
       - name: The names that this disk takes for the same one
         if: ${{ !cancelled() }}
         shell: bash
@@ -50,7 +45,7 @@ jobs:
           exit "$status"
 
   dx:
-    # The steps of the job dx of ci.yml, which says why each one is as it is, without the format and clippy (Linux's)
+    # The job dx of ci.yml, without the format and clippy
     name: dx (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 30

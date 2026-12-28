@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the serving path of the review of v2.5.0: each failed before its fix.
-
 import (
 	"bufio"
 	"io"
@@ -26,9 +24,9 @@ func r250KeepLimits(t *testing.T) {
 	})
 }
 
-// V2.5.0 review SV-1: the line of turbo.denials of a client that goes over CII is written once its entry of the limiter
-// is unlocked. Written with it locked, a log that waited (a slow disk) held the entry, the accept loop waited for it
-// with the next connection of that client (connHandler), and no one else was accepted meanwhile.
+// The line of turbo.denials of a client that goes over CII is written once its entry of the limiter is unlocked: with a
+// log that waits (a slow disk), the accept loop would wait for the entry with the next connection of that client, and
+// no one else would be accepted.
 func TestR250_SV1_ADenialLineDoesNotHoldTheAcceptLoop(t *testing.T) {
 	dir := initForTest(t)
 	r250KeepLimits(t)
@@ -74,7 +72,7 @@ func TestR250_SV1_ADenialLineDoesNotHoldTheAcceptLoop(t *testing.T) {
 	}
 	defer release()
 	second := make(chan int, 1)
-	go func() { code, _ := request(10 * time.Second); second <- code }() // Over CII: its line waits for the log
+	go func() { code, _ := request(10 * time.Second); second <- code }() // Its line waits for the log
 	time.Sleep(300 * time.Millisecond)
 	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://")) // A new connection of that client
 	if err != nil {
@@ -90,8 +88,8 @@ func TestR250_SV1_ADenialLineDoesNotHoldTheAcceptLoop(t *testing.T) {
 	}
 }
 
-// V2.5.0 review SV-4: Retry-After carries the seconds left of the block that rejects the request, also when the entry
-// blocked is the one a client shares with its network: it said 1 during the 5 s of the block.
+// Retry-After carries the seconds left of the block that rejects the request, also when the entry blocked is the one a
+// client shares with its network.
 func TestR250_SV4_RetryAfterOfASharedEntry(t *testing.T) {
 	initForTest(t)
 	r250KeepLimits(t)
@@ -118,8 +116,8 @@ func TestR250_SV4_RetryAfterOfASharedEntry(t *testing.T) {
 	}
 }
 
-// V2.5.0 review SV-3: /a/index.html is served by its name when the folder serves another index before it: redirected
-// to "./", as where index.html is the index that the folder serves, it could never be had.
+// /a/index.html is served by its name when the folder serves another index before it: redirected to "./", it could
+// never be had.
 func TestR250_SV3_IndexHTMLBehindAnotherIndexIsServedByItsName(t *testing.T) {
 	dir := initForTest(t)
 	for _, folder := range []string{"a", "b"} {
@@ -146,7 +144,7 @@ func TestR250_SV3_IndexHTMLBehindAnotherIndexIsServedByItsName(t *testing.T) {
 	if rec := serve("/a/index.html"); rec.code != 200 || rec.body.String() != "INDEX" {
 		t.Errorf("/a/index.html, behind home.html: %d %q, Location %q; expected the file", rec.code, rec.body.String(), rec.header.Get("Location"))
 	}
-	// Where the folder serves index.html itself, its name goes to the folder, as always
+	// Where the folder serves index.html itself, its name goes to the folder
 	if rec := serve("/b/index.html"); rec.code != 301 || rec.header.Get("Location") != "./" {
 		t.Errorf("/b/index.html, the index that its folder serves: %d, Location %q; expected 301 to ./", rec.code, rec.header.Get("Location"))
 	}
@@ -155,8 +153,8 @@ func TestR250_SV3_IndexHTMLBehindAnotherIndexIsServedByItsName(t *testing.T) {
 	}
 }
 
-// V2.5.0 review SV-6: an empty field of a line of turbo.visits (the host of an HTTP/1.0 request without Host) is
-// written as "": left empty, whoever split the line by its spaces took the URL for the host.
+// An empty field of a line of turbo.visits (the host of an HTTP/1.0 request without Host) is written as "", so that the
+// line can be split by its spaces.
 func TestR250_SV6_AnEmptyHostIsAFieldOfTheVisit(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
@@ -178,8 +176,8 @@ func TestR250_SV6_AnEmptyHostIsAFieldOfTheVisit(t *testing.T) {
 	}
 }
 
-// V2.5.0 review SV-7: the site * serves any host that no other site does, IP addresses included, and has no www to
-// redirect: W and R on are refused for it (they sent "http://www.::1/x" to a request by an IPv6 address).
+// The site * serves any host that no other site does, IP addresses included, and has no www to redirect: W and R on are
+// refused for it.
 func TestR250_SV7_TheSiteOfAnyHostHasNoWWW(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"#/@", 0755)

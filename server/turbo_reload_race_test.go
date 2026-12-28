@@ -1,8 +1,5 @@
 package server
 
-// A6 (H10): the panel actions don't read shared state without the lock, not
-// even while the periodic reload adds sites found on disk.
-
 import (
 	"net/url"
 	"strconv"
@@ -12,18 +9,15 @@ import (
 	"time"
 )
 
-// loopResults counts what the panel answers to panelLoops: accepted (200), refused (400: "already exists" or
-// "not found" when the periodic reload gets ahead of an addition or a deletion), limited (429 or 503, by the
-// limit of attempts and that of PBKDF2 under load), other (none should happen: a 500 is a panic in the API) and
-// failed, with no answer (transport errors: with thousands of connections in seconds, Windows runs out of ports).
+// loopResults counts what the panel answers to panelLoops: accepted (200), refused (400: "already exists" or "not
+// found" when the periodic reload gets ahead), limited (429 or 503, by the limit of attempts and that of PBKDF2), other
+// (none should happen: a 500 is a panic in the API) and failed, with no answer (with thousands of connections in
+// seconds, Windows runs out of ports).
 type loopResults struct{ accepted, refused, limited, other, failed atomic.Int64 }
 
-// panelLoops runs, until stop is closed, panel actions that read and write
-// the shared maps: adding and deleting sites, subdomains and character
-// replacements and, if the password is given, a setting (setRT) whose
-// parameters go through the replacements. Without a password there is no
-// setting: a wrong current password counts for the session, and the fifth
-// would close it.
+// panelLoops runs, until stop is closed, panel actions that read and write the shared maps: adding and deleting sites,
+// subdomains and character replacements and, if the password is given, a setting (setRT) whose parameters go through
+// the replacements. A wrong current password would count for the session, and the fifth close it.
 func panelLoops(base, tok, password string, stop chan struct{}, wg *sync.WaitGroup) *loopResults {
 	results := &loopResults{}
 	do := func(path string) {
@@ -40,7 +34,7 @@ func panelLoops(base, tok, password string, stop chan struct{}, wg *sync.WaitGro
 			results.other.Add(1)
 		}
 	}
-	// delSite asks for the current password (T28); without one, the internal one, which is always valid
+	// delSite asks for the current password; the internal one is always valid
 	deletePassword := password
 	if deletePassword == "" {
 		deletePassword = internalAuth
@@ -83,9 +77,8 @@ func panelLoops(base, tok, password string, stop chan struct{}, wg *sync.WaitGro
 	return results
 }
 
-// H10: four panel clients add and delete sites, subdomains and replacements
-// while the periodic reload runs in a loop: without -race it must not abort
-// ("concurrent map read and map write"), and with -race it must not warn.
+// Panel actions while the periodic reload runs in a loop: without -race it must not abort ("concurrent map read and map
+// write"), and with -race it must not warn.
 func TestA6_PanelActionsDuringReload(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)

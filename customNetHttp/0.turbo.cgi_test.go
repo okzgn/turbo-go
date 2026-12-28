@@ -17,14 +17,11 @@ import (
 	"time"
 )
 
-// N106 (a): the group of a CGI can be killed until whoever reads its output
-// stops reading (stop), also if the CGI has already ended and its output was
-// closed: it is what P12 does when the response can't be used. On Windows, the
-// Job Object was closed as soon as the output ended, and killing it afterwards
-// no longer reached what the CGI left running.
+// The group of a CGI can be killed until whoever reads its output calls stop, also if the CGI and its output have
+// ended: P12 does it when the response can't be used.
 func TestN106_GroupKilledAfterOutputEnds(t *testing.T) {
 	switch os.Getenv("TURBO_N106_HELPER") {
-	case "cgi": // Leaves a child without its output, records it and ends
+	case "cgi":
 		child := exec.Command(os.Args[0], "-test.run=^TestN106_GroupKilledAfterOutputEnds$")
 		child.Env = append(os.Environ(), "TURBO_N106_HELPER=child")
 		if child.Start() == nil {
@@ -57,7 +54,7 @@ func TestN106_GroupKilledAfterOutputEnds(t *testing.T) {
 			break
 		}
 	}
-	time.Sleep(200 * time.Millisecond) // watch has already seen the end of the CGI and of its output
+	time.Sleep(200 * time.Millisecond) // watch has seen the end of the CGI and of its output
 	group.kill()                       // The response couldn't be used
 	output.stop()
 	<-finished
@@ -82,8 +79,8 @@ func (answer *answerNoted) WriteHeader(status int) {
 }
 func (answer *answerNoted) Write(p []byte) (int, error) { return answer.body.Write(p) }
 
-// P16: a CGI whose body can't be read whole ends, with what it started, before its input does: it never takes what it got
-// for all of it. It is answered with a 500, or its answer is cut if it had started.
+// A CGI whose body can't be read whole ends, with what it started, before its input does: it is answered with a 500, or
+// its answer is cut if it had started.
 func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 	mark := os.Getenv("TURBO_P16_MARK")
 	switch os.Getenv("TURBO_P16_HELPER") {
@@ -164,7 +161,7 @@ func TestP16_ABodyThatCantBeReadWhole(t *testing.T) {
 					handler.ServeHTTP(answer, request)
 				}()
 				if child {
-					os.WriteFile(mark+".over", nil, 0o644) // Nothing of the CGI goes on by now: what does, says so
+					os.WriteFile(mark+".over", nil, 0o644) // What of the CGI still runs says so
 					time.Sleep(time.Second)
 				}
 				_, notWhole := os.Stat(mark + ".whole")

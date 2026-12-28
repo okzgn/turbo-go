@@ -1,8 +1,6 @@
 package server
 
-// T23 (N20, N31): no site uses a folder reserved by Turbo, two sites don't
-// share a key (the site "c.a.b" and the subdomain "c" of "a.b"), and an
-// alias doesn't hide the host of a site.
+// No site uses a folder reserved by Turbo.
 
 import (
 	"net/url"
@@ -44,9 +42,8 @@ func TestN31_ReservedSiteNames(t *testing.T) {
 	}
 }
 
-// N20: the site "c.a.b" and the subdomain "c" of "a.b" would have the same
-// key: the first one in order is activated, with a warning, and cfgC doesn't
-// panic.
+// The site "c.a.b" and the subdomain "c" of "a.b" would have the same key: the first one in order is activated, with a
+// warning, and cfgC doesn't panic.
 func TestN20_SiteKeyConflict(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"a.b/@", 0755)

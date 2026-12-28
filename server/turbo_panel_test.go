@@ -1,7 +1,5 @@
 package server
 
-// Panel and API (#28, #29, #38, #49, #50, #52).
-
 import (
 	"bytes"
 	"fmt"
@@ -21,7 +19,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// The documentation says "/admin"; the panel answers on "/admin:".
+// The panel answers on "/admin:", not on "/admin".
 func TestW_AdminURL(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -41,7 +39,7 @@ func TestW_AdminURL(t *testing.T) {
 	}
 }
 
-// #50: with a partial turbo.dev, what is missing is served from the embedded copy.
+// With a partial turbo.dev, what is missing is served from the embedded copy.
 func TestW_TurboDevPartial(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"turbo.dev/admin", 0755)
@@ -59,7 +57,7 @@ func TestW_TurboDevPartial(t *testing.T) {
 	}
 }
 
-// #52: two logins give different tokens; the session lasts 600 s of inactivity.
+// Two logins give different tokens; the session lasts 600 s of inactivity.
 func TestW_SessionLifetime(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -75,7 +73,7 @@ func TestW_SessionLifetime(t *testing.T) {
 	}
 }
 
-// #49: the general settings require the current password (b).
+// The general settings require the current password (b).
 func TestW_SettingsWithoutPassword(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -88,9 +86,8 @@ func TestW_SettingsWithoutPassword(t *testing.T) {
 	}
 }
 
-// #28, #72: the panel works with the session cookie (HttpOnly, SameSite=Strict)
-// without a token in the URL; without the cookie, the login page shows; signing
-// out deletes it; a CGI on the same host doesn't get it.
+// The panel works with the session cookie (HttpOnly, SameSite=Strict) without a token in the URL; without the cookie,
+// the login page shows; signing out deletes it; a CGI on the same host doesn't get it.
 func TestW_SessionCookie(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)
@@ -151,7 +148,7 @@ func TestW_SessionCookie(t *testing.T) {
 	req, _ = http.NewRequest("POST", base+"/admin:signout:", nil)
 	req.Host = "localhost"
 	req.Header.Set("Cookie", cookie)
-	req.Header.Set("Sec-Fetch-Site", "same-origin") // As the panel's page sends it: with the cookie, signout needs it
+	req.Header.Set("Sec-Fetch-Site", "same-origin") // With the cookie, signout needs it
 	res, err = (&http.Client{Timeout: clientTimeout()}).Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -165,14 +162,14 @@ func TestW_SessionCookie(t *testing.T) {
 	}
 }
 
-// #28: the session token must not appear in turbo.visits.
+// The session token must not appear in turbo.visits.
 func TestP28_TokenInVisitsLog(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
 	updateSettings(false) // the periodic reload opens the log
 	base := startServer(t)
 	tok := login(t, base)
-	get(base, "/admin:inside:", map[string]string{"Cookie": "turbo_session=" + tok}) // as the panel does after T1.6
+	get(base, "/admin:inside:", map[string]string{"Cookie": "turbo_session=" + tok}) // As the panel does
 	get(base, "/index.html", nil)
 	serverSetLogState(visitsLogName, nil)
 	b, _ := os.ReadFile(dir + "turbo.visits")
@@ -181,11 +178,12 @@ func TestP28_TokenInVisitsLog(t *testing.T) {
 	}
 }
 
-// #29: "Save configuration" saves the user and the password hash, never the
-// password in plain text.
+// "Save configuration" saves the user and the password hash, never the password in plain text.
 func TestP29_CredentialsNotPersisted(t *testing.T) {
 	dir := initForTest(t)
-	defaultSettingValidators["."]["P"]("NewPassword1", "Admin")
+	if err := setPanelPassword("NewPassword1"); err != nil {
+		t.Fatal(err)
+	}
 	if ok, msg := defaultSettingValidators["."]["C"]("", "NewPassword1"); !ok {
 		t.Fatalf("setC: %q", msg)
 	}
@@ -197,7 +195,7 @@ func TestP29_CredentialsNotPersisted(t *testing.T) {
 	if !strings.Contains(s, `"PH"`) || !strings.Contains(s, `"U"`) {
 		t.Errorf("U or PH missing in turbo.config: %s", s)
 	}
-	// Restart: the state goes back to Turbo/Admin and turbo.config is read.
+	// A restart reads turbo.config over Turbo/Admin.
 	resetTestState(dir)
 	updateSettings(false)
 	if !passwordMatches("NewPassword1") || passwordMatches("Admin") {
@@ -209,10 +207,10 @@ func TestP29_CredentialsNotPersisted(t *testing.T) {
 func TestC_CredentialsEnvPriority(t *testing.T) {
 	dir := initForTest(t)
 	defaultSettingValidators["."]["U"]("Other", "Admin")
-	if ok, msg := defaultSettingValidators["."]["P"]("FromFilePassword", "Admin"); !ok {
-		t.Fatal(msg)
+	if err := setPanelPassword("FromFilePassword"); err != nil {
+		t.Fatal(err)
 	}
-	saveDefaultConfig() // Takes the locks itself (T20)
+	saveDefaultConfig()
 	resetTestState(dir)
 	setPanelPassword("FromEnv")
 	userFromEnv, passwordFromEnv = true, true
@@ -222,8 +220,7 @@ func TestC_CredentialsEnvPriority(t *testing.T) {
 	}
 }
 
-// #58: after changing the sites directory (M) and saving, a restart serves the
-// new directory with its configuration.
+// After changing the sites directory (M) and saving, a restart serves the new directory with its configuration.
 func TestC_SitesDirPersisted(t *testing.T) {
 	start := initForTest(t)
 	other := filepath.ToSlash(t.TempDir()) + "/"
@@ -246,8 +243,7 @@ func TestC_SitesDirPersisted(t *testing.T) {
 	}
 }
 
-// A root key that isn't a host name ("^", the schema version key of §5.1)
-// isn't mistaken for a site.
+// A root key that isn't a host name ("^", the schema version) isn't mistaken for a site.
 func TestC_UnknownRootKey(t *testing.T) {
 	dir := initForTest(t)
 	cfg := `{"^":{"v":"2"},"version":"x","localhost":{"":{"-":{"index.html":""}}}}`
@@ -262,7 +258,7 @@ func TestC_UnknownRootKey(t *testing.T) {
 	}
 }
 
-// #29: plain-text U and P in turbo.config are migrated to U and PH when saving.
+// Plain-text U and P in turbo.config are migrated to U and PH when saving.
 func TestC_CredentialsFromConfig(t *testing.T) {
 	dir := initForTest(t)
 	cfg := `{"localhost":{"":{"-":{"index.html":""}}},".":{"U":"Operator","P":"Secret1","CIL":"1000"}}`
@@ -283,8 +279,7 @@ func TestC_CredentialsFromConfig(t *testing.T) {
 	}
 }
 
-// #30, #38: hardUpload empties all of @, subfolders included, and lists the
-// discarded names.
+// hardUpload empties all of @, subfolders included, and lists the discarded names.
 func TestP_HardUpload(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/old", 0755)
@@ -328,11 +323,9 @@ func TestP_HardUpload(t *testing.T) {
 	}
 }
 
-// DP13: hardUpload never mixes new files with those that couldn't be deleted.
-// The upload is written separately and replaces @ in one go: on Windows, an
-// open file prevents replacing @, which stays as it was; on Unix, @ is replaced
-// and what can't be deleted from the previous content stays outside @ (before,
-// the upload was rejected if @ couldn't be emptied).
+// hardUpload never mixes new files with those that couldn't be deleted: the upload is written separately and replaces @
+// in one go. On Windows, an open file prevents replacing @, which stays as it was; on Unix, @ is replaced and what
+// can't be deleted from the previous content stays outside @.
 func TestP_HardUploadUndeletable(t *testing.T) {
 	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
 		t.Skip("root can delete in a folder without write permission")
@@ -347,7 +340,7 @@ func TestP_HardUploadUndeletable(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
-		previousWait := publicDirWait // It is waited for, and here it doesn't end
+		previousWait := publicDirWait // Here the wait for the file wouldn't end
 		defer func() { publicDirWait = previousWait }()
 		publicDirWait = 100 * time.Millisecond
 	} else {
@@ -388,8 +381,7 @@ func TestP_HardUploadUndeletable(t *testing.T) {
 	}
 }
 
-// #70: a value with an encoded "+" arrives intact (the panel no longer turns
-// "+" into a space).
+// A value with an encoded "+" arrives intact.
 func TestW_AddMIMEPlus(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -406,7 +398,7 @@ func TestW_AddMIMEPlus(t *testing.T) {
 	}
 }
 
-// #38: s and d are also accepted in the multipart body, without the URL.
+// s and d are also accepted in the multipart body.
 func TestP_HardUploadBodyParams(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -434,8 +426,7 @@ func TestP_HardUploadBodyParams(t *testing.T) {
 	}
 }
 
-// #68: the panel can't be embedded in an iframe and isn't cached, in the
-// login, in the panel and in the API responses.
+// The panel can't be embedded in an iframe and isn't cached: the login, the panel and the API responses.
 func TestW_PanelHeaders(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -464,8 +455,8 @@ func TestW_PanelHeaders(t *testing.T) {
 	}
 }
 
-// DP7: with PA, /admin: answers only on the hosts or networks of the list (404
-// elsewhere); empty or "*" doesn't restrict; PA is validated and saved.
+// With PA, /admin: answers only on the hosts or networks of the list (404 elsewhere); empty or "*" doesn't restrict; PA
+// is validated and saved.
 func TestW_PanelAccessHosts(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -484,7 +475,7 @@ func TestW_PanelAccessHosts(t *testing.T) {
 			t.Errorf("PA %q accepted", bad)
 		}
 	}
-	// A7 (D3): with hosts and networks, a request needs both.
+	// With hosts and networks, a request needs both.
 	if ok, msg := defaultSettingValidators["."]["PA"]("admin.test, 192.0.2.0/24", "Admin"); !ok {
 		t.Fatalf("PA: %q", msg)
 	}
@@ -506,18 +497,18 @@ func TestW_PanelAccessHosts(t *testing.T) {
 	if ok, msg := defaultSettingValidators["."]["PA"]("127.0.0.0/8", "Admin"); !ok { // by the client's IP
 		t.Fatalf("PA: %q", msg)
 	}
-	// Production review, M-10: with networks only, the panel answers on IP addresses and localhost, not on a name,
-	// which a page of another site could make resolve to Turbo (DNS rebinding) from the browser of someone in them.
+	// With networks only, the panel answers on IP addresses and localhost, not on a name, which a page of another site
+	// could make resolve to Turbo (DNS rebinding) from the browser of someone in them.
 	for host, want := range map[string]int{"127.0.0.1": 200, "[::1]": 200, "localhost": 200, "LocalHost": 200, "other.test": 404, "127.0.0.1.nip.io": 404} {
 		if c := adminCode(host); c != want {
 			t.Errorf("/admin: on %s from 127.0.0.1 with PA=127.0.0.0/8 -> %d; expected %d", host, c, want)
 		}
 	}
-	saveDefaultConfig() // Takes the locks itself (T20)
+	saveDefaultConfig()
 	if raw := savedConfig(t, dir); raw["."]["PA"] != "127.0.0.0/8" {
 		t.Errorf("PA saved = %v", raw["."]["PA"])
 	}
-	resetTestState(dir) // restart: PA is read from turbo.config
+	resetTestState(dir) // A restart: PA is read from turbo.config
 	updateSettings(false)
 	if s := panelAccess.Load().setting; s != "127.0.0.0/8" {
 		t.Errorf("PA after restarting = %q", s)
@@ -530,8 +521,7 @@ func TestW_PanelAccessHosts(t *testing.T) {
 	}
 }
 
-// #72 (review of T1.6): when turbo_session is removed, the rest of the Cookie
-// header reaches the CGI unchanged (quotes, spaces, commas, non-ASCII, no
+// Without turbo_session, the rest of the Cookie header reaches the CGI unchanged (quotes, spaces, commas, non-ASCII, no
 // value).
 func TestW_CGICookiesUnchanged(t *testing.T) {
 	dir := initForTest(t)
@@ -550,9 +540,8 @@ func TestW_CGICookiesUnchanged(t *testing.T) {
 	}
 }
 
-// #72 (review of T1.6): a panel action authenticated with the cookie is only
-// accepted from the same origin (CSRF from another subdomain of the same
-// site); with the ok header it isn't needed.
+// A panel action authenticated with the cookie is only accepted from the same origin (CSRF from another subdomain of
+// the same site); with the ok header it isn't needed.
 func TestW_PanelCSRF(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -594,8 +583,8 @@ func TestW_PanelCSRF(t *testing.T) {
 	}
 }
 
-// Review of T1.7: PBKDF2 checks of wrong passwords use no more than the slots
-// of passwordHashSlots; with all of them taken, the check waits.
+// PBKDF2 checks of wrong passwords use no more than the slots of passwordHashSlots; with all of them taken, the check
+// waits.
 func TestW_PasswordHashSlots(t *testing.T) {
 	initForTest(t)
 	for i := 0; i < cap(passwordHashSlots); i++ {
@@ -619,8 +608,7 @@ func TestW_PasswordHashSlots(t *testing.T) {
 	}
 }
 
-// T2.6 (#21): the embedded GUI is the one in turbo.dev/ (a single copy), it is
-// served file by file and doesn't leave each panel's folder.
+// The embedded GUI is the one in turbo.dev/; it is served file by file and doesn't leave each panel's folder.
 func TestT26_EmbeddedGUI(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -654,9 +642,8 @@ func TestT26_EmbeddedGUI(t *testing.T) {
 	}
 }
 
-// The GUI sends the API parameters in the body of the POST, so the current
-// password (b) of the set* actions doesn't reach turbo.visits; the server
-// accepts them in the body as in the URL.
+// The GUI sends the API parameters in the body of the POST, so that the current password (b) of the set* actions
+// doesn't reach turbo.visits.
 func TestW_SettingsInBodyNotLogged(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
@@ -685,8 +672,7 @@ func TestW_SettingsInBodyNotLogged(t *testing.T) {
 	}
 }
 
-// addDenied rejects the IP the panel is used from: the administrator would
-// lock themselves out.
+// addDenied rejects the IP the panel is used from: the administrator would lock themselves out.
 func TestW_DenyCurrentIP(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -715,8 +701,7 @@ func TestW_DenyCurrentIP(t *testing.T) {
 	}
 }
 
-// The del* actions for a subdomain's content without all their parameters
-// answer 400, like the rest of the API, instead of an empty 200.
+// The del* actions for a subdomain's content without all their parameters answer 400, not an empty 200.
 func TestW_DeleteWithoutParams(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -731,14 +716,14 @@ func TestW_DeleteWithoutParams(t *testing.T) {
 	}
 }
 
-// setU and setP reject a value equal to the current one, like the rest of the settings.
+// setU and setP reject a value equal to the current one.
 func TestW_CredentialsUnchanged(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
 	tok := login(t, base)
 	for _, c := range []struct{ path, want string }{
 		{"/admin:inside:setU?a=Turbo&b=Admin", "User unchanged"},
-		{"/admin:inside:setP?a=Admin&b=Admin", "The password must have 12 to 64 bytes"}, // Production review, M-09
+		{"/admin:inside:setP?a=Admin&b=Admin", "The password must have 12 to 64 bytes"},
 	} {
 		if code, body, err := post(base, c.path, tok); err != nil || code != 400 || body != c.want {
 			t.Errorf("%s: %d %q %v; expected 400 %q", c.path, code, body, err, c.want)
@@ -756,8 +741,7 @@ func TestW_CredentialsUnchanged(t *testing.T) {
 	}
 }
 
-// The 404 of /admin: outside PA carries the same security headers as the rest
-// of the panel's responses.
+// The 404 of /admin: outside PA carries the same security headers as the rest of the panel's responses.
 func TestW_PanelAccessDeniedHeaders(t *testing.T) {
 	initForTest(t)
 	if ok, msg := defaultSettingValidators["."]["PA"]("admin.test", "Admin"); !ok {
@@ -768,7 +752,7 @@ func TestW_PanelAccessDeniedHeaders(t *testing.T) {
 	if err != nil || res.StatusCode != 404 {
 		t.Fatalf("/admin: outside PA -> %v %v; expected 404", res, err)
 	}
-	// The 404 is the error template: no scripts (N89), sandboxed (R6-06)
+	// The 404 is the error template: no scripts, and sandboxed
 	for k, v := range map[string]string{"X-Frame-Options": "DENY", "Content-Security-Policy": customNetHttp.TurboErrorCSP, "Cache-Control": "no-store"} {
 		if got := res.Header.Get(k); got != v {
 			t.Errorf("%s = %q; expected %q", k, got, v)
@@ -776,11 +760,9 @@ func TestW_PanelAccessDeniedHeaders(t *testing.T) {
 	}
 }
 
-// N98: the panel's files come only from turbo.dev/<panel>/ (or the embedded copy). A path that would leave it,
-// also through what Windows reads differently (a "/" start, which cleaning took for a network path, "\", a ":"
-// that names a stream), and a device name get 404 without opening anything: before, on Windows, the path
-// "/../secret.txt" read turbo.dev/secret.txt (HTTP/1 stops it earlier, the function didn't), and "nul" was
-// opened as a file.
+// The panel's files come only from turbo.dev/<panel>/ or the embedded copy. A path that would leave it, also through
+// what Windows reads differently (a "/" start, "\", a ":" that names a stream), and a device name get 404 without
+// opening anything.
 func TestN98_PanelFilesStayInTheirFolder(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)

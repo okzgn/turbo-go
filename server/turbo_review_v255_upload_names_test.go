@@ -1,12 +1,9 @@
 package server
 
-// The tests of B16 of the review of v2.5.5: of two files of an upload with the same name, the second one was written over
-// the first, and the answer was "Data uploaded", as if the site had both. They have the same name on any system if only the
-// folder that each path starts with is another one, as it is left out; and on Windows and macOS, if they differ only in
-// their capitals.
+// Two files of an upload with the same name: the first folder of each path is left out, so this can happen on any
+// system; and on Windows and macOS, names that differ only in their capitals are the same.
 
 import (
-	"bytes"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -30,8 +27,8 @@ func (u *r255Uploads) uploadNamed(names ...string) (int, string) {
 	return hardUploadFiles(u.t, u.base, u.token, files)
 }
 
-// leaves uploads files with those names, and checks that @ has exactly the ones in has afterwards, each with the content
-// of its place, and that the answer lists the others.
+// leaves uploads files with those names, and checks that @ has exactly the ones in has, each with the content of its
+// place, and that the answer lists the others.
 func (u *r255Uploads) leaves(t *testing.T, what string, sent []string, has map[string]int, discarded ...string) {
 	t.Helper()
 	expected := "Data uploaded"
@@ -44,8 +41,8 @@ func (u *r255Uploads) leaves(t *testing.T, what string, sent []string, has map[s
 	u.same(what, "@", u.has("@"), r255Tree(func(name string) string { return fmt.Sprintf("file %d", has[name]) }, slices.Collect(maps.Keys(has))...))
 }
 
-// B16: the first one stays, and the answer lists the others, each as it was sent. The same goes for a file and a folder
-// with the same name, at any depth, as before.
+// The first one stays, and the answer lists the others, each as it was sent. The same goes for a file and a folder with
+// the same name, at any depth.
 func TestR255_B16_TheFirstOfANameStays(t *testing.T) {
 	u := r255UploadsSite(t)
 	u.leaves(t, "two folders at once", []string{"one/index.html", "two/index.html", "two/about.html"},
@@ -71,10 +68,9 @@ func TestR255_B16_TheFirstOfANameStays(t *testing.T) {
 	}
 }
 
-// B16: the disk of the sites says which names are the same. As a rule, those that differ in their capitals are on Windows
-// and macOS, but each disk has its own rules: a K and the kelvin sign have the same lower case, and NTFS has a file with
-// each. Of the names that it takes for one, the first stays and the answer lists the others; all those that it tells
-// apart are there.
+// The disk of the sites says which names are the same, and each disk has its own rules: a K and the kelvin sign have
+// the same lower case, and NTFS has a file with each. Of the names that it takes for one, the first stays; all those
+// that it tells apart are there.
 func TestR255_B16_TheDiskSaysWhichNamesAreTheSame(t *testing.T) {
 	u := r255UploadsSite(t)
 	for _, names := range [][2]string{
@@ -110,8 +106,8 @@ func TestR255_B16_TheDiskSaysWhichNamesAreTheSame(t *testing.T) {
 	}
 }
 
-// B16: a file that can't be written for any other reason is still an error of the server: nothing changes, the log says
-// why, and it isn't taken for one whose name another has, which would leave the site without it.
+// A file that can't be written for any other reason is an error of the server: nothing changes, the log says why, and
+// it isn't taken for a repeated name, which would leave the site without it.
 func TestR255_B16_AFileThatCantBeWritten(t *testing.T) {
 	u := r255UploadsSite(t)
 	previous := afterUploadFolderMade
@@ -154,8 +150,7 @@ func TestR255_B16_AFileThatCantBeWritten(t *testing.T) {
 	}
 }
 
-// r255NoNewFiles makes a folder in which no file can be made. Who has every permission (root) makes them all the same: it
-// isn't done.
+// r255NoNewFiles makes a folder in which no file can be made; root makes them all the same, and then it isn't done.
 func r255NoNewFiles(folder string) (done bool, err error) {
 	if err := os.Mkdir(folder, 0755); err != nil {
 		return false, err
@@ -171,8 +166,8 @@ func r255NoNewFiles(folder string) (done bool, err error) {
 	return false, os.Remove(folder + "/probe")
 }
 
-// B16: what an upload left out stays on the page until it is closed, however long it is. It went after 8 seconds, as any
-// other message: an upload may take minutes, and who was looking at something else wasn't told that a file isn't there.
+// What an upload left out stays on the page until it is closed, however long that is: an upload may take minutes, and
+// someone may be looking at something else.
 func TestR255_B16_ThePageKeepsWhatWasDiscarded(t *testing.T) {
 	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
 	if err != nil {
@@ -188,7 +183,7 @@ func TestR255_B16_ThePageKeepsWhatWasDiscarded(t *testing.T) {
 			t.Errorf("%q: %d %q, and the page keeps those with %q", names, code, answer, these)
 		}
 	}
-	if !bytes.Contains(page, []byte("statusMessageEl.onclick(); // That of the upload before")) {
+	if !regexp.MustCompile(`statusMessageEl\.onclick\(\);[^\n]*\n\s*apiRequest\(\(uploadFilesLink\.href`).Match(page) {
 		t.Error("the message of an upload is still there while the next one is sent")
 	}
 	if !regexp.MustCompile(`\[data-large-ok\], \[data-large-error\] \{[^}]*max-height: 100%;[^}]*overflow-y: auto;`).Match(page) {

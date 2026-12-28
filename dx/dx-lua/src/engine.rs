@@ -1,5 +1,4 @@
-//! The engine: a new Lua state for each request, with nothing but the language, the request and the capabilities that
-//! Turbo granted to it.
+//! The engine: a new Lua state for each request, with only the language, the request and the capabilities granted.
 
 use dx_core::util;
 use dx_core::{Engine, Granted, Request, Response, Value as DxValue, MAX_HEAD};
@@ -12,10 +11,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-/// The globals a script keeps of those of the libraries loaded; `print` is replaced, and `pcall` and `xpcall` are
-/// wrapped (see PRELUDE). Nothing reads a file, the network or the system: no `io`, `os`, `require`, `load`,
-/// `loadstring`, `dofile`, `loadfile`, `debug`, `ffi`, `jit`, `package`, `coroutine`, `module`, `newproxy`,
-/// `gcinfo`, `setfenv` or `getfenv`.
+/// The globals that a script keeps; `print` is replaced, and `pcall` and `xpcall` are wrapped (see PRELUDE). None may
+/// read a file, the network or the system.
 const ALLOWED_GLOBALS: &[&str] = &[
     "assert",
     "collectgarbage",
@@ -43,15 +40,11 @@ const ALLOWED_GLOBALS: &[&str] = &[
     "bit",
 ];
 
-/// What runs before each script. When the time of the request is over (`over`, nil without a time), an error caught by
-/// `pcall` or `xpcall` is raised again: a script can't catch its own end. The handler of `xpcall` isn't called then:
-/// LuaJIT would run it without the hook, since the error comes from the hook, and a handler that doesn't end would hold
-/// the worker. And `table.insert` with a position that isn't an integer of 1 to `#t + 1` is an error, as in Lua 5.3:
-/// LuaJIT moves the elements up to it in a loop of C, which the hook doesn't stop, and a position of 2^31 (or -2^31)
-/// held the worker some 18 s past the time of its request. A long move (from `#t` down to the position, 2^16 elements
-/// or more) is done here, in Lua, raw as the C does it, where the hook stops it: `#t` of a table with a few keys at
-/// powers of two is up to 2^30, and a position of 1 inside those bounds held the worker as long. The originals are kept
-/// as upvalues, where no script reaches.
+/// What runs before each script. The originals are upvalues, out of its reach.
+/// - An error that `pcall` or `xpcall` catch once the time is over (`over`) is raised again: a script can't catch its
+///   own end. The handler of `xpcall` isn't called then: LuaJIT would run it without the hook.
+/// - `table.insert` moves the elements in a loop of C, which the hook doesn't stop: a position out of 1 to `#t + 1` is
+///   an error, as in Lua 5.3, and a long move is done here, in Lua.
 const PRELUDE: &str = r##"
 local over, raw_pcall, raw_xpcall, error = ...
 if over then
@@ -88,22 +81,22 @@ table.insert = function(t, ...)
 end
 "##;
 
-/// The limits of a script: the worker's own, which Turbo doesn't set.
+/// The limits of a script that Turbo doesn't set.
 pub struct Config {
     /// Bytes of memory of a Lua state.
     pub memory_limit: usize,
-    /// Bytes of a request's body: a larger one is read, dropped and answered 413 without being kept (dx_core::run_with).
-    /// A script gets the body as a text, and its parts once more: half the memory of a state.
+    /// Bytes of the body of a request: a larger one is answered 413. Half the memory of a state, as a script gets the
+    /// body as a text and its parts once more.
     pub max_body: u64,
     /// Bytes of a script.
     pub max_script: u64,
     /// Instructions between two looks at the time.
     pub hook_every: u32,
-    /// Bytes that `print` writes in a request, each line with its start and its end.
+    /// Bytes that `print` writes in a request, with the start and the end of each line.
     pub max_print: usize,
     /// Where `print` writes each line: the standard error.
     pub print_line: fn(&str),
-    /// Scripts kept in memory (by their path, size and date).
+    /// Scripts kept in memory.
     pub cache_entries: usize,
 }
 
@@ -121,22 +114,18 @@ impl Default for Config {
     }
 }
 
-/// A script kept in memory, with what tells whether its file is still the same: its date and size, and its identity
-/// (file_identity).
+/// A script kept in memory, with what tells whether its file is still the same.
 struct Cached {
     modified: SystemTime,
     len: u64,
     identity: [u64; 4],
     code: Rc<[u8]>,
-    used: u64, // When it was last used, by the count of uses of the cache: the least used recently goes first
+    used: u64, // By the count of uses of the cache
 }
 
-/// The identity of an open file, besides its date and size: which file it is (its device and inode on Unix, its volume
-/// and index on Windows), so that another one put in its place (written apart and renamed) isn't taken for it, and when
-/// it last changed in any way (its ctime, which no program sets), so that one written again in place, with its date put
-/// back and of the same size (as an archive is extracted), isn't either. On Windows the index and the time of the last
-/// change come from the system (std gives neither), and it ran the old code of such a file until the worker ended.
-/// Zeros where the system doesn't tell.
+/// Which file an open one is (device and inode, or volume and index) and when it last changed in any way, which no
+/// program sets: a script replaced, or written again with the same size and date, isn't taken for the one before. Zeros
+/// where the system doesn't tell.
 #[cfg(unix)]
 fn file_identity(_file: &std::fs::File, meta: &std::fs::Metadata) -> [u64; 4] {
     use std::os::unix::fs::MetadataExt;
@@ -154,8 +143,7 @@ fn file_identity(_file: &std::fs::File, _meta: &std::fs::Metadata) -> [u64; 4] {
     [0; 4]
 }
 
-/// Whether `file`, open, is the file that `path` names now (the same device and inode, or volume and index): one opened
-/// by a path that something changed in between is another.
+/// Whether `file`, open, is still the one that `path` names.
 #[cfg(unix)]
 fn same_file(file: &std::fs::File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -175,10 +163,10 @@ fn same_file(file: &std::fs::File, path: &Path) -> bool {
 
 #[cfg(not(any(unix, windows)))]
 fn same_file(_file: &std::fs::File, _path: &Path) -> bool {
-    true // Nothing tells: the path, resolved again, is all that is looked at
+    true // Nothing tells
 }
 
-/// What std doesn't give of an open file on Windows: its volume and index, and the time of its last change.
+/// What std doesn't give of an open file on Windows.
 #[cfg(windows)]
 mod windows_file {
     use std::os::windows::io::AsRawHandle;
@@ -222,12 +210,12 @@ mod windows_file {
     /// The volume and the index of the file, which tell it from any other while it exists.
     pub(super) fn key(file: &std::fs::File) -> Option<(u64, u64)> {
         let mut information = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
-        // SAFETY: the handle is that of an open file, and the structure is the one this call writes, whole.
+        // SAFETY: the handle is that of an open file, and the structure is the one that this call writes.
         let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) };
         if ok == 0 {
             return None;
         }
-        // SAFETY: written by the call, which succeeded; zeroed before in any case.
+        // SAFETY: written by the call, which succeeded.
         let information = unsafe { information.assume_init() };
         Some((
             u64::from(information.volume_serial_number),
@@ -235,11 +223,10 @@ mod windows_file {
         ))
     }
 
-    /// The time of the last change of the file, of its content or of its attributes, which no program sets as it
-    /// sets the date of its last write.
+    /// The time of the last change of the content or the attributes of the file.
     pub(super) fn change_time(file: &std::fs::File) -> Option<u64> {
         let mut information = std::mem::MaybeUninit::<FileBasicInfo>::zeroed();
-        // SAFETY: the handle is that of an open file, and the size is that of the structure the class writes.
+        // SAFETY: the handle is that of an open file, and the size is that of the structure.
         let ok = unsafe {
             GetFileInformationByHandleEx(
                 file.as_raw_handle(),
@@ -251,24 +238,22 @@ mod windows_file {
         if ok == 0 {
             return None;
         }
-        // SAFETY: written by the call, which succeeded; zeroed before in any case.
+        // SAFETY: written by the call, which succeeded.
         Some(unsafe { information.assume_init() }.change_time as u64)
     }
 }
 
-/// Opens what may be a script without waiting, whatever it is: the caller looks at what was opened, by its handle, and
-/// reads it only if it is a file. Looked at by its name first and opened afterwards, a pipe put in the place of the
-/// script between the two held the worker until a writer came: a pipe is opened for reading at once only without
-/// blocking, and a file is read the same either way.
+/// Opens what may be a script without waiting, as opening a pipe would. The caller looks at what was opened, by its
+/// handle, and reads it only if it is a file.
 #[cfg(unix)]
 fn open_script(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    // O_NONBLOCK, which std doesn't name, as the system has it (libc): it was written by hand for each system
+    // O_NONBLOCK
     std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)
 }
 
-/// On Windows no open of what is inside the folder of a site waits (a named pipe isn't a file of a folder); a folder is
-/// opened as one (FILE_FLAG_BACKUP_SEMANTICS), so that its handle tells what it is, as on Unix.
+/// On Windows no file inside a folder makes it wait. FILE_FLAG_BACKUP_SEMANTICS opens folders too, so that the handle
+/// tells what it is.
 #[cfg(windows)]
 fn open_script(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -292,14 +277,13 @@ impl LuaEngine {
         LuaEngine { config, cache: HashMap::new(), uses: 0 }
     }
 
-    /// The limits of a request for dx_core::run_with: a body up to max_body.
+    /// The limits of a request.
     pub fn limits(&self) -> dx_core::Limits {
         dx_core::Limits { body: self.config.max_body, ..dx_core::Limits::default() }
     }
 
-    /// The script of a request, if it is a file inside the folder of the site: `SCRIPT_FILENAME` inside
-    /// `DOCUMENT_ROOT`, once both are resolved (a link that leads out of the site isn't followed); and how the log names
-    /// it: the site (`SERVER_NAME`) and its path in the site, as two sites may have scripts of the same name.
+    /// The script of a request, if it is inside the folder of the site once links are resolved, and its name for the
+    /// log: the site and its path in it.
     fn script(&self, request: &Request) -> Result<Option<(PathBuf, String)>, String> {
         let pair = |name: &str| {
             let value = request.get(name).ok_or_else(|| format!("a request without {name}"))?;
@@ -322,9 +306,8 @@ impl LuaEngine {
         Ok(Some((resolved, name)))
     }
 
-    /// The code of a script, from the cache while its size and date don't change. `None` if it isn't a file. What is
-    /// read is what was opened, which its handle tells to be a file (see `open_script`), and at most a byte more than a
-    /// script may have: a file that grows, or another one put in its place, can't make the worker read more.
+    /// The code of a script, from the cache while its file is the same. `None` if it isn't a file. At most a byte more
+    /// than a script may have is read.
     fn load(&mut self, path: &Path) -> Result<Option<Rc<[u8]>>, String> {
         let not_found = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::NotFound => Ok(None),
@@ -338,8 +321,8 @@ impl LuaEngine {
         if !meta.is_file() {
             return Ok(None); // A folder, a pipe, a device
         }
-        // Opened by the path that script() resolved inside the site: a folder of it changed in between (a link put in
-        // its place) led out of it. What was opened must be what the path, resolved again, still is.
+        // A folder of the path may have changed since it was resolved: what was opened must be what the path still
+        // names
         match std::fs::canonicalize(path) {
             Ok(again) if again == path && same_file(&file, path) => {}
             _ => {
@@ -368,8 +351,7 @@ impl LuaEngine {
         }
         let code: Rc<[u8]> = code.into();
         if self.cache.len() >= self.config.cache_entries && !self.cache.contains_key(path) {
-            // The one used least recently goes: emptied whole, a site with more scripts than the cache read them all
-            // again on every request.
+            // The one used least recently goes
             if let Some(oldest) = self.cache.iter().min_by_key(|(_, cached)| cached.used).map(|(key, _)| key.clone()) {
                 self.cache.remove(&oldest);
             }
@@ -390,15 +372,13 @@ impl LuaEngine {
         let lua = new_state(self.config.memory_limit)?;
         let deadline = request.deadline();
         if let Some(deadline) = deadline {
-            // A hook that can't be set would leave the script without its time: the request answers 500 instead.
+            // Without the hook, the script would have no time limit: 500 instead
             limit_time(&lua, deadline, self.config.hook_every).map_err(|e| format!("the hook of the time: {e}"))?;
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         sandbox(&lua, deadline, log_name, self.config.max_print, self.config.print_line)
             .map_err(|e| format!("the sandbox: {e}"))?;
-        // math.random gives another sequence for each request: LuaJIT seeds every new state the same way, and every
-        // visitor of every site got the same numbers. The id of the request is random (Turbo's): its 53 high bits, as a
-        // number of Lua. It isn't a secure source still: never for tokens or passwords.
+        // LuaJIT seeds every state the same way: math.random starts from the id of the request, which is random
         let math: Table = lua.globals().raw_get("math").map_err(|e| format!("the sandbox: {e}"))?;
         math.raw_get::<mlua::Function>("randomseed")
             .and_then(|seed| seed.call::<()>((request.id() >> 11) as f64))
@@ -428,8 +408,7 @@ impl LuaEngine {
                 }
                 turbox.raw_set(capability, table)?;
             }
-            // call, not eval: eval tries the script as an expression first, and a script that ends in a call
-            // would lose its line in the errors (a tail call).
+            // call, not eval: a script that ends in a call would lose its line in the errors
             let value: Value = lua.load(code).set_name(format!("@{name}")).set_mode(ChunkMode::Text).call(())?;
             Ok(to_response(&lua, value))
         })
@@ -452,14 +431,11 @@ impl Engine for LuaEngine {
     }
 }
 
-/// A Lua state for a request: the language only, without the JIT, with its memory limited to `memory_limit`. The JIT
-/// stays off: only `jit_init`, which `StdLib::JIT` runs, turns it on, and the code it compiles doesn't call the hook that
-/// ends a script when its time is over (`while true do end` would never end). A state whose memory can't be limited
-/// (mlua falls back to a state without its allocator) runs nothing: the request answers 500.
-///
-/// A panic of Rust inside what a script calls isn't an error of Lua (`catch_rust_panics` off): `pcall` and `xpcall`
-/// don't catch it, so it ends the worker, which Turbo replaces. Caught, a script went on in a worker whose state
-/// nobody knows, with the text of the panic in its hands.
+/// A Lua state for a request, with its memory limited to `memory_limit`: one that can't be limited runs nothing.
+/// - The JIT stays off: the code that it compiles doesn't call the hook that ends a script. Only `StdLib::JIT` turns it
+///   on.
+/// - `catch_rust_panics` is off: a panic of Rust ends the worker, which Turbo replaces, instead of being caught by
+///   `pcall`.
 pub fn new_state(memory_limit: usize) -> Result<Lua, String> {
     let options = LuaOptions::new().catch_rust_panics(false);
     let lua = Lua::new_with(StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::BIT, options)
@@ -468,11 +444,8 @@ pub fn new_state(memory_limit: usize) -> Result<Lua, String> {
     Ok(lua)
 }
 
-/// Ends what `lua` runs once `deadline` has passed, looked at every `every` instructions. The hook is the state's (a
-/// global hook), whatever thread of Lua runs: one set for the main thread alone (`set_hook`) is taken off by mlua the
-/// first time it fires in another thread, and in LuaJIT, whose hook is one for the whole state, that takes it off for
-/// all of them. No script can make a thread today (`coroutine` isn't among the globals allowed), and the limit doesn't
-/// depend on that.
+/// Ends what `lua` runs once `deadline` has passed, looked at every `every` instructions. The hook is global: mlua
+/// takes off one of a thread (`set_hook`) when it fires in another.
 pub(crate) fn limit_time(lua: &Lua, deadline: Instant, every: u32) -> mlua::Result<()> {
     let triggers = HookTriggers { every_nth_instruction: Some(every), ..Default::default() };
     lua.set_global_hook(triggers, move |_, _| {
@@ -490,8 +463,7 @@ pub fn lua_version() -> String {
     lua.load("return jit and jit.version or _VERSION").eval::<String>().unwrap_or_else(|_| "Lua".into())
 }
 
-/// Takes out every global but the allowed ones, replaces `print` and wraps `pcall`, `xpcall` and `table.insert`
-/// (PRELUDE).
+/// Takes out every global but the allowed ones, replaces `print` and applies the PRELUDE.
 fn sandbox(lua: &Lua, deadline: Option<Instant>, name: &str, max_print: usize, write: fn(&str)) -> mlua::Result<()> {
     let globals = lua.globals();
     let mut remove = Vec::new();
@@ -506,15 +478,14 @@ fn sandbox(lua: &Lua, deadline: Option<Instant>, name: &str, max_print: usize, w
     for key in remove {
         globals.raw_set(key, Value::Nil)?;
     }
-    // print: to the standard error, one line each, with what could pass for another line of the log escaped (the name of
-    // the script too, which may have a line break). Each line counts with its start and its end: empty ones too.
+    // print: a line of the standard error, escaped, that counts with its start and its end
     let printed = Rc::new(Cell::new(0usize));
     let prefix = format!("[dx-lua] {}: ", util::escape_line(name.as_bytes()));
     let print = lua.create_function(move |lua, args: MultiValue| {
         if printed.get() > max_print {
-            return Ok(()); // Over the limit already: nothing is joined nor escaped
+            return Ok(()); // Nothing is joined nor escaped
         }
-        let (room, needed) = (max_print - printed.get(), prefix.len() + 1); // A line takes its start and its end
+        let (room, needed) = (max_print - printed.get(), prefix.len() + 1);
         let left = room.saturating_sub(needed);
         let (line, total) = print_line(lua, &args, left)?;
         if needed + total <= room {
@@ -528,7 +499,7 @@ fn sandbox(lua: &Lua, deadline: Option<Instant>, name: &str, max_print: usize, w
         Ok(())
     })?;
     globals.raw_set("print", print)?;
-    // The PRELUDE: pcall and xpcall wrapped only with a time, table.insert always
+    // pcall and xpcall are wrapped only with a time, table.insert always
     let over = match deadline {
         Some(deadline) => Value::Function(lua.create_function(move |_, ()| Ok(Instant::now() >= deadline))?),
         None => Value::Nil,
@@ -540,9 +511,8 @@ fn sandbox(lua: &Lua, deadline: Option<Instant>, name: &str, max_print: usize, w
     Ok(())
 }
 
-/// The line that `print` writes of its arguments, joined with tabs, and its length: of the line, only what can be written
-/// (`left` bytes, and one more to tell that there is more). A script can pass a large text many times in a call, and
-/// each copy of it would be the worker's memory, which the limit of the state doesn't count.
+/// The line that `print` writes of its arguments, joined with tabs, and its length. Only what can be written (`left`
+/// bytes, and one more) is copied, as the limit of the state doesn't count it.
 fn print_line(lua: &Lua, args: &MultiValue, left: usize) -> mlua::Result<(Vec<u8>, usize)> {
     let (mut line, mut total) = (Vec::new(), 0usize);
     let mut push = |piece: &[u8]| {
@@ -555,14 +525,14 @@ fn print_line(lua: &Lua, args: &MultiValue, left: usize) -> mlua::Result<(Vec<u8
             push(b"\t");
         }
         match value {
-            Value::String(s) => push(&s.as_bytes()[..]), // Borrowed from the state: a text isn't copied whole
+            Value::String(s) => push(&s.as_bytes()[..]), // Borrowed: not copied whole
             other => push(&printable(lua, other)?),
         }
     }
     Ok((line, total))
 }
 
-/// What `print` writes of a value that isn't a text: a number as Lua writes it.
+/// What `print` writes of a value that isn't a text.
 fn printable(lua: &Lua, value: &Value) -> mlua::Result<Vec<u8>> {
     Ok(match value {
         Value::Nil => b"nil".to_vec(),
@@ -572,20 +542,18 @@ fn printable(lua: &Lua, value: &Value) -> mlua::Result<Vec<u8>> {
     })
 }
 
-/// A number as Lua writes it (`tostring`, the `%.14g` of C): 1.5, 1e+300, 9.007199254741e+15 for 2^53, inf, and nan or
-/// -nan as LuaJIT gives it. LuaJIT itself writes it, in a text of the state: no metamethod runs, a number has none.
+/// A number as `tostring` writes it (`%.14g`). LuaJIT itself does it, in a text of the state.
 fn number_text(lua: &Lua, value: &Value) -> mlua::Result<Vec<u8>> {
     let number = match *value {
-        Value::Integer(i) => Value::Number(i as f64), // A double too: mlua tells apart those without decimals
+        Value::Integer(i) => Value::Number(i as f64), // mlua tells apart those without decimals
         Value::Number(n) => Value::Number(n),
         _ => return Ok(Vec::new()),
     };
     Ok(lua.coerce_string(number)?.map(|text| text.as_bytes().to_vec()).unwrap_or_default())
 }
 
-/// REQUEST and its short names (METHOD, URI, QUERY, BODY), and turbox with its functions. Returns turbox, where the
-/// capabilities granted go. `memory_limit` is the state's: what turbox makes outside it, as an escaped text, is checked
-/// against what is left of it before it is made.
+/// REQUEST and its short names, and turbox, which is returned for the capabilities to be put in it. What turbox makes
+/// outside the state is checked against what is left of `memory_limit` before.
 fn request_globals(lua: &Lua, request: &Request, memory_limit: usize) -> mlua::Result<Table> {
     let text = |name: &str| request.get(name).unwrap_or_default();
     let r = lua.create_table()?;
@@ -650,8 +618,7 @@ fn request_globals(lua: &Lua, request: &Request, memory_limit: usize) -> mlua::R
         "parse_query",
         lua.create_function(|lua, s: LuaString| first_wins(lua, &util::parse_query(&s.as_bytes())))?,
     )?;
-    // An escaped text is made in the worker's memory, which the state's limit doesn't count, before it becomes a text of
-    // the state: up to six times its length, as often as a script calls it (a pcall catches the error of memory).
+    // An escaped text, up to six times as long, is made in the worker's memory, which the state's limit doesn't count
     let room = move |lua: &Lua, needed: usize| {
         if needed > memory_limit.saturating_sub(lua.used_memory()) {
             return Err(mlua::Error::MemoryError("not enough memory".into()));
@@ -696,8 +663,8 @@ fn first_wins(lua: &Lua, pairs: &[(Vec<u8>, Vec<u8>)]) -> mlua::Result<Table> {
     Ok(table)
 }
 
-/// The most values, bytes of texts, and the deepest tables, that cross from a script to a capability in a call: a table
-/// may hold the same large text many times, and each one is copied.
+/// The most values and bytes of texts, and the deepest tables, that cross from a script to a capability in a call: a
+/// table may hold the same large text many times, and each one is copied.
 const MAX_VALUES: usize = 100_000;
 const MAX_BYTES: usize = 16 << 20;
 const MAX_DEPTH: usize = 32;
@@ -770,7 +737,7 @@ fn to_lua(lua: &Lua, value: &DxValue, depth: usize) -> mlua::Result<Value> {
     })
 }
 
-/// How many bytes `lua_bytes` would give of a value, without copying it: a number's are a few.
+/// How many bytes `lua_bytes` would give of a value, without copying it.
 fn lua_len(value: &Value) -> usize {
     match value {
         Value::String(s) => s.as_bytes().len(),
@@ -778,7 +745,7 @@ fn lua_len(value: &Value) -> usize {
     }
 }
 
-/// The bytes of a text, or of a number as Lua writes it (see `number_text`); `None` of anything else.
+/// The bytes of a text or of a number; `None` of anything else.
 fn lua_bytes(lua: &Lua, value: &Value) -> Result<Option<Vec<u8>>, String> {
     match value {
         Value::String(s) => Ok(Some(s.as_bytes().to_vec())),
@@ -796,11 +763,7 @@ fn status(value: &Value) -> Option<u16> {
     (n.fract() == 0.0 && (200.0..=599.0).contains(&n)).then_some(n as u16)
 }
 
-/// The answer of what a script returns:
-/// nil, false or "" → 204 · a text → 200, `text/html` if it starts with `<` (after spaces), else `text/plain` ·
-/// a number 200-599 → that status without a body (Turbo answers 400 or more with the site's template) ·
-/// a table {status, headers, body}, where a header may have a list of values; a body, or a value of a header, that is
-/// a number is written as Lua writes it.
+/// The answer of what a script returns, as `dx-lua/README.md` says.
 fn to_response(lua: &Lua, value: Value) -> Result<Response, String> {
     match value {
         Value::Nil | Value::Boolean(false) => Ok(Response::empty(204)),
@@ -831,8 +794,7 @@ fn to_response(lua: &Lua, value: Value) -> Result<Response, String> {
                 value => lua_bytes(lua, &value)?.ok_or("a body that isn't a text or a number")?,
             };
             let mut headers = Vec::new();
-            // What the headers take of the head of the answer, which Turbo takes up to MAX_HEAD: counted before each is
-            // copied, so that a list with the same large text many times costs no more than that (each one was copied).
+            // Counted before each is copied: a list may have the same large text many times
             let too_large = || format!("headers larger than {MAX_HEAD} bytes");
             let mut head = 8usize;
             let mut add = |name: &[u8], value: &Value, headers: &mut Vec<(Vec<u8>, Vec<u8>)>| -> Result<(), String> {
@@ -854,12 +816,11 @@ fn to_response(lua: &Lua, value: Value) -> Result<Response, String> {
                         }
                         let name = lua_bytes(lua, &name)?.ok_or("a header without a text for its name")?;
                         if name.eq_ignore_ascii_case(b"Content-Length") {
-                            // The worker's: the length of the body. One of the script that wasn't cut the answer, and
-                            // the connection was closed
+                            // It is the length of the body, which the worker writes: another one would cut the answer
                             continue;
                         }
                         match value {
-                            // Raw, as everything read of what a script returns: no metamethod of it runs after it ended.
+                            // Raw: no metamethod runs after the script ended
                             Value::Table(values) => {
                                 for i in 1..=values.raw_len() {
                                     let value = values.raw_get::<Value>(i).map_err(|e| e.to_string())?;
@@ -869,7 +830,7 @@ fn to_response(lua: &Lua, value: Value) -> Result<Response, String> {
                             value => add(&name, &value, &mut headers)?,
                         }
                     }
-                    headers.sort_by(|a, b| a.0.cmp(&b.0)); // The order of a table isn't kept: sorted, so it is the same each time
+                    headers.sort_by(|a, b| a.0.cmp(&b.0)); // A table has no order
                 }
                 _ => return Err("headers that aren't a table".into()),
             }

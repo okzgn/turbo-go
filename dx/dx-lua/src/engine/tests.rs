@@ -4,8 +4,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// The allocator of the tests: the system's, noting the largest block that each thread asks for (LARGEST), to see what
-/// the worker allocates outside the memory of its states.
+/// The system's allocator, noting the largest block that each thread asks for (LARGEST): what the worker takes outside
+/// the memory of its states.
 struct Noting;
 
 thread_local! {
@@ -60,7 +60,7 @@ impl Site {
         self
     }
 
-    /// The pairs Turbo gives for a script of this site.
+    /// The pairs that Turbo gives for a script of this site.
     fn pairs(&self, script: &str, extra: &[(&str, &str)]) -> Vec<(Vec<u8>, Vec<u8>)> {
         let root = self.www().to_string_lossy().replace('\\', "/");
         let mut pairs = vec![
@@ -220,7 +220,7 @@ fn the_sandbox() {
 }
 
 thread_local! {
-    /// The lines that print wrote, in the test of this thread.
+    /// The lines that print wrote in this thread.
     static PRINTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -228,8 +228,7 @@ fn keep_line(line: &str) {
     PRINTED.with(|lines| lines.borrow_mut().push(line.to_string()));
 }
 
-/// print writes at most max_print bytes in a request, counting each line with its start and its end: an empty line
-/// counted nothing, and a script that printed nothing in a loop filled the log until its time was over.
+/// print writes at most max_print bytes in a request, and empty lines count too.
 #[test]
 fn print_counts_every_line() {
     let site = Site::new();
@@ -242,8 +241,7 @@ fn print_counts_every_line() {
     assert!(PRINTED.with(|lines| lines.borrow().last().unwrap().contains("the rest is dropped")));
 }
 
-/// math.random gives another sequence for each request (seeded with its id, which Turbo makes at random): every
-/// request, of every site, got the same numbers.
+/// math.random gives another sequence for each request.
 #[test]
 fn random_differs_between_requests() {
     let site = Site::new();
@@ -262,8 +260,8 @@ fn random_differs_between_requests() {
     assert_eq!(first, again, "the same id, the same numbers");
 }
 
-/// What a script returns as its headers is counted as Turbo takes it (MAX_HEAD) before it is copied: a list with the
-/// same text of 1 MiB a hundred times was a copy of 100 MiB, out of the state's memory limit, and then a 500.
+/// The headers of a script are counted (MAX_HEAD) before they are copied: a list may have the same large text many
+/// times.
 #[test]
 fn headers_are_counted_before_they_are_copied() {
     let site = Site::new();
@@ -287,7 +285,7 @@ fn headers_are_counted_before_they_are_copied() {
 fn print_joins_only_what_it_writes() {
     let lua = Lua::new();
     let large = Value::String(lua.create_string("x".repeat(1 << 20)).unwrap());
-    // 200 times a text of 1 MiB: 200 MiB joined, before, of which 64 KiB at most were written
+    // 200 times a text of 1 MiB, of which 64 KiB at most are written
     let args = MultiValue::from_vec(vec![large; 200]);
     let (line, total) = print_line(&lua, &args, 100).unwrap();
     assert_eq!((line.len(), total), (101, 200 * (1 << 20) + 199), "the line is cut, its length counted whole");
@@ -301,7 +299,7 @@ fn errors_stay_in_the_worker() {
     site.script("err.lua", r#"error("boom: a secret")"#);
     let error = site.run("err.lua", &[], b"").unwrap_err();
     assert!(error.contains("boom") && error.contains("err.lua:1"), "{error}");
-    // Through the loop, as Turbo sees it: a 500 without the detail.
+    // Through the loop, as Turbo sees it: a 500 without the detail
     let mut input = Vec::new();
     write_request(&mut input, 42, &site.pairs("err.lua", &[]), b"").unwrap();
     let mut output = Vec::new();
@@ -395,7 +393,7 @@ fn time_is_limited() {
     );
 }
 
-/// The time is limited in every thread of Lua, were a script ever able to make one: the hook is the state's.
+/// The time is limited in every thread of Lua.
 #[test]
 fn time_is_limited_in_any_thread() {
     let lua = new_state(Config::default().memory_limit).unwrap();
@@ -408,9 +406,8 @@ fn time_is_limited_in_any_thread() {
     assert!(error.contains("time of the request is over"), "the main thread, after another: {error}");
 }
 
-/// The JIT is off: a state has no `jit` library, which is what turns it on when it is loaded (its compiled code doesn't
-/// call the hook of the time, and `time_is_limited` would never end). Looked at before the sandbox, which takes the
-/// global out whether the library was loaded or not.
+/// The JIT is off: its compiled code doesn't call the hook of the time. Looked at before the sandbox, which takes the
+/// global out in any case.
 #[test]
 fn the_jit_is_off() {
     let lua = new_state(Config::default().memory_limit).unwrap();
@@ -442,7 +439,7 @@ fn scripts_are_limited_and_kept() {
     let mut engine = LuaEngine::new(Config::default());
     site.script("changes.lua", "return 'one'");
     assert_eq!(site.run_with(&mut engine, &Capabilities::none(), "changes.lua", &[], b"").unwrap().body, b"one");
-    site.script("changes.lua", "return 'two!'"); // Another size: seen even within the same second
+    site.script("changes.lua", "return 'two!'"); // Another size
     assert_eq!(site.run_with(&mut engine, &Capabilities::none(), "changes.lua", &[], b"").unwrap().body, b"two!");
 }
 
@@ -491,7 +488,7 @@ fn a_client_cant_grant() {
     site.script("probe.lua", "return tostring(turbox.probe)");
     let capabilities = Capabilities::none().with(Probe);
     let mut engine = LuaEngine::new(Config::default());
-    // What a client sends arrives as HTTP_*: a header "DX-Grants" isn't DX_GRANTS.
+    // A header "DX-Grants" of the client arrives as HTTP_*
     let response = site.run_with(&mut engine, &capabilities, "probe.lua", &[("HTTP_DX_GRANTS", "probe")], b"").unwrap();
     assert_eq!(response.body, b"nil");
 }
@@ -526,8 +523,7 @@ fn the_examples() {
     assert!(upload.contains("Title: T") && upload.contains("f.txt") && upload.contains("3 bytes"), "{upload}");
 }
 
-/// A body larger than max_body is read, dropped and answered 413, without being kept: a worker kept every body up to
-/// 64 MiB, and dx-lua copied it again, beyond the memory of its states (v2.5 review X-2).
+/// A body larger than max_body is read, dropped and answered 413.
 #[test]
 fn a_body_larger_than_the_limit_is_413() {
     let site = Site::new();
@@ -546,8 +542,7 @@ fn a_body_larger_than_the_limit_is_413() {
     assert_eq!(read_response(&mut answers).unwrap().1.body, b"ok");
 }
 
-/// An escaped text counts in the memory of the state before it is made: it was made outside it, up to six times its
-/// length, as often as a script called it inside a pcall (v2.5 review X-6).
+/// An escaped text counts in the memory of the state before it is made.
 #[test]
 fn escapes_count_in_the_memory() {
     let site = Site::new();
@@ -568,8 +563,7 @@ fn escapes_count_in_the_memory() {
     );
 }
 
-/// A line of print names its site and the path of its script in the site: two scripts named the same, of two sites,
-/// couldn't be told apart (v2.5 review X-13).
+/// A line of print names its site and the path of its script.
 #[test]
 fn print_names_the_site_and_the_path() {
     let site = Site::new();
@@ -585,8 +579,7 @@ fn print_names_the_site_and_the_path() {
     );
 }
 
-/// The cache of scripts lets go of the one used least recently when it is full: emptied whole, a site with more scripts
-/// than the cache read them all again on every request (v2.5 review X-14).
+/// A full cache lets go of the script used least recently.
 #[test]
 fn the_cache_keeps_the_scripts_used_recently() {
     let site = Site::new();
@@ -605,9 +598,7 @@ fn the_cache_keeps_the_scripts_used_recently() {
     );
 }
 
-/// A script replaced by another file of the same size and date (written apart and renamed, keeping the date, as some
-/// deployments do) is read again: its inode changed (v2.5 review X-14), and on Windows its index (external review of
-/// v2.5.2, GGCH H-15.f), where the old code ran until the worker ended.
+/// A script replaced by another file of the same size and date is read again.
 #[test]
 fn a_script_replaced_by_another_file_is_read_again() {
     let site = Site::new();
@@ -623,9 +614,7 @@ fn a_script_replaced_by_another_file_is_read_again() {
     assert_eq!(site.run_with(&mut engine, &Capabilities::none(), "same.lua", &[], b"").unwrap().body, b"two");
 }
 
-/// A script written again in place, of the same size and with its date put back (as an archive is extracted over it),
-/// is read again: the time of its last change tells it (its ctime; on Windows, from the system), which no program sets
-/// (external review of v2.5.2, GGCH H-15.f).
+/// A script written again in place, with the same size and date, is read again.
 #[test]
 fn a_script_written_again_in_place_is_read_again() {
     use std::io::Write;
@@ -644,9 +633,7 @@ fn a_script_written_again_in_place_is_read_again() {
     assert_eq!(site.run_with(&mut engine, &Capabilities::none(), "same.lua", &[], b"").unwrap().body, b"two");
 }
 
-/// A script whose path, resolved again once it is open, isn't the one script() resolved inside the site isn't run: a
-/// folder of the site changed in between (a link put in its place) led out of it (external review of v2.5.2, GGCH
-/// H-15.f).
+/// A script whose path isn't the one resolved inside the site any more, once it is open, isn't run.
 #[test]
 fn a_script_whose_path_changed_while_it_was_opened_is_not_run() {
     let site = Site::new();
@@ -655,12 +642,12 @@ fn a_script_whose_path_changed_while_it_was_opened_is_not_run() {
     let mut engine = LuaEngine::new(Config::default());
     let resolved = std::fs::canonicalize(site.www().join("a.lua")).unwrap();
     assert!(engine.load(&resolved).unwrap().is_some());
-    // Not what it resolves to, as if it had changed: a "..", which a comparison of paths keeps (a "." it drops)
+    // A ".." is kept by a comparison of paths: as if it had changed
     let unresolved = site.www().join("d").join("..").join("a.lua");
     assert!(engine.load(&unresolved).unwrap().is_none());
 }
 
-/// The same, with a folder of the site that becomes a link out of it after its path was resolved.
+/// The same, with a folder of the site that becomes a link out of it.
 #[cfg(unix)]
 #[test]
 fn a_folder_that_becomes_a_link_out_of_the_site_is_not_followed() {
@@ -677,8 +664,7 @@ fn a_folder_that_becomes_a_link_out_of_the_site_is_not_followed() {
     assert!(engine.load(&resolved).unwrap().is_none());
 }
 
-/// A number in the answer, and in what print writes, is written as Lua writes it (tostring): one with decimals was
-/// refused as "not a text or a number", and print wrote 1e300 with its 301 digits (review of v2.5.0, DX-4).
+/// A number in the answer, and in what print writes, is written as tostring does.
 #[test]
 fn numbers_are_written_as_lua_writes_them() {
     let site = Site::new();
@@ -719,7 +705,7 @@ fn numbers_are_written_as_lua_writes_them() {
     assert!(lines[1] == format!("{start}nan") || lines[1] == format!("{start}-nan"), "{}", lines[1]);
 }
 
-/// A capability for the tests that panics.
+/// It panics.
 struct Panics;
 
 impl Capability for Panics {
@@ -734,8 +720,7 @@ impl Capability for Panics {
     }
 }
 
-/// A panic of Rust inside what a script calls isn't an error that the script catches: it reaches Rust, where it ends
-/// the worker. pcall caught it, and the script went on with the text of the panic (review of v2.5.0, DX-2).
+/// A panic of Rust isn't an error that a script catches: it ends the worker.
 #[test]
 fn a_panic_isnt_caught_by_a_script() {
     let site = Site::new();
@@ -747,7 +732,7 @@ fn a_panic_isnt_caught_by_a_script() {
     );
     let capabilities = Capabilities::none().with(Panics);
     for timeout in ["0", "30000"] {
-        // With a time, pcall and xpcall are the wrapped ones (PRELUDE)
+        // With a time, they are the wrapped ones (PRELUDE)
         let extra = [("DX_GRANTS", "panics"), ("DX_TIMEOUT_MS", timeout)];
         let run = std::panic::AssertUnwindSafe(|| {
             site.run_with(&mut LuaEngine::new(Config::default()), &capabilities, "panic.lua", &extra, b"")
@@ -758,15 +743,14 @@ fn a_panic_isnt_caught_by_a_script() {
     }
 }
 
-/// A pipe with the name of a script isn't a file: answered 404 at once. Opened as a file is, the worker waited for
-/// someone to write to it (review of v2.5.0, DX-5).
+/// A pipe with the name of a script is answered 404 at once.
 #[cfg(unix)]
 #[test]
 fn a_pipe_isnt_opened_as_a_script() {
     let site = Site::new();
     let made = std::process::Command::new("mkfifo").arg(site.www().join("pipe.lua")).status();
     if !made.map(|status| status.success()).unwrap_or(false) {
-        return; // Without mkfifo, or where the folder of the tests can't have a pipe
+        return; // Without mkfifo, or where the folder can't have a pipe
     }
     let (sender, receiver) = std::sync::mpsc::channel();
     let pairs = site.pairs("pipe.lua", &[]);
@@ -780,9 +764,8 @@ fn a_pipe_isnt_opened_as_a_script() {
     assert_eq!(answer.unwrap(), Response::empty(404));
 }
 
-/// `table.insert` with a position that isn't an integer of 1 to `#t + 1` is an error at once, with a time and without:
-/// LuaJIT moved the elements up to it in a loop of C that the hook doesn't stop, and a position of 2^31 (or -2^31) held
-/// the worker some 18 s past the time of its request (review of v2.5.1, RS-2). The other forms do what they did.
+/// `table.insert` with a position out of 1 to `#t + 1` is an error, with a time and without. The other forms do what
+/// they did.
 #[test]
 fn table_insert_out_of_its_bounds_is_an_error() {
     let site = Site::new();
@@ -819,11 +802,8 @@ fn table_insert_out_of_its_bounds_is_an_error() {
     }
 }
 
-/// `table.insert` into a table whose `#t` is large without its elements (30 keys at powers of two, from the largest:
-/// `#t` is 2^29) is
-/// stopped at the time of its request: a position of 1 is inside its bounds, and the move of LuaJIT, in C, held the
-/// worker for as long as it took (external review of v2.5.2, GGCH H-05). A long move into a table that has its elements
-/// moves them as the C did, raw.
+/// `table.insert` into a table whose `#t` is large without its elements (30 keys at powers of two) is stopped at the
+/// time of its request. A long move of a table that has them moves them raw, as the C does.
 #[test]
 fn table_insert_into_a_sparse_table_keeps_the_time() {
     let site = Site::new();
@@ -851,8 +831,7 @@ fn table_insert_into_a_sparse_table_keeps_the_time() {
     assert_eq!(String::from_utf8_lossy(&dense.body), "0,1,70000,70001");
 }
 
-/// A Content-Length that a script returns is dropped, in any case: the length is the body's, which the worker knows. One
-/// that wasn't it cut the answer, and the connection was closed (review of v2.5.1, RS-3).
+/// A Content-Length that a script returns is dropped, in any case.
 #[test]
 fn a_content_length_of_a_script_is_dropped() {
     let site = Site::new();

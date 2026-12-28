@@ -1,10 +1,6 @@
-# The Go that customNetHttp is made from (customNetHttp/UPSTREAM) against Go's releases: a newer Go of its series
-# brings fixes of net/http, which the fork only gets by being regenerated from it (customNetHttp/PATCHES.md), and a
-# series that Go no longer supports gets none. It runs on every push and pull request, every week and by hand; every
-# week and by hand it also looks for new vulnerabilities (govulncheck), which a week without pushes wouldn't see: of
-# Turbo's code as it is and, as govulncheck goes by package path and doesn't see the copies in customNetHttp, of the
-# packages of Go that customNetHttp is made from, with the Go of UPSTREAM. What fails is said in an annotation, as in
-# ci.yml.
+# Looks for a newer Go of the series of customNetHttp/UPSTREAM, whose fixes the fork only gets by being regenerated
+# (customNetHttp/PATCHES.md), on every push. Every week and by hand, it also looks for known vulnerabilities in Turbo, in
+# the packages of Go that customNetHttp copies and in the crates of dx/, and for newer versions of mlua and LuaJIT.
 name: Upstream Go
 
 on:
@@ -40,11 +36,10 @@ jobs:
           fi
           echo "customNetHttp is $pinned, the latest $series release"
       - name: The series of UPSTREAM still gets fixes
-        # Go fixes its two latest series: once UPSTREAM's is older, the step above stays green with nothing left to
-        # come for it, and the fork has to move to a supported one.
+        # Go fixes its two latest series: with an older one, the step above would stay green with nothing left to come
         run: |
           pinned="$(sed -n '1p' customNetHttp/UPSTREAM | tr -d '\r')"
-          python3 - "$pinned" releases.json <<'EOF' # The list that the step above downloaded
+          python3 - "$pinned" releases.json <<'EOF' # Downloaded by the step above
           import json, re, sys
           pinned, releases = sys.argv[1], json.load(open(sys.argv[2]))
           def series(version):
@@ -56,13 +51,12 @@ jobs:
               sys.exit('::error::%s is of a series that Go no longer fixes (it fixes %s): move customNetHttp to one of them (customNetHttp/PATCHES.md, "Updating to another Go version")' % (pinned, names))
           print("%s is of a series that Go still fixes (%s)" % (pinned, names))
           if series(pinned) == supported[0]:
-              # Fixed until the next series comes out: a warning ahead, as moving the fork takes time
+ # A warning ahead: moving the fork takes time
               print('::warning::%s is of the older series that Go fixes: it gets no fixes once the next one is out. Plan the move of customNetHttp to go%d.%d (customNetHttp/PATCHES.md, "Updating to another Go version")' % (pinned, *supported[1]))
           EOF
 
   rust:
-    # The workers of the mode dx (dx/Cargo.lock): advisories of RustSec for the crates they use, which a week without
-    # pushes wouldn't see, and newer versions of mlua and of LuaJIT (luajit-src), whose fixes come by updating them.
+    # The crates of dx/Cargo.lock
     name: Advisories and updates of the crates of dx/
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -78,14 +72,13 @@ jobs:
           bash ../.github/annotate.sh rustup toolchain install "$channel" --profile minimal
       - name: cargo deny check advisories
         working-directory: dx
-        # The version of cargo-deny that the advisories were last checked with by hand; a newer one, when it is needed
-        # to read the database, is put here.
+        # Put a newer one here when it is needed to read the database
         run: |
           bash ../.github/annotate.sh cargo install cargo-deny --locked --version 0.20.2
           bash ../.github/annotate.sh cargo deny check advisories
       - name: Newer mlua and luajit-src
         working-directory: dx
-        shell: bash # With pipefail: a cargo that fails isn't hidden by the tee after it
+        shell: bash # With pipefail, for the tee
         run: |
           bash ../.github/annotate.sh cargo update --dry-run --verbose | tee update.txt
           if grep -E 'Updating (mlua|mlua-sys|luajit-src) ' update.txt; then
@@ -121,8 +114,7 @@ jobs:
           bash .github/annotate.sh go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           bash .github/annotate.sh govulncheck ./...
       - name: govulncheck of the Go packages that customNetHttp is made from
-        # A program that uses the originals as Turbo uses its copies (the server of net/http with TLS and HTTP/2,
-        # net/http/cgi and mime/multipart), with the Go of UPSTREAM: what govulncheck finds in them, the fork has.
+        # A program that uses the originals as Turbo uses its copies: what govulncheck finds in them, the fork has
         run: |
           dir="$(mktemp -d)"
           cd "$dir"

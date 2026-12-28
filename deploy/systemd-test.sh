@@ -1,37 +1,15 @@
 #!/bin/bash
-# Test of the reference systemd unit (deploy/turbo.service) really installed,
-# to run on Linux with systemd before each release.
+# Installs the reference unit (deploy/turbo.service) as its comments say, checks it and removes it all.
 #
-# Usage, as root: deploy/systemd-test.sh <Turbo binary>
+# Usage, as root, on a Linux with systemd: deploy/systemd-test.sh <Turbo binary>
 #
-# It installs the unit as its comments say (the turbo user, the binary in
-# /usr/local/bin/turbo, the sites in /home/server with turbo.dev owned by root
-# and the credentials in /etc/turbo/credentials), starts it and checks: the
-# ports, the user and the capabilities of Turbo, that the panel doesn't accept
-# the default credentials, that a CGI inherits no capability and can't write
-# the binary or turbo.dev, the private /tmp, stopping with systemctl stop (a
-# CGI in progress ends and its response arrives whole), the restart after a
-# crash and the journal. At the end it uninstalls everything and checks that
-# nothing is left.
-#
-# It doesn't touch an existing installation: it refuses to start if the turbo
-# user, /usr/local/bin/turbo, /home/server, /etc/turbo, a turbo.service unit
-# or its drop-ins in any systemd folder already exist, or drop-ins for every
-# service (service.d), which would change what is tested. It needs curl,
-# openssl and ss. Ports 80 and 443 must be free. Where they aren't, it can run
-# in a network of its own, which has only localhost, and puts the unit in it:
+# It needs curl, openssl, ss and the ports 80 and 443 free, or a network of its own:
 #   sudo unshare --net bash -c 'ip link set lo up && exec bash deploy/systemd-test.sh <Turbo binary>'
+# It refuses to start if there is something of Turbo installed, or drop-ins for every service.
 #
-# With DXECHO=<dxecho binary> (internal/testtools/dxecho, built for Linux), it
-# also installs it as a worker of the mode dx, owned by root outside /home, as
-# the unit says, and checks that the worker gets no capability and that
-# systemctl stop ends it.
-#
-# With CERTBOT_WRAPPER=<folder> and CERTBOT_DOMAIN=<domain>, it also requests
-# from the panel a certificate for that domain with the certbot executable of
-# that folder, which is copied whole (for example, a wrapper of the apt Certbot
-# that points to a test CA, with its root certificate next to it): it checks
-# that Certbot works with NoNewPrivileges.
+# DXECHO=<dxecho binary> (internal/testtools/dxecho, for Linux) also tests a worker of the mode dx.
+# CERTBOT_WRAPPER=<folder> and CERTBOT_DOMAIN=<domain> also ask for a certificate with the certbot of that folder (for
+# example, one that points to a test CA).
 set -u
 
 SRC_BIN="${1:-}"
@@ -60,7 +38,7 @@ uninstall() {
 	userdel turbo 2>/dev/null
 	rm -f /usr/local/bin/turbo
 	rm -rf /etc/turbo
-	if [ -n "${DX_INSTALLED:-}" ]; then # Made by this run: without DXECHO, a folder of that name is someone else's
+	if [ -n "${DX_INSTALLED:-}" ]; then # Without DXECHO, a folder of that name is someone else's
 		rm -rf /opt/turbo-dx-test
 		check "folder of the worker" "$([ -e /opt/turbo-dx-test ] && echo exists || echo no)" "no"
 	fi
@@ -214,7 +192,7 @@ fi
 
 if [ -n "${CERTBOT_WRAPPER:-}" ]; then
 	echo "== Certbot with NoNewPrivileges ($CERTBOT_DOMAIN)"
-	# localhost has a certificate: the panel is used over HTTPS, with the credentials of /etc/turbo/credentials.
+	# localhost has a certificate: the panel is used over HTTPS
 	TOKEN="$(curl -sk --data "u=$PANEL_USER&p=$PANEL_PASSWORD" https://localhost/admin: | sed 's/^ok//')"
 	panel() { curl -sk -H "ok: $TOKEN" -o /dev/null -w '%{http_code}' --data "$1" "https://localhost/admin:inside:$2"; }
 	panel "s=$CERTBOT_DOMAIN&d=&a=1&z=tests@example.org" cfgC >/dev/null
@@ -235,11 +213,11 @@ echo "== systemd-analyze security"
 EXPOSURE_LINE="$(systemd-analyze security turbo --no-pager 2>/dev/null | tail -1)"
 echo "$EXPOSURE_LINE"
 EXPOSURE="$(echo "$EXPOSURE_LINE" | grep -oE '[0-9]+\.[0-9]+' | head -1)"
-# 1.7 with the reference unit (6.2 before its hardening): a change that loosens it shows here
+# 1.7 with the reference unit: a change that loosens it shows here
 check "exposure level at most 3.0" "$(awk -v e="${EXPOSURE:-99}" 'BEGIN { print (e + 0 <= 3.0) ? "ok" : e }')" "ok"
 
 echo "== Restart after a crash"
-[ "${PID:-0}" = 0 ] || kill -9 "$PID" # 0, the PID of a Turbo that isn't running, is every process of this test for kill
+[ "${PID:-0}" = 0 ] || kill -9 "$PID" # kill 0 would be every process of this test
 if [ -n "$WORKER_PID" ]; then # Its group goes with the cgroup of the unit when systemd restarts it
 	for _ in $(seq 50); do kill -0 "$WORKER_PID" 2>/dev/null || break; sleep 0.1; done
 	check "the worker after the crash of Turbo" "$(kill -0 "$WORKER_PID" 2>/dev/null && echo running || echo ended)" "ended"
@@ -254,11 +232,11 @@ check "answers" "$(curl -sk https://localhost/)" "hello-systemd"
 
 echo "== Stop"
 STOP_WORKER=""
-if [ -n "${DXECHO:-}" ]; then # A worker of the Turbo that runs now, for the stop to end: it starts with its first request
+if [ -n "${DXECHO:-}" ]; then # A worker for the stop to end: it starts with its first request
 	STOP_WORKER="$(curl -sk 'https://localhost/x.dx?pid=1' | sed -n 's/^PID=//p')"
 	check "a worker before the stop" "${STOP_WORKER:-none}" "[0-9]+"
 fi
-# With a CGI in progress (it takes 3 s): systemd sends SIGTERM only to Turbo (KillMode=mixed), which lets it end.
+# With a CGI in progress, which takes 3 s: Turbo lets it end
 SLOW_OUT="$(mktemp)"
 curl -sk https://localhost/x.slow >"$SLOW_OUT" &
 CURL_PID=$!

@@ -1,8 +1,7 @@
 package server
 
-// The tests of I26 of the review of v2.5.5: a host where the panel answers, which no site served, went to the wildcard of
-// another site once the one that it was under was deleted, or its folder went, and nothing said so until the next start: the
-// pages of that site shared the panel's origin.
+// A host of the panel that no site serves must not go to the wildcard of a site when another one is deleted: its pages
+// would share the panel's origin.
 
 import (
 	"errors"
@@ -23,8 +22,8 @@ type r255PanelAt struct {
 	logs                   *syncBuffer
 }
 
-// r255PanelOn makes the folders of the sites and has the panel answer only on host: with pa in PA, set from there. A folder
-// of a subdomain alone is that of a domain whose own @ went.
+// r255PanelOn makes the folders of the sites and has the panel answer only on host, set from there with pa in PA. A
+// folder of a subdomain alone is that of a domain without its own @.
 func r255PanelOn(t *testing.T, host string, pa string, folders ...string) *r255PanelAt {
 	t.Helper()
 	r255QuickPasswords(t)
@@ -49,7 +48,7 @@ func r255PanelOn(t *testing.T, host string, pa string, folders ...string) *r255P
 	}
 	p.base = startServer(t)
 	serverRequestLimits.CII.Store(1 << 40) // It asks more at once than a client may
-	p.token = login(t, p.base)             // On localhost: elsewhere, the default password doesn't sign in
+	p.token = login(t, p.base)             // Elsewhere, the default password doesn't sign in
 	p.logs = captureLog(t)
 	if pa != "" {
 		p.ask(200, "Panel hosts and networks saved", "setPA", "a", pa, "b", "Admin")
@@ -57,7 +56,7 @@ func r255PanelOn(t *testing.T, host string, pa string, folders ...string) *r255P
 	return p
 }
 
-// ask asks the panel for an action, and checks the code of its answer and that it has text.
+// ask asks the panel for an action, and checks the code and the text of its answer.
 func (p *r255PanelAt) ask(code int, text string, action string, values ...string) {
 	p.t.Helper()
 	form := url.Values{}
@@ -69,7 +68,7 @@ func (p *r255PanelAt) ask(code int, text string, action string, values ...string
 	}
 }
 
-// sharing are the warnings in the log of a site on a host where the panel answers, since the last call.
+// sharing are the warnings, since the last call, of a site on a host where the panel answers.
 func (p *r255PanelAt) sharing() (warned []string) {
 	for _, line := range strings.Split(p.logs.String(), "\n") {
 		if strings.Contains(line, "level=WARN") && strings.Contains(line, "where the panel answers") {
@@ -80,8 +79,8 @@ func (p *r255PanelAt) sharing() (warned []string) {
 	return warned
 }
 
-// I26: a site isn't deleted from the panel while another would then serve a host where the panel answers. Refused, it stays
-// as it was, with its files; and it is deleted once the panel has another host, or if no site would take that one.
+// A site isn't deleted while another one would then serve a host where the panel answers: refused, it keeps its files.
+// It can be once the panel has another host, or if no site would take that one.
 func TestR255_I26_WhatIsDeleted(t *testing.T) {
 	for _, c := range []struct {
 		host, pa        string
@@ -134,7 +133,7 @@ func TestR255_I26_WhatIsDeleted(t *testing.T) {
 	}
 }
 
-// I26: with another host for the panel, or without the wildcard that would take it, the site is deleted.
+// With another host for the panel, or without the wildcard that would take it, the site is deleted.
 func TestR255_I26_HowItIsDeletedThen(t *testing.T) {
 	p := r255PanelOn(t, "admin.example.com", "admin.example.com", "example.com", "other.test", "#", "#/#")
 	remove := []string{"s", "example.com", "d", "", "b", "Admin"}
@@ -157,8 +156,8 @@ func TestR255_I26_HowItIsDeletedThen(t *testing.T) {
 	}
 }
 
-// I26: a site that serves a host where the panel answers, as turbo.config or the disk may have it, is deleted: that is how
-// it is put right. If another one takes that host, the log says so.
+// A site that already serves a host of the panel, by turbo.config or by the disk, can be deleted: that puts it right.
+// If another one takes that host, the log says so.
 func TestR255_I26_OneThatSharesItAlready(t *testing.T) {
 	p := r255PanelOn(t, "panel.test", "panel.test", "other.test")
 	r255SiteFolders(t, p.dir, "/index.html", "panel.test", "#.test")
@@ -185,8 +184,8 @@ func TestR255_I26_OneThatSharesItAlready(t *testing.T) {
 	}
 }
 
-// I26: a site only kept, without its @, is forgotten once its folder is gone, with the subdomains that Turbo hasn't missed
-// yet: not while they keep a host where the panel answers from another site.
+// A site only kept, without its @, is forgotten with its subdomains once its folder is gone, but not while they keep a
+// host of the panel from another site.
 func TestR255_I26_OneOnlyKept(t *testing.T) {
 	p := r255PanelOn(t, "admin.example.com", "admin.example.com", "example.com/www", "#/#")
 	if err := os.RemoveAll(p.dir + "example.com"); err != nil {
@@ -212,7 +211,7 @@ func TestR255_I26_OneOnlyKept(t *testing.T) {
 	}
 }
 
-// I26: the panel may be given, while a site is being deleted, a host that this one keeps from another: the log says it.
+// If the panel is given, while a site is being deleted, a host that this one keeps from another, the log says so.
 func TestR255_I26_AHostSetMeanwhile(t *testing.T) {
 	p := r255PanelOn(t, "panel.other.test", "panel.other.test", "example.com", "other.test", "#/#")
 	rename := renameFile
@@ -227,7 +226,7 @@ func TestR255_I26_AHostSetMeanwhile(t *testing.T) {
 	}
 }
 
-// I26: nothing refuses that the folder of a site goes: the log says then, once, which site has the panel's host.
+// If the folder of a site goes by itself, the log says once which site has the panel's host.
 func TestR255_I26_AFolderThatGoes(t *testing.T) {
 	p := r255PanelOn(t, "admin.example.com", "admin.example.com", "example.com", "example.com/www", "other.test", "#/#")
 	look := func(when string, warnings int) {
@@ -269,7 +268,7 @@ func TestR255_I26_AFolderThatGoes(t *testing.T) {
 	look("with other sites near it instead", 1)
 }
 
-// I26: which site has the panel's host is looked at once the reload is done: one that comes may keep it as the one that goes.
+// Which site has the panel's host is looked at once the reload is done: a site that comes may keep it.
 func TestR255_I26_AFolderForAnother(t *testing.T) {
 	p := r255PanelOn(t, "panel.b.example.com", "panel.b.example.com", "b.example.com", "#/#")
 	r255Move(t, p.dir+"b.example.com", p.dir+"example.com")
@@ -284,8 +283,7 @@ func TestR255_I26_AFolderForAnother(t *testing.T) {
 	}
 }
 
-// I26: www.<site>, redirected to the site, goes to a wildcard that covers it once it isn't redirected: with the panel on
-// that name, it stays redirected.
+// www.<site>, redirected to the site, stays so while the panel is on that name and a wildcard would take it.
 func TestR255_I26_TheRedirectionOfWWW(t *testing.T) {
 	p := r255PanelOn(t, "www.example.com", "", "example.com", "#.example.com", "b.example.com", "b.example.com/www")
 	redirected := func(site, value string) []string { return []string{"s", site, "d", "", "a", value} }
@@ -300,7 +298,7 @@ func TestR255_I26_TheRedirectionOfWWW(t *testing.T) {
 	if answers := r255Answers(t, p.base, "/", "example.com", "www.example.com", "www.b.example.com"); answers != expected {
 		t.Errorf("%sexpected:\n%s", answers, expected)
 	}
-	withGlobalLock(func() { // As turbo.config says it: nothing in it is refused for this, the log warns
+	withGlobalLock(func() { // As in turbo.config, where the log only warns
 		if applied, message := siteSSLSettingCheckers["R"](true, "0", "example.com", ""); !applied {
 			t.Fatal("from turbo.config:", message)
 		}
@@ -313,9 +311,8 @@ func TestR255_I26_TheRedirectionOfWWW(t *testing.T) {
 	}
 }
 
-// I26: what the panel says before it deletes a site, or the redirection of its www, is what happens then, in many
-// configurations at random: whether a host of the panel that no site served has one, and which. And saying it changes
-// nothing.
+// What the panel says before it deletes a site, or the redirection of its www, is what happens then, in many random
+// configurations: whether a host of the panel that no site served gets one, and which. Saying it changes nothing.
 func TestR255_I26_WhatItSaysIsWhatHappens(t *testing.T) {
 	initForTest(t)
 	t.Cleanup(func() { panelAccess.Store(&panelAccessList{}) })

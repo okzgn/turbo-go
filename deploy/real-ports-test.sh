@@ -1,19 +1,12 @@
 #!/bin/bash
-# Integration test of Turbo with the real ports 80 and 443, to run on Linux
-# before each release.
+# Tests Turbo from outside on the real ports 80 and 443, on Linux, in a temporary folder.
 #
-# Usage: deploy/real-ports-test.sh [source folder]   (by default, this repository)
-#        TURBO_BIN=<binary> deploy/real-ports-test.sh   (tests that binary, for example one from release.sh)
+# Usage: deploy/real-ports-test.sh [source folder]   (this repository by default)
+#        TURBO_BIN=<binary> deploy/real-ports-test.sh
 #
-# It needs Go (except with TURBO_BIN), curl, openssl, ss and being able to give
-# the binary CAP_NET_BIND_SERVICE with "sudo -n setcap" (without a password).
-# Ports 80 and 443 must be free. Where they aren't, it can run in a network of
-# its own, which has only localhost:
+# It needs Go (without TURBO_BIN), curl, openssl, ss, "sudo -n setcap" and both ports free, or a network of its own:
 #   sudo unshare --net bash -c 'ip link set lo up && exec sudo -u "$SUDO_USER" env TURBO_BIN=<binary> bash deploy/real-ports-test.sh'
-# It builds the code, starts it in a temporary directory with a site and a
-# self-signed certificate, checks what is seen from outside and deletes it all
-# at the end. It exits with code 1 if a check fails. The checks this system
-# doesn't allow are marked SKIPPED, with the reason, and don't count as passed.
+# What this system doesn't allow to check is marked SKIPPED.
 set -u
 
 SRC="$(cd "${1:-$(dirname "$0")/..}" && pwd)"

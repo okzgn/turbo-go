@@ -1,8 +1,5 @@
 package server
 
-// The tests of the panel's findings of the review of v2.5 (_revision/INFORME_REVISION_4cb626c.md, block 1): each
-// failed before its fix.
-
 import (
 	"bytes"
 	"io"
@@ -19,8 +16,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// reviewPanelPost posts an action of the panel with the token tok and the extra headers, and returns its status (401 when
-// the answer asks to sign in again), its body and its headers.
+// reviewPanelPost posts an action of the panel with the token tok and the extra headers, and returns its status (401
+// when the answer asks to sign in again), its body and its headers.
 func reviewPanelPost(t *testing.T, base string, path string, tok string, headers map[string]string) (int, string, http.Header) {
 	t.Helper()
 	request, _ := http.NewRequest("POST", base+path, nil)
@@ -43,9 +40,9 @@ func reviewPanelPost(t *testing.T, base string, path string, tok string, headers
 	return response.StatusCode, string(body), response.Header
 }
 
-// V2.5 review S-2 (decision D5): with PA of networks only, the panel answers on the IP addresses and on localhost, so
-// a new site * (which serves the IP addresses), a new site localhost and a new alias localhost are refused from the
-// panel; those that turbo.config has are kept, and the log warns of them.
+// With PA of networks only, the panel answers on the IP addresses and on localhost, so a new site * (which serves the
+// IP addresses), a new site localhost and a new alias localhost are refused from the panel; those that turbo.config has
+// are kept, and the log warns of them.
 func TestV25R_S2_NetworksOnlyKeepsTheSitesOffThePanelsHosts(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -75,7 +72,7 @@ func TestV25R_S2_NetworksOnlyKeepsTheSitesOffThePanelsHosts(t *testing.T) {
 	if wildcard || aliased {
 		t.Errorf("after the refusals: site * %v, alias localhost %v", wildcard, aliased)
 	}
-	// Other names are still accepted
+	// Other names are accepted
 	if code, body, _ := post(base, "/admin:inside:addAlias?s=app.test&d=&a=other.test", tok); code != 200 {
 		t.Errorf("addAlias other.test: %d %q", code, body)
 	}
@@ -91,8 +88,8 @@ func TestV25R_S2_NetworksOnlyKeepsTheSitesOffThePanelsHosts(t *testing.T) {
 	}
 }
 
-// V2.5 review S-3: an action is checked against its session again once its body has arrived: one closed meanwhile
-// (Close every session, new credentials) applies nothing.
+// An action is checked against its session again once its body has arrived: one closed meanwhile (Close every session,
+// new credentials) applies nothing.
 func TestV25R_S3_ASessionClosedWhileTheBodyCameAppliesNothing(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -110,8 +107,8 @@ func TestV25R_S3_ASessionClosedWhileTheBodyCameAppliesNothing(t *testing.T) {
 	}
 }
 
-// V2.5 review S-5: a certificate isn't deleted while Certbot issues or renews it: its files would come back, or be put
-// in use without them.
+// A certificate isn't deleted while Certbot issues or renews it: its files would come back, or be put in use without
+// them.
 func TestV25R_S5_NoDeletionWhileCertbotWorks(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	t.Setenv("FAKE_CERTBOT_DELAY", "1500")
@@ -144,8 +141,7 @@ func TestV25R_S5_NoDeletionWhileCertbotWorks(t *testing.T) {
 	}
 }
 
-// V2.5 review S-6: the panel's errors are plain text, whatever their message starts with: the type is set before the
-// status, which fixes the headers (after it, the server guessed it from the text).
+// The panel's errors are plain text, whatever their message starts with: the type isn't guessed from the text.
 func TestV25R_S6_PanelErrorsArePlainText(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -154,7 +150,7 @@ func TestV25R_S6_PanelErrorsArePlainText(t *testing.T) {
 	server := &customNetHttp.Server{Handler: customNetHttp.HandlerFunc(func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
 		switch r.URL.Path {
 		case "/bad":
-			badReq(w, r, "<html><body>a message</body></html>")
+			badReq(w, "<html><body>a message</body></html>")
 		case "/large":
 			formRejected(w, r, &customNetHttp.MaxBytesError{Limit: 1})
 		}
@@ -173,8 +169,8 @@ func TestV25R_S6_PanelErrorsArePlainText(t *testing.T) {
 	}
 }
 
-// V2.5 review S-7: the folders of an upload are made inside its folder only: one removed meanwhile (with its site,
-// deleted during the upload) makes the upload fail, instead of making the site's folder again, empty.
+// The folders of an upload are made inside its folder only: one removed meanwhile (with its site, deleted during the
+// upload) makes the upload fail, instead of making the site's folder again.
 func TestV25R_S7_UploadFoldersOnlyInsideTheUploadFolder(t *testing.T) {
 	site := t.TempDir() + "/site/"
 	base := site + "upload/"
@@ -196,8 +192,8 @@ func TestV25R_S7_UploadFoldersOnlyInsideTheUploadFolder(t *testing.T) {
 	}
 }
 
-// V2.5 review S-8: what carries a session of the panel never reaches a CGI nor a worker: the "ok" header, which API
-// clients send with the token, as the session cookie.
+// What carries a session of the panel never reaches a CGI nor a worker: the "ok" header, which API clients send with
+// the token, as the session cookie.
 func TestV25R_S8_ThePanelsTokenDoesntReachScripts(t *testing.T) {
 	const token = "the-token-of-an-api-client"
 	dir := initForTest(t)
@@ -215,9 +211,9 @@ func TestV25R_S8_ThePanelsTokenDoesntReachScripts(t *testing.T) {
 	}
 }
 
-// V2.5 review S-9 (decision D9): what stops a certificate from being renewed needs the current password, as deleting
-// it: removing a site's e-mail, and changing the DNS adapter of a site (cfgA, or y of cfgC) or of the panel (y of
-// cfgPC). Setting an e-mail, or sending the adapter saved, doesn't.
+// What stops a certificate from being renewed needs the current password, as deleting it: removing a site's e-mail, and
+// changing the DNS adapter of a site (cfgA, or y of cfgC) or of the panel (y of cfgPC). Setting an e-mail, or sending
+// the adapter saved, doesn't.
 func TestV25R_S9_StoppingTheRenewalNeedsThePassword(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -226,7 +222,7 @@ func TestV25R_S9_StoppingTheRenewalNeedsThePassword(t *testing.T) {
 	asksForThePassword := func(code int, body string) bool { return code == 400 && strings.Contains(body, "current password") }
 	steps := []struct {
 		name, path string
-		password   bool // Whether it needs it
+		password   bool
 	}{
 		{"setting an e-mail", "/admin:inside:cfgE?s=localhost&d=&a=" + url.QueryEscape("admin@example.test"), false},
 		{"removing the e-mail", "/admin:inside:cfgE?s=localhost&d=&a=", true},
@@ -238,7 +234,7 @@ func TestV25R_S9_StoppingTheRenewalNeedsThePassword(t *testing.T) {
 		{"back to webroot", "/admin:inside:cfgA?s=localhost&d=&a=", true},
 		{"an adapter for the panel", "/admin:inside:cfgPC?a=1&y=dns-route53", true},
 	}
-	// T-5 (c): the adapter is taken as sent, as every cfg<KEY>: one that arrives URL-encoded isn't decoded again
+	// The adapter is taken as sent, as every cfg<KEY>: one that arrives URL-encoded isn't decoded again
 	if code, body, _ := post(base, "/admin:inside:cfgA?s=localhost&d=&a=dns%252Dxx&b=Admin", tok); code != 400 || !strings.Contains(body, "Invalid adapter") {
 		t.Errorf("an adapter that arrives as dns%%2Dxx: %d %q; expected it refused", code, body)
 	}
@@ -265,8 +261,8 @@ func TestV25R_S9_StoppingTheRenewalNeedsThePassword(t *testing.T) {
 	}
 }
 
-// V2.5 review S-10 (decision D10): the login gives the token in its body only to API clients: the panel's page (a
-// browser's request, with Sec-Fetch-Site) gets "ok" alone, and its session in the cookie, which its scripts can't read.
+// The login gives the token in its body only to API clients: the panel's page (a browser's request, with
+// Sec-Fetch-Site) gets "ok" alone, and its session in the cookie, which its scripts can't read.
 func TestV25R_S10_TheLoginTokenOnlyForAPIClients(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -296,15 +292,15 @@ func TestV25R_S10_TheLoginTokenOnlyForAPIClients(t *testing.T) {
 	if body, cookie := signIn(nil); !regexp.MustCompile(`^ok[0-9a-f]{64}$`).MatchString(body) || !cookie {
 		t.Errorf("an API client: %q, cookie %v; expected \"ok\" and the token", body, cookie)
 	}
-	// Second pass, P-2: a browser sends Sec-Fetch-Site only to a secure context; the page of a panel reached by HTTP
-	// on another host than localhost comes with its Origin alone, and got the token.
+	// A browser sends Sec-Fetch-Site only to a secure context: the page of a panel reached by HTTP on another host than
+	// localhost comes with its Origin alone.
 	if body, cookie := signIn(map[string]string{"Origin": "http://localhost"}); body != "ok" || !cookie {
 		t.Errorf("the panel's page by HTTP, with its Origin and no Sec-Fetch-Site: %q, cookie %v; expected \"ok\" and the cookie", body, cookie)
 	}
 }
 
 // reviewUpload uploads to localhost a body that write makes (the current password first), and returns its status (401
-// when the server asks to sign in again) and its answer. Its client waits for longer than others: write may take seconds.
+// when the server asks to sign in again) and its answer. Its client waits longer: write may take seconds.
 func reviewUpload(t *testing.T, base string, tok string, write func(form *multipart.Writer)) (int, string) {
 	t.Helper()
 	reader, writer := io.Pipe()
@@ -331,7 +327,7 @@ func reviewUpload(t *testing.T, base string, tok string, write func(form *multip
 	return response.StatusCode, string(body)
 }
 
-// V2.5 review S-3, for an upload (second pass, P-7): its session is checked again once its files have arrived.
+// The session of an upload is checked again once its files have arrived.
 func TestV25R_S3_AnUploadWhoseSessionClosedAppliesNothing(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -349,8 +345,7 @@ func TestV25R_S3_AnUploadWhoseSessionClosedAppliesNothing(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, P-3: an upload renews its session while its files arrive: one that took longer than a
-// session lasts idle was dropped, once whole, since the session is checked again at its end (S-3).
+// An upload renews its session while its files arrive: they may take longer than a session lasts idle.
 func TestV25R_P3_AnUploadKeepsItsSessionWhileItArrives(t *testing.T) {
 	dir := initForTest(t)
 	if ok, message := setting("RT", "30s"); !ok {
@@ -364,7 +359,7 @@ func TestV25R_P3_AnUploadKeepsItsSessionWhileItArrives(t *testing.T) {
 	code, body := reviewUpload(t, base, tok, func(form *multipart.Writer) {
 		file, _ := form.CreateFormFile("f", "site/index.html")
 		file.Write([]byte("up"))
-		time.Sleep(300 * time.Millisecond) // The request has arrived, and renewed its session as any other
+		time.Sleep(300 * time.Millisecond) // The request has arrived, and renewed its session
 		withGlobalLock(func() {
 			for key := range signedInTokens {
 				signedInTokens[key] = time.Now().Unix() + 1 // A second left of it, as after ten minutes of an upload
@@ -380,8 +375,7 @@ func TestV25R_P3_AnUploadKeepsItsSessionWhileItArrives(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, P-4: a site deleted while the files of an upload are written answers as a site that isn't
-// there, as one deleted once they are written: it answered 500, an error writing, and logged an error of the server.
+// A site deleted while the files of an upload are written answers as a site that isn't there.
 func TestV25R_P4_ASiteDeletedWhileAnUploadIsWritten(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)

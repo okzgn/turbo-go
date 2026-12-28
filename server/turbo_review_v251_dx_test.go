@@ -1,7 +1,6 @@
 package server
 
-// The tests of the findings about the worker of Lua (dx-lua 0.3.2) of the review of v2.5.1, with the real worker
-// (TURBO_DX_LUA, as the tests of turbo_dx_lua_test.go): each failed with dx-lua 0.3.1.
+// The worker of Lua (dx-lua, from 0.3.2), with the real worker as in turbo_dx_lua_test.go.
 
 import (
 	"bufio"
@@ -14,8 +13,7 @@ import (
 	"time"
 )
 
-// V2.5.1 review RS-3: a Content-Length that a script returns doesn't reach the client: the length is the body's. One
-// that wasn't it cut the answer (none of the body, or some of it) and closed the connection.
+// A Content-Length that a script returns doesn't reach the client: the length is the body's.
 func TestR251_RS3_TheContentLengthOfAScriptIsDropped(t *testing.T) {
 	dir, base := setupDXLua(t)
 	script := `return { headers = { ["Content-Length"] = REQUEST.params.cl, ["X-Test"] = "yes" }, body = "hello world" }`
@@ -28,7 +26,7 @@ func TestR251_RS3_TheContentLengthOfAScriptIsDropped(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-		// A second request on the same connection: it is answered, after the whole body of the first
+		// A second request on the same connection is answered, after the whole body of the first
 		_, _ = io.WriteString(conn, "GET /length.lua?cl="+length+" HTTP/1.1\r\nHost: localhost\r\n\r\nGET /hello.lua HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 		reader := bufio.NewReader(conn)
 		first, err := http.ReadResponse(reader, nil)
@@ -51,8 +49,8 @@ func TestR251_RS3_TheContentLengthOfAScriptIsDropped(t *testing.T) {
 	}
 }
 
-// V2.5.1 review RS-2: table.insert with a position out of 1 to #t + 1 is an error at once (500), and the worker
-// goes on: a position of 2^31 that a request gave held it some 18 s in a loop of C, past its time.
+// table.insert with a position out of 1 to #t + 1 is an error at once (500), and the worker goes on: a position of 2^31
+// would hold it in a loop of C, past its time.
 func TestR251_RS2_TableInsertFarAwayIsAnError(t *testing.T) {
 	dir, base := setupDXLua(t)
 	script := `local list = {} local position = tonumber(REQUEST.params.p) if position < 1 then position = 1 end

@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about the processes, the certificates and the limiter of the external review of v2.5.2
-// (GGCH): each failed before its fix.
-
 import (
 	"os"
 	"strings"
@@ -10,8 +7,7 @@ import (
 	"time"
 )
 
-// GGCH H-11: stop waits, within its time, for the start of a worker that its request gave up on, and that worker
-// ends: only the idle workers were ended, and Turbo could stop with one still starting, in a group of its own.
+// stop waits, within its time, for the start of a worker that its request gave up on, and that worker ends.
 func TestGGCH_H11_StopWaitsForAStartInFlight(t *testing.T) {
 	_, base := setupDX(t, dxVariant(t, "slowgreet-stop"))
 	if ok, message := setting("WT", "200ms"); !ok {
@@ -31,8 +27,7 @@ func TestGGCH_H11_StopWaitsForAStartInFlight(t *testing.T) {
 	}
 }
 
-// Review of v2.5.3 (B-2): a start that its request gave up on, still going when the wait of stop is over, is killed
-// then: a worker slower to greet than that wait (or that doesn't end when its input closes) went on after Turbo.
+// A start that its request gave up on, still going when the wait of stop is over, is killed then.
 func TestGGCH_H11_StopKillsAStartLeftAtItsEnd(t *testing.T) {
 	_, base := setupDX(t, dxVariant(t, "slowgreet-stubborn-stop"))
 	if ok, message := setting("WT", "200ms"); !ok {
@@ -86,8 +81,8 @@ func sameSiteInNewDirectory() {
 	siteSSLConfig["localhost"].email = "admin@new-directory.test"
 }
 
-// GGCH H-10: a retry of Certbot waiting when the sites directory changes (setM) doesn't run: it had the folders of the
-// directory left, and ran for a site of the same name of the new one, whose certificate went to the old folders.
+// A retry of Certbot waiting when the sites directory changes (setM) doesn't run: it has the folders of the directory
+// left, and the new one may have a site of the same name.
 func TestGGCH_H10_ARetryOfTheSitesDirectoryLeftIsDropped(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	initForTest(t)
@@ -105,8 +100,8 @@ func TestGGCH_H10_ARetryOfTheSitesDirectoryLeftIsDropped(t *testing.T) {
 	}
 }
 
-// GGCH H-10: an attempt of Certbot that ends after the sites directory changed isn't put in use there: its files went
-// to the folders of the directory left.
+// An attempt of Certbot that ends after the sites directory changed isn't put in use: its files are in the directory
+// left.
 func TestGGCH_H10_AnAttemptOfTheSitesDirectoryLeftIsNotApplied(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	t.Setenv("FAKE_CERTBOT_DELAY", "800")
@@ -125,9 +120,8 @@ func TestGGCH_H10_AnAttemptOfTheSitesDirectoryLeftIsNotApplied(t *testing.T) {
 	}
 }
 
-// Review of v2.5.3 (B-8): an attempt of Certbot of the sites directory left (setM) isn't that of the site of the same
-// name of the new one: "Create SSL" answered "being processed" and queued nothing (the result of that attempt isn't
-// applied), and "Delete SSL" was refused.
+// An attempt of Certbot of the sites directory left isn't that of the site of the same name of the new one: "Create
+// SSL" queues its own, and "Delete SSL" isn't refused.
 func TestGGCH_H10_AnAttemptOfTheDirectoryLeftIsNotTheSites(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	initForTest(t)
@@ -147,9 +141,8 @@ func TestGGCH_H10_AnAttemptOfTheDirectoryLeftIsNotTheSites(t *testing.T) {
 	}
 }
 
-// GGCH H-10: when Turbo stops, the attempt of Certbot in progress is cancelled and waited for, and none starts any
-// more: one could start during the wait of the requests, and Turbo could stop in the middle of putting a certificate in
-// place.
+// When Turbo stops, the attempt of Certbot in progress is cancelled and waited for, and none starts any more, so that
+// Turbo doesn't stop in the middle of putting a certificate in place.
 func TestGGCH_H10_StoppingCancelsAndWaitsForCertbot(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	t.Setenv("FAKE_CERTBOT_DELAY", "20000")
@@ -167,8 +160,7 @@ func TestGGCH_H10_StoppingCancelsAndWaitsForCertbot(t *testing.T) {
 	if elapsed := time.Since(began); elapsed > 12*time.Second {
 		t.Errorf("waiting for the Certbot cancelled took %v", elapsed)
 	}
-	// Straight to startCertbot (review of v2.5.3, B-9): "C" doesn't reach it after the attempt cancelled, which left
-	// certificate.failed, and found nothing started without certbotStopping too
+	// Straight to startCertbot: after the attempt cancelled, "C" finds certificate.failed and doesn't reach it
 	globalMutex.Lock()
 	busy := currentCertDomain
 	startCertbot("localhost", func() (certbotJob, bool) { return certbotJob{}, false }, func(interface{}) {})
@@ -183,8 +175,7 @@ func TestGGCH_H10_StoppingCancelsAndWaitsForCertbot(t *testing.T) {
 	}
 }
 
-// Review of v2.5.3 (B-1): stopping Certbot and waiting for it don't take the global lock, which a slow disk may hold
-// (the renames of hardUpload, a certificate read): shutdown waited for it, and a second signal had nothing to end.
+// Stopping Certbot and waiting for it don't take the global lock, which a slow disk may hold.
 func TestGGCH_H10_StoppingCertbotTakesNoGlobalLock(t *testing.T) {
 	initForTest(t)
 	done := make(chan struct{})
@@ -203,10 +194,8 @@ func TestGGCH_H10_StoppingCertbotTakesNoGlobalLock(t *testing.T) {
 	<-done
 }
 
-// GGCH H-10: a subdomain whose certificate Turbo issued in the folder of its domain (v2.3, before each site had its own)
-// gets a folder of its own before an attempt of the domain empties that folder, and is renewed after it: the attempt
-// took its lineage, and the subdomain was renewed no more. It got its folder at the pass of the renewals (review of
-// v2.5.3), and an issuance of the domain by hand before the pass (after the start, or after setM) still took it.
+// A subdomain whose certificate Turbo v2.3 issued in the folder of its domain gets a folder of its own before an
+// attempt of the domain empties that folder, and is renewed after it.
 func TestGGCH_H10_ALineageInTheFolderOfTheDomainMovesOn(t *testing.T) {
 	logf := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -238,13 +227,13 @@ func TestGGCH_H10_ALineageInTheFolderOfTheDomainMovesOn(t *testing.T) {
 	}
 }
 
-// GGCH H-12: an entry of the limiter that cleanIPReferences forgets is marked gone, holding its mutex, and a request
-// that had taken it counts in a new one: the count, or the block of 5 s it set, went to an entry no longer in the map.
+// An entry of the limiter that cleanIPReferences forgets is marked gone, holding its mutex, and a request that had
+// taken it counts in a new one.
 func TestGGCH_H12_AForgottenEntryIsNotCountedIn(t *testing.T) {
 	initForTest(t)
 	r250KeepLimits(t)
 	client := clientOf("198.51.100.77:1234")
-	perIPRejected(client, true)
+	perIPRejected(client)
 	old := limiterReference(client.key)
 	old.mutex.Lock()
 	old.windowStart = monotonicNow() - 2*serverRequestLimits.CIL.Load()
@@ -257,7 +246,7 @@ func TestGGCH_H12_AForgottenEntryIsNotCountedIn(t *testing.T) {
 	if !gone {
 		t.Fatal("the entry forgotten isn't marked gone")
 	}
-	perIPRejected(client, true)
+	perIPRejected(client)
 	fresh := limiterReference(client.key)
 	old.mutex.Lock()
 	after := old.requestCount
@@ -267,8 +256,7 @@ func TestGGCH_H12_AForgottenEntryIsNotCountedIn(t *testing.T) {
 	}
 }
 
-// GGCH H-12: the line of turbo.denials of a block of an entry that a client shares with its network names the
-// network: it named the client that happened to reach the limit.
+// The line of turbo.denials of a block of an entry that a client shares with its network names the network.
 func TestGGCH_H12_ASharedBlockNamesItsNetwork(t *testing.T) {
 	dir := initForTest(t)
 	r250KeepLimits(t)

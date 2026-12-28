@@ -1,11 +1,5 @@
 package server
 
-// T02 (N2, N16 order, N17, N42): setM always reads the target's turbo.config
-// again, checks the password before reading anything, doesn't overlap with the
-// periodic reload, doesn't bounce through the pointer of the start directory
-// and, with D14 (a), without a turbo.config in the target keeps the settings
-// in use.
-
 import (
 	"net/url"
 	"os"
@@ -29,8 +23,8 @@ func setM(t *testing.T, base, tok, dir, password string) (int, string) {
 	return code, body
 }
 
-// N2: setM to a copy of the directory whose turbo.config has the same date
-// applies its configuration: the CGI runs and HTTPS stays on.
+// setM to a copy of the directory whose turbo.config has the same date applies its configuration: the CGI runs and
+// HTTPS stays on.
 func TestN02_SetMToCopyWithSameDate(t *testing.T) {
 	dir := initForTest(t)
 	cfg := `{"^":{"v":"2"},"localhost":{"":{"-":{"index.html":"1"},"?":{"cgi":"` + filepath.ToSlash(toolPath("cgiecho")) + `"},"!":{"S":"1"}}},".":{"CII":"90"}}`
@@ -61,7 +55,7 @@ func TestN02_SetMToCopyWithSameDate(t *testing.T) {
 	}
 }
 
-// N2: the same directory written another way is "unchanged".
+// The same directory written another way is "unchanged".
 func TestN02_SetMSameDirOtherSpelling(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -77,8 +71,8 @@ func TestN02_SetMSameDirOtherSpelling(t *testing.T) {
 	}
 }
 
-// N16: with a wrong current password, setM doesn't read the target: it answers
-// "Wrong current password", not the error of its turbo.config.
+// With a wrong current password, setM doesn't read the target: it answers "Wrong current password", not the error of
+// its turbo.config.
 func TestN16_SetMChecksPasswordFirst(t *testing.T) {
 	initForTest(t)
 	other := filepath.ToSlash(t.TempDir()) + "/"
@@ -90,8 +84,7 @@ func TestN16_SetMChecksPasswordFirst(t *testing.T) {
 	}
 }
 
-// N42: setM while the periodic reload runs in a loop: the final state is that
-// of the last target, without -race warnings.
+// setM while the periodic reload runs in a loop: the final state is that of the last target, without -race warnings.
 func TestN42_SetMDuringReload(t *testing.T) {
 	dirA := initForTest(t)
 	loadConfig(t, dirA, `{"^":{"v":"2"},".":{"CII":"81"}}`)
@@ -133,9 +126,8 @@ func TestN42_SetMDuringReload(t *testing.T) {
 	}
 }
 
-// N42: a setM that comes while a periodic reload goes through the previous
-// directory waits for it to end: the reload doesn't then activate the sites of
-// the previous directory over the configuration of the new one.
+// A setM that comes while a periodic reload goes through the previous directory waits for it to end, or the reload
+// would activate the sites of that directory over the configuration of the new one.
 func TestN42_SetMWaitsForReload(t *testing.T) {
 	dirA := initForTest(t)
 	loadConfig(t, dirA, `{"^":{"v":"2"},".":{"CII":"81"}}`)
@@ -173,7 +165,7 @@ func TestN42_SetMWaitsForReload(t *testing.T) {
 	}
 }
 
-// N17: going back to the start directory when it has a pointer: it stays there.
+// Going back to the start directory when it has a pointer: it stays there.
 func TestN17_SetMBackToStartWithPointer(t *testing.T) {
 	dirA := initForTest(t)
 	dirB := filepath.ToSlash(t.TempDir()) + "/"
@@ -194,7 +186,7 @@ func TestN17_SetMBackToStartWithPointer(t *testing.T) {
 	if got := sitesDir.Get(); !sameDir(got, dirA) {
 		t.Errorf("after going back to A, the directory is %q (it bounced through the pointer)", got)
 	}
-	updateSettings(true) // The periodic reload doesn't follow it either
+	updateSettings(true) // The periodic reload doesn't follow it
 	if got := sitesDir.Get(); !sameDir(got, dirA) {
 		t.Errorf("after the reload, the directory is %q", got)
 	}
@@ -206,9 +198,8 @@ func TestN17_SetMBackToStartWithPointer(t *testing.T) {
 	}
 }
 
-// D14 (a): a target without turbo.config keeps PA, the limits, the
-// credentials and the lists in use; one with turbo.config is applied whole and
-// the response says what changes.
+// A target without turbo.config keeps PA, the limits, the credentials and the lists in use; one with turbo.config is
+// applied whole and the response says what changes.
 func TestN17_SetMKeepsOrReportsSettings(t *testing.T) {
 	dir := initForTest(t)
 	loadConfig(t, dir, `{"^":{"v":"2"},"@":{"203.0.113.9":"`+strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)+`"},".":{"PA":"127.0.0.0/8","CII":"83","U":"Other"}}`)
@@ -256,8 +247,7 @@ func loginAs(t *testing.T, base, user, password string) string {
 	return strings.TrimPrefix(body, "ok")
 }
 
-// setupTwoDirs leaves A with a cgi preprocessor and PA, and B with x.cgi and the
-// given turbo.config ({B} is its path).
+// setupTwoDirs leaves A with a cgi preprocessor and PA, and B with x.cgi and the given turbo.config ({B} is its path).
 func setupTwoDirs(t *testing.T, targetConfig string) (string, string, string) {
 	t.Helper()
 	dirA := initForTest(t)
@@ -271,9 +261,8 @@ func setupTwoDirs(t *testing.T, targetConfig string) (string, string, string) {
 	return dirA, dirB, base
 }
 
-// N63: setM to a directory whose turbo.config can't be applied (a pointer to
-// itself, an invalid schema) is rejected before changing anything: it never
-// leaves the target's sites without their preprocessors.
+// setM to a directory whose turbo.config can't be applied (a pointer to itself, an invalid schema) is rejected before
+// changing anything.
 func TestN63_SetMToUnusableConfig(t *testing.T) {
 	for name, cfg := range map[string]string{
 		"selfpointer": `{"^":{"v":"2"},".":{"M":"{B}"}}`,
@@ -299,9 +288,8 @@ func TestN63_SetMToUnusableConfig(t *testing.T) {
 	}
 }
 
-// N65: setM to B, whose turbo.config only points to C, which has no
-// turbo.config: as with a direct setM to C, the settings in use (PA and the
-// lists) are kept.
+// setM to B, whose turbo.config only points to C, which has no turbo.config: as with a direct setM to C, the settings
+// in use (PA and the lists) are kept.
 func TestN65_SetMPointerToDirWithoutConfig(t *testing.T) {
 	dirA := initForTest(t)
 	loadConfig(t, dirA, `{"^":{"v":"2"},".":{"PA":"localhost,127.0.0.0/8","CII":"77"},"_":{"~":"-t-"}}`)
@@ -327,8 +315,7 @@ func TestN65_SetMPointerToDirWithoutConfig(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, F3: setM to a folder that can be crossed but not listed is refused before anything changes.
-// Before, the settings in use were emptied and the reload then failed: no site answered until "M" was set back.
+// setM to a folder that can be crossed but not listed is refused before anything changes.
 func TestRL_F3_SetMUnlistableDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a folder that can be crossed but not listed is a Unix permission")
@@ -374,10 +361,9 @@ func withM(config string, dir string) string {
 	return strings.Replace(config, `{"^":{"v":"2"},`, `{"^":{"v":"2"},".":{"M":"`+dir+`"},`, 1)
 }
 
-// Production review, M-06: the whole chain of "M" is checked before anything is applied. A whole turbo.config whose
-// "M" names a directory that doesn't exist (a disk not mounted yet) is invalid: Turbo doesn't start with it, and a
-// reload keeps the configuration in use. Before, it was applied in the start directory, every site was left without
-// its folder, and saving wrote that directory as "M".
+// The whole chain of "M" is checked before anything is applied. A whole turbo.config whose "M" names a directory that
+// doesn't exist (a disk not mounted yet) is invalid: Turbo doesn't start with it, and a reload keeps the configuration
+// in use.
 func TestRP_M06_WholeConfigWithMissingM(t *testing.T) {
 	missing := filepath.ToSlash(t.TempDir()) + "/not-mounted/"
 	dir := initForTest(t)
@@ -397,9 +383,8 @@ func TestRP_M06_WholeConfigWithMissingM(t *testing.T) {
 	}
 }
 
-// Production review, M-06: setM to a directory whose turbo.config leads, through its own "M", to a turbo.config that
-// can't be used, or back to itself, is refused before anything changes. Before, it answered 200 with "could not be
-// applied", and the sites were left with the defaults.
+// setM to a directory whose turbo.config leads, through its own "M", to a turbo.config that can't be used, or back to
+// itself, is refused before anything changes.
 func TestRP_M06_SetMChecksTheWholeChain(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -425,9 +410,9 @@ func TestRP_M06_SetMChecksTheWholeChain(t *testing.T) {
 	}
 }
 
-// Production review, M-06: a sites directory that exists but can't be listed (permissions that only let it be
-// crossed) is found out before anything is applied: setM refuses it, and a reload of a whole turbo.config whose "M"
-// names it keeps the configuration in use.
+// A sites directory that exists but can't be listed (permissions that only let it be crossed) is found out before
+// anything is applied: setM refuses it, and a reload of a whole turbo.config whose "M" names it keeps the configuration
+// in use.
 func TestRP_M06_UnlistableDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a directory that can't be listed: Unix, and not as root")

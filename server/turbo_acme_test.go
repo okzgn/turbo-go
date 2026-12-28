@@ -1,9 +1,7 @@
 package server
 
-// T46 (I1): a site's ACME challenge (/.well-known/acme-challenge/<token>,
-// with its file in @) is served as is, without rewrites or redirects (W, R,
-// HTTPS), so that Certbot can validate even if the site has a front
-// controller or redirects. If the file doesn't exist, nothing changes.
+// A site's ACME challenge (/.well-known/acme-challenge/<token>, with its file in @) is served as is, without rewrites
+// or redirects (W, R, HTTPS), so that Certbot can validate the site. If the file doesn't exist, nothing changes.
 
 import (
 	"os"

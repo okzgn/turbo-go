@@ -1,8 +1,5 @@
 package server
 
-// Review of 6046dbe (R6), O-5: the address of a client is read once per request for its IP and for its key in the
-// limiter. Before, it was written as text and read again: three times per request.
-
 import (
 	"testing"
 )
@@ -13,8 +10,8 @@ var clientAddresses = []string{
 	"", "garbage", ":80", "[", "1.2.3.4:", "0.0.0.0:0", "[::]:0",
 }
 
-// R6 O-5: clientOf gives what ipAddr and limiterKey gave one after the other, for the addresses of a connection and
-// for what isn't one.
+// clientOf reads the address once and gives what ipAddr and limiterKey give, for the addresses of a connection and for
+// what isn't one.
 func TestR6_O5_ClientOf(t *testing.T) {
 	for address, expected := range map[string]clientAddress{
 		"203.0.113.7:40000":          {"203.0.113.7", "203.0.113.7"},
@@ -37,8 +34,8 @@ func TestR6_O5_ClientOf(t *testing.T) {
 	}
 }
 
-// R6 O-5: the limits of a request within them cost one text for an IPv4 client, its IP, and two for an IPv6 one,
-// its IP and its /64.
+// The limits of a request within them allocate one text for an IPv4 client, its IP, and two for an IPv6 one, its IP and
+// its /64.
 func TestR6_O5_LimitsReadTheAddressOnce(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector allocates on its own")
@@ -53,7 +50,7 @@ func TestR6_O5_LimitsReadTheAddressOnce(t *testing.T) {
 	}
 }
 
-// R6 O-5: for any text, clientOf is ipAddr and limiterKey of it.
+// For any text, clientOf is ipAddr and limiterKey of it.
 func FuzzClientAddress(f *testing.F) {
 	for _, address := range clientAddresses {
 		f.Add(address)

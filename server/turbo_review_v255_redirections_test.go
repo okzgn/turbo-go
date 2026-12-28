@@ -1,8 +1,6 @@
 package server
 
-// The tests of B23 of the review of v2.5.5: a redirection to only a domain gets after it what was asked for, the path and
-// the query. Whether a target was only a domain was decided once its values were in their places, and a "?" that was left
-// with nothing after it didn't count: the visitor went to another page, with parameters that the target leaves out.
+// A redirection to only a domain gets after it what was asked for, the path and the query.
 
 import (
 	"os"
@@ -11,8 +9,8 @@ import (
 	"testing"
 )
 
-// B23: what is written after the domain tells whether a target is only a domain, and not what its values give for a
-// request. In a text and in an expression, and the same once turbo.config is saved and read again.
+// What is written after the domain tells whether a target is only a domain, and not what its values give for a request:
+// in a text and in an expression, and the same once turbo.config is saved and read again.
 func TestR255_B23_OnlyADomainIsWhatIsWritten(t *testing.T) {
 	dir := initForTest(t)
 	serverRequestLimits.CII.Store(1 << 40) // It asks more at once than a client may
@@ -59,7 +57,7 @@ func TestR255_B23_OnlyADomainIsWhatIsWritten(t *testing.T) {
 		}
 	}
 	check("")
-	if !saveDefaultConfig() { // Takes the locks itself (T20)
+	if !saveDefaultConfig() { // Takes the locks itself
 		t.Fatal("turbo.config couldn't be saved")
 	}
 	saved, err := os.ReadFile(dir + configFileName)

@@ -1,8 +1,7 @@
 package server
 
-// Review of 6046dbe (R6), O-11: precompressed files. A site with the setting "Z" on answers the request of a file
-// with the file.br or file.gz that is next to it, when the request accepts it. Off, as every site is until someone
-// turns it on, nothing changes.
+// Precompressed files: a site with the setting "Z" on answers the request of a file with the file.br or file.gz that is
+// next to it, when the request accepts it.
 
 import (
 	"io"
@@ -15,7 +14,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// R6 O-11: what a request accepts, by its Accept-Encoding.
+// What a request accepts, by its Accept-Encoding.
 func TestR6_O11_AcceptedEncodings(t *testing.T) {
 	for _, c := range []struct {
 		header        []string
@@ -28,7 +27,7 @@ func TestR6_O11_AcceptedEncodings(t *testing.T) {
 		{[]string{"*"}, "br", "gzip"}, {[]string{"*;q=0"}, "", ""}, {[]string{"gzip;q=0, *"}, "br", ""}, {[]string{"*;q=0.2, gzip"}, "gzip", "br"},
 		{[]string{"GZIP ; Q=0.8 , BR"}, "br", "gzip"}, {[]string{" gzip\t;\tq = 0.8"}, "gzip", ""},
 		{[]string{"gzip", "br;q=0.9"}, "gzip", "br"}, {[]string{"gzip, gzip;q=0"}, "", ""}, {[]string{"br;q=1., gzip;q=0.999"}, "br", "gzip"},
-		// What isn't written as it should be isn't accepted: the file is served as it is
+		// What isn't written as it should be isn't accepted
 		{[]string{"gzip;q=1.5"}, "", ""}, {[]string{"gzip;q=0.0001"}, "", ""}, {[]string{"gzip;level=9"}, "", ""}, {[]string{"gzip;q="}, "", ""},
 		{[]string{"gzip;q=.5"}, "", ""}, {[]string{"gzip;q=0,5"}, "", ""}, {[]string{"gzip;q=-1"}, "", ""}, {[]string{"x-gzip, brotli"}, "", ""},
 	} {
@@ -38,8 +37,8 @@ func TestR6_O11_AcceptedEncodings(t *testing.T) {
 	}
 }
 
-// R6 O-11: for any header, the encodings are those two or none, without repeating one; a header is read the same
-// in other capitals, as one line or as several, and with another encoding after it.
+// For any header, the encodings are those two or none, without repeating one; a header is read the same in other
+// capitals, as one line or as several, and with another encoding after it.
 func FuzzAcceptEncoding(f *testing.F) {
 	for _, header := range []string{"gzip, br", "br;q=0, gzip", "*;q=0.2, gzip", "gzip;q=1.5", "GZIP ; Q=0.8 , BR", "", ",,;q=;", "gzip;q=0.5;q=1", "br\x00, gzip"} {
 		f.Add(header)
@@ -69,8 +68,8 @@ func FuzzAcceptEncoding(f *testing.F) {
 	})
 }
 
-// precompressedSite leaves z.test with files and variants of every kind, and returns its handler and how to turn
-// its setting on and off.
+// precompressedSite leaves z.test with files and variants of every kind, and returns its handler and how to turn its
+// setting on and off.
 func precompressedSite(t *testing.T) (dir string, get func(method, uri string, headers ...string) *responseRecorder, set func(value string)) {
 	t.Helper()
 	dir = initForTest(t)
@@ -113,8 +112,8 @@ func precompressedSite(t *testing.T) (dir string, get func(method, uri string, h
 	return dir, get, set
 }
 
-// R6 O-11: with the setting off, a request that accepts br gets the file as it is, as it always did; and the setting
-// is turned on and off by its validator, for a site that exists.
+// With the setting off, a request that accepts br gets the file as it is; and the setting is turned on and off by its
+// validator, for a site that exists.
 func TestR6_O11_OffNothingChanges(t *testing.T) {
 	_, get, set := precompressedSite(t)
 	plain := get("GET", "/a.css")
@@ -143,7 +142,7 @@ func TestR6_O11_OffNothingChanges(t *testing.T) {
 	}
 }
 
-// R6 O-11: with the setting on, who gets a variant and who gets the file.
+// With the setting on, who gets a variant and who gets the file.
 func TestR6_O11_VariantsAndWhoGetsThem(t *testing.T) {
 	dir, get, set := precompressedSite(t)
 	set("1")
@@ -205,7 +204,7 @@ func TestR6_O11_VariantsAndWhoGetsThem(t *testing.T) {
 	// A range is of the file as it is, which isn't the response that the ETag of the variant names: the whole file
 	check(get("GET", "/a.css", "Accept-Encoding", "br", "If-Range", brotli.header.Get("Etag"), "Range", "bytes=0-3"), expectation{200, "body { margin: 0 }", "", "", "a range with If-Range and the ETag of the variant"})
 
-	// A URL that ends in /index.html keeps its own treatment, whatever it is
+	// A URL that ends in /index.html keeps its own treatment, whatever the setting
 	set("0")
 	before := get("GET", "/dir/index.html", "Accept-Encoding", "br")
 	set("1")
@@ -265,8 +264,8 @@ func TestR6_O11_VariantsAndWhoGetsThem(t *testing.T) {
 	}
 }
 
-// R6 O-11: the setting is saved in turbo.config and read from it, stays with a site whose folder goes and comes
-// back, is of each subdomain, and the panel gets it and changes it with cfgZ.
+// The setting is saved in turbo.config and read from it, stays with a site whose folder goes and comes back, is of each
+// subdomain, and the panel gets it and changes it with cfgZ.
 func TestR6_O11_TheSettingSavedAndFromThePanel(t *testing.T) {
 	dir, get, _ := precompressedSite(t)
 	os.MkdirAll(dir+"z.test/sub/@", 0755)
@@ -325,7 +324,7 @@ func TestR6_O11_TheSettingSavedAndFromThePanel(t *testing.T) {
 		t.Errorf("after the folder came back: %q; expected the setting kept", back.body.String())
 	}
 
-	// Through the network, as a client that asks for gzip itself gets it: the bytes of the variant, with their length
+	// Through the network, a client that asks for gzip itself gets the bytes of the variant, with their length
 	request, _ := http.NewRequest("GET", base+"/a.css", nil)
 	request.Host = "z.test"
 	request.Header.Set("Accept-Encoding", "gzip")

@@ -1,7 +1,5 @@
 package server
 
-// B9 (H17-H21): the API does what its specification says.
-
 import (
 	"net/url"
 	"os"
@@ -12,8 +10,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// H17 (D7): R (www → root) and W (root → www) are set at the root of the
-// site, which is where they apply; on a subdomain they are rejected.
+// R (www → root) and W (root → www) are set at the root of the site, where they apply; on a subdomain they are
+// rejected.
 func TestB9_RootRedirectsOnlyAtRoot(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/www/@", 0755)
@@ -34,8 +32,7 @@ func TestB9_RootRedirectsOnlyAtRoot(t *testing.T) {
 	}
 }
 
-// H18 (D8): "Create SSL" with the issuance in progress answers 202 with the
-// wait JSON, not 400.
+// "Create SSL" with the issuance in progress answers 202 with the wait JSON.
 func TestB9_CertificateWaitIs202(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	initForTest(t)
@@ -51,7 +48,7 @@ func TestB9_CertificateWaitIs202(t *testing.T) {
 	}
 }
 
-// H19: with RT = 0 (no limit), RHT accepts any value in its range.
+// With RT = 0 (no limit), RHT accepts any value in its range.
 func TestB9_RHTWithoutRT(t *testing.T) {
 	initForTest(t)
 	previous := *serverTimeLimits.Load()
@@ -66,7 +63,7 @@ func TestB9_RHTWithoutRT(t *testing.T) {
 	}
 }
 
-// H20: "Delete SSL" deletes the certificate files whatever they hold: those of more than 75 days were kept.
+// "Delete SSL" deletes the certificate files whatever they hold.
 func TestB9_DeleteOldCertificate(t *testing.T) {
 	dir := initForTest(t)
 	for _, name := range []string{"fullchain.pem", "privkey.pem"} {
@@ -82,15 +79,13 @@ func TestB9_DeleteOldCertificate(t *testing.T) {
 	}
 }
 
-// H21: every text parameter goes through the character replacement (§2.1),
-// also the response template and the name of a header.
+// The character replacements (§2.1) are undone in the values of a header (as in its name), and not in a response
+// template, which is taken as sent.
 func TestB9_AllTextParametersReplaced(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
 	tok := login(t, base)
-	// Production review, B2: the replacements, which need the password now, apply to the actions that need only
-	// the session; those that take the password, and the replacements and the responses themselves, take their
-	// values as sent.
+	// A replacement and a response, whose actions are in literalActions, are taken as sent.
 	if code, body, _ := post(base, "/admin:inside:addCharsReplace?"+url.Values{"s": {"|"}, "d": {"zz"}, "b": {"Admin"}}.Encode(), tok); code != 200 {
 		t.Fatalf("addCharsReplace: %d %q", code, body)
 	}
@@ -114,9 +109,8 @@ func TestB9_AllTextParametersReplaced(t *testing.T) {
 	}
 }
 
-// CAL8: a MIME or a preprocessor written with the leading dot (".css") is the
-// same one as without it: if it already exists with the same value, the answer
-// is "unchanged"; if the value changes, "changed", never "created".
+// A MIME or a preprocessor written with the leading dot (".css") is the same one as without it: "unchanged" or
+// "changed" if it exists, never "created".
 func TestCAL8_ExtensionWithDot(t *testing.T) {
 	servingFixture(t)
 	check := func(kind string, value string) (bool, string) {

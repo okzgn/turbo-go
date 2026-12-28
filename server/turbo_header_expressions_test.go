@@ -1,7 +1,7 @@
 package server
 
-// The expressions of the headers of a site: a value written with "=" before it is computed for each request, from
-// what the request names and what it sends, within the rules of the package expr.
+// The expressions of the headers of a site: a value written with "=" before it is computed for each request, from what
+// the request names and what it sends, within the rules of the package expr.
 
 import (
 	"io"
@@ -49,8 +49,7 @@ func requestWithHeaders(t *testing.T, method string, base string, host string, p
 	return response, string(body)
 }
 
-// A header computed by extension: the files that change with each version are kept by the browsers for a year, the
-// pages aren't. EXT is the extension of the file served: "/" serves index.html, whose extension is html.
+// A header computed by EXT, the extension of the file served: "/" serves index.html, whose extension is html.
 func TestHeaderExpressionByExtension(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/app.js", []byte("js"), 0644)
@@ -72,8 +71,8 @@ func TestHeaderExpressionByExtension(t *testing.T) {
 	}
 }
 
-// An origin allowed only if it is one of the list: oneOf gives the element of the list, never what the client sent,
-// and the response says that it depends on Origin, so that a cache doesn't give one origin's answer to another.
+// An origin allowed only if it is one of the list: oneOf gives the element of the list, never what the client sent, and
+// the response varies on Origin, so that a cache doesn't give one origin's answer to another.
 func TestHeaderExpressionOriginFromAList(t *testing.T) {
 	initForTest(t)
 	addSiteHeaders(t, map[string]string{"Access-Control-Allow-Origin": "=oneOf(HEADER('Origin'), ['https://app.example', 'https://admin.example'])"})
@@ -129,7 +128,7 @@ func TestHeaderExpressionRefusesTheRequestAsItCame(t *testing.T) {
 	}
 }
 
-// An expression that gives nothing sends no header, and the CGI's header of that name goes out. The headers the
+// An expression that gives nothing sends no header, and the CGI's header of that name goes out. The headers that the
 // expressions read are added to the CGI's own Vary.
 func TestHeaderExpressionWithACGI(t *testing.T) {
 	dir := initForTest(t)
@@ -178,8 +177,8 @@ func TestHeaderExpressionFailureAnswers500(t *testing.T) {
 	}
 }
 
-// An expression of turbo.config that doesn't compile (edited by hand) is kept, saved as it was, and the site answers
-// 500 until it is fixed; the file of an ACME challenge is still served, so the certificate doesn't stop.
+// An expression of turbo.config that doesn't compile (edited by hand) is kept, and the site answers 500 until it is
+// fixed; the file of an ACME challenge is still served.
 func TestHeaderExpressionBrokenInTurboConfig(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/.well-known/acme-challenge", 0755)
@@ -200,8 +199,7 @@ func TestHeaderExpressionBrokenInTurboConfig(t *testing.T) {
 	}
 }
 
-// A precompressed file says it depends on Accept-Encoding, and on what the expressions read: one Vary adds to the
-// other.
+// The Vary of a precompressed file has Accept-Encoding and what the expressions read.
 func TestHeaderExpressionVaryWithPrecompressedFiles(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/app.js", []byte("plain"), 0644)
@@ -233,8 +231,7 @@ func TestHeaderExpressionUnchanged(t *testing.T) {
 	}
 }
 
-// Every variable of the expressions has its value: those of the placeholders of the rewrites, and IP, PATH and
-// METHOD.
+// Every variable of the expressions has its value.
 func TestExpressionRequestHasEveryVariable(t *testing.T) {
 	for v := expr.Variable(1); v.Name() != ""; v++ {
 		if _, placeholder := shortcutWordReplacers[v.Name()]; !placeholder && v != expr.IP && v != expr.Path && v != expr.Method {
@@ -243,8 +240,7 @@ func TestExpressionRequestHasEveryVariable(t *testing.T) {
 	}
 }
 
-// Requests while the panel changes an expression get the old value or the new one, never another (with -race, no
-// race either).
+// Requests while the panel changes an expression get the old value or the new one.
 func TestHeaderExpressionChangedWhileServed(t *testing.T) {
 	initForTest(t)
 	for _, step := range [][2]string{{"CIS", "6600"}, {"CII", "6600"}, {"CIS", "50000"}, {"CII", "50000"}} { // Not limited per client
@@ -286,7 +282,7 @@ func TestHeaderExpressionChangedWhileServed(t *testing.T) {
 	wg.Wait()
 }
 
-// The expressions are compiled once each, and kept a bounded number at most.
+// The expressions are compiled once each, and a bounded number is kept.
 func TestCompiledExpressionsAreBounded(t *testing.T) {
 	first, err := compileExpression(expr.HeaderValue, "X-Bounded", "'bounded'")
 	if err != nil {

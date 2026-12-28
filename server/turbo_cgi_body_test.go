@@ -1,10 +1,5 @@
 package server
 
-// P14 (N91, N102, N103, N105, N106): the body of a CGI request is read whole before the CGI takes a slot and
-// starts, and reaches it through a pipe; the connection's write deadline counts from when the CGI starts; the
-// framing headers of its answer are the server's; and on every system it gets the variables of the temporary
-// folder.
-
 import (
 	"bufio"
 	"bytes"
@@ -22,8 +17,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// N91: a CGI slot is taken once the body has been read: a client that sends its body slowly, or not at all,
-// doesn't hold one. Before, with the slots taken that way (CGP of them), every other CGI request got 503.
+// A CGI slot is taken once the body has been read: a client that sends its body slowly, or not at all, doesn't hold
+// one.
 func TestN91_SlowBodyHoldsNoCGISlot(t *testing.T) {
 	_, base := cgiLoadSetup(t)
 	if ok, msg := defaultSettingValidators["."]["CGP"]("1", "Admin"); !ok {
@@ -54,8 +49,8 @@ func TestN91_SlowBodyHoldsNoCGISlot(t *testing.T) {
 	}
 }
 
-// N102: the connection's write deadline for a CGI (WT + 2 s) counts from when the CGI starts, not from before
-// the body is read: a body that takes longer than that still gets its answer.
+// The connection's write deadline for a CGI (WT + 2 s) counts from when the CGI starts: a body that takes longer than
+// that to arrive still gets its answer.
 func TestN102_WriteDeadlineFromCGIStart(t *testing.T) {
 	_, base := cgiLoadSetup(t)
 	globalMutex.Lock()
@@ -76,8 +71,8 @@ func TestN102_WriteDeadlineFromCGIStart(t *testing.T) {
 	}
 }
 
-// N103: a Content-Length of a CGI that isn't only digits ("+4", "-0") is dropped, as Go takes it as a number but
-// would send it as written, which a client or a proxy may read otherwise.
+// A Content-Length of a CGI that isn't only digits ("+4", "-0") is dropped: Go takes it as a number but would send it
+// as written, which a client or a proxy may read otherwise.
 func TestN103_CGIContentLengthOnlyDigits(t *testing.T) {
 	dir, base := cgiLoadSetup(t)
 	for _, value := range []string{"+4", "-0", "+0"} {
@@ -104,9 +99,8 @@ func TestN103_CGIContentLengthOnlyDigits(t *testing.T) {
 	}
 }
 
-// N105: a body kept in a temporary file reaches the CGI through a pipe, not as the file: what the CGI starts
-// can't inherit it, and the file is removed when the request ends. Before, on Windows, a child of the CGI that
-// kept its input open left the file behind.
+// A body kept in a temporary file reaches the CGI through a pipe: what the CGI starts can't inherit the file, which is
+// removed when the request ends (on Windows, a child with the file open would keep it).
 func TestN105_CGIBodyFileNotInherited(t *testing.T) {
 	tmp := t.TempDir()
 	for _, name := range []string{"TMP", "TEMP", "TMPDIR"} {
@@ -142,8 +136,8 @@ func TestN105_CGIBodyFileNotInherited(t *testing.T) {
 	}
 }
 
-// N106: a CGI gets the variables of the temporary folder (TEMP and TMP on Windows, TMPDIR elsewhere), which PHP
-// uses for uploads and sessions. Before, on Windows, it got none and fell back to the Windows folder.
+// A CGI gets the variables of the temporary folder (TEMP and TMP on Windows, TMPDIR elsewhere), which PHP uses for
+// uploads and sessions.
 func TestN106_CGIGetsTempFolder(t *testing.T) {
 	names := []string{"TMPDIR"}
 	if runtime.GOOS == "windows" {

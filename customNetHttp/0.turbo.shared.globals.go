@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -27,38 +27,32 @@ import (
 	"time"
 )
 
-// Turbo state that the HTTP server reads (the patches of PATCHES.md). The
-// rest of Turbo's state lives in the main package.
+// Turbo state that the HTTP server reads (PATCHES.md).
 
-// TurboServerName is the value of the Server header and of the default error
-// template.
+// TurboServerName is the value of the Server header and of the default error template.
 const TurboServerName = "OKZGN Turbo"
 
-// Timeouts holds the server time limits (RT, RHT, WT, IT). It is published as
-// an immutable value in TurboTimeLimits: writers store a new copy and each
-// connection loads the current one, so a change from the panel applies without
-// restarting.
+// Timeouts holds the server time limits (RT, RHT, WT, IT). Each connection loads the current value, so that a change
+// from the panel applies without restarting: writers store a new copy.
 type Timeouts struct{ RT, RHT, WT, IT time.Duration }
 
-var TurboTimeLimits atomic.Pointer[Timeouts] // Server time limits
+var TurboTimeLimits atomic.Pointer[Timeouts]
 
-// TurboErrorTemplates holds the error templates by HTTP status code (0 is the
-// default one). It is published as an immutable map: writers store a modified
-// copy, so the server reads it without locks, also before any handler runs.
+// TurboErrorTemplates holds the error templates by HTTP status code (0 is the default one). The map is immutable, so
+// that the server reads it without locks: writers store a modified copy.
 var TurboErrorTemplates atomic.Pointer[map[int]string]
 
-// Size limits (MBB, MHB, MUB). The panel changes them while requests read them,
-// so they are atomic.
+// Size limits. They are atomic because the panel changes them while requests read them.
 var (
-	TurboMaxBodySize    atomic.Int64 // Upload/body limit (MBB)
-	TurboMaxHeaderBytes atomic.Int64 // Request header limit (MHB)
-	TurboMaxURILength   atomic.Int64 // URI length limit (MUB)
+	TurboMaxBodySize    atomic.Int64 // Body (MBB)
+	TurboMaxHeaderBytes atomic.Int64 // Request headers (MHB)
+	TurboMaxURILength   atomic.Int64 // URI length (MUB)
 )
 
-// Limits of multipart forms: fixed, but atomic, as tests change them while requests read them.
+// Limits of multipart forms, those of Go. They are atomic because the tests change them.
 var (
-	TurboMaxFormParts   atomic.Int64 // Maximum parts of a form: 1000, as Go (TurboWithFormLimits raises it for one request)
-	TurboMaxFormHeaders atomic.Int64 // Maximum headers of all the parts of a form: 10000, as Go, so that 1000 file parts fit
+	TurboMaxFormParts   atomic.Int64 // Parts of a form (TurboWithFormLimits raises it for one request)
+	TurboMaxFormHeaders atomic.Int64 // Headers of all the parts of a form
 )
 
 func init() {

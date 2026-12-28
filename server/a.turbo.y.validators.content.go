@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,8 +22,8 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// The validators of what a site has: its settings section, its rewrites, MIME types, headers, preprocessors, indexes and
-// aliases, as turbo.config and the panel add them and delete them.
+// The validators of what a site has: its settings section, rewrites, MIME types, headers, preprocessors, indexes and
+// aliases, for turbo.config and the panel.
 
 import (
 	"log/slog"
@@ -37,8 +37,7 @@ import (
 	"turbo/internal/expr"
 )
 
-// indexPosition reads the position saved for an index, as text ("1", "2"...) or as a JSON number (1, 2...);
-// anything else goes last.
+// indexPosition reads the position of an index ("1" or 1); anything else goes last.
 var indexPosition = func(value interface{}) int {
 	if text, isValue := configNumberOrString(value); isValue {
 		if number, err := strconv.Atoi(text); err == nil && number > 0 {
@@ -48,8 +47,8 @@ var indexPosition = func(value interface{}) int {
 	return int(^uint(0) >> 1)
 }
 
-var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...string) (bool, string){ // Subdomains content check
-	"!": func(printErrors bool, configData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // SSLs check
+var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...string) (bool, string){
+	"!": func(printErrors bool, configData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Settings of the site
 		if len(siteKeys) != 2 {
 			return false, msgMissingData + " for configurations"
 		}
@@ -58,7 +57,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 			return false, "Invalid configuration data"
 		}
 
-		if isFromFile { // A setting written with another name ("s" for "S") was lost without a word, the site's HTTPS with it
+		if isFromFile {
 			for _, key := range sortedKeys(mapData) {
 				if _, known := siteSSLSettingCheckers[key]; !known {
 					slog.Warn("turbo.config site setting ignored: no setting of a site has that name", "site", siteKeys[0], "subdomain", siteKeys[1], "setting", key)
@@ -70,7 +69,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				continue
 			}
 
-			strVal, isValue := configNumberOrString(mapData[setting]) // A string, or a JSON integer ("S": 1)
+			strVal, isValue := configNumberOrString(mapData[setting]) // A string or a JSON integer
 			if !isValue {
 				boolVal, isBool := mapData[setting].(bool)
 				if isBool {
@@ -101,8 +100,8 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				if printErrors {
 					return false, msg
 				}
-				// The state of the certificate (C), an empty e-mail or adapter, and R or W off in a subdomain (as
-				// Turbo itself saves them, and v2.3.rc3 too) aren't errors of the file.
+				// No mistakes of the file: the state of the certificate (C), an empty e-mail or adapter, and R or W off
+				// in a subdomain, as Turbo saves them
 				redirectOffInSubdomain := (setting == "R" || setting == "W") && siteKeys[1] != "" && strVal == "0"
 				if setting != "C" && strVal != "" && !redirectOffInSubdomain {
 					slog.Warn("turbo.config site setting discarded", "site", siteKeys[0], "subdomain", siteKeys[1], "setting", setting, "value", strVal, "reason", msg)
@@ -111,7 +110,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		}
 		return true, "Configurations processed"
 	},
-	"=": func(printErrors bool, rewriteData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Rewrites check
+	"=": func(printErrors bool, rewriteData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Rewrites
 		if len(siteKeys) != 2 {
 			return false, msgMissingData + " for rewrites"
 		}
@@ -158,9 +157,9 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				strVal = replaceURIChars(strVal)
 			}
 			if source, isExpression := expressionSource(normalizedExpression(strVal)); isExpression {
-				// Kept with the mode X. Compiled now, and what it gives is checked as it is placed (choose). One of
-				// turbo.config that doesn't compile is kept as it is, and the paths it takes answer 500 until it is
-				// fixed: dropped, they would be served as they were named.
+				// Kept with the mode X. One of turbo.config that doesn't compile is kept too, and its paths answer 500
+				// until it is fixed: dropped, they would be served as they were named. What it gives is checked as it
+				// is placed (choose).
 				program, err := compileExpression(expr.RewriteTarget, "", source)
 				if err != nil {
 					if printErrors {
@@ -170,7 +169,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 						continue
 					}
 					slog.Warn("turbo.config rewrite whose expression doesn't compile: the paths it takes answer 500", "site", siteKeys[0], "subdomain", siteKeys[1], "source", targetURI, "reason", err.Error())
-				} else if !(isExisting && current == "X"+source) { // As for a target written as a text, and not again for one unchanged
+				} else if !(isExisting && current == "X"+source) { // Not again for one unchanged
 					if program.LabelsBeforeOneLabel() {
 						slog.Warn("Rewrite whose host is SUBDOMAIN and one label: under a wildcard subdomain, the visitor chooses the whole domain of the redirection. Write the rest of the host as a domain of the site", "site", joinedSite(siteKeys[1], siteKeys[0]), "source", targetURI)
 					}
@@ -221,8 +220,8 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				}
 				continue
 			}
-			// A browser ends the host at a "\" too, and what came after it, the rest of the host for the rule of the
-			// labels, was the path: "https://{SUBDOMAIN}.com\.example.com/" went to the client's labels and ".com"
+			// A browser ends the host at a "\" too: "https://{SUBDOMAIN}.com\.example.com/" would go to a domain that
+			// the client chooses
 			if host := strVal; schemeMode != "N" {
 				if end := strings.IndexAny(host, "/?#"); end != -1 {
 					host = host[:end]
@@ -237,7 +236,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 					continue
 				}
 			}
-			if problem := textTargetProblem(schemeMode + strVal); problem != "" { // As an expression's, and before unknownPlaceholder: {TURBO_CURRENT_DIR} is no keyword of a rewrite
+			if problem := textTargetProblem(schemeMode + strVal); problem != "" { // Before unknownPlaceholder: {TURBO_CURRENT_DIR} is no keyword of a rewrite
 				if printErrors {
 					return false, problem
 				}
@@ -266,7 +265,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				if printErrors {
 					return false, "The rewrite must start with /, http:// or https://"
 				}
-				if isFromFile { // Accepted by older versions: say why it disappears from the config
+				if isFromFile { // Older versions accepted it
 					slog.Warn("Rewrite discarded: the target must start with /, http:// or https://", "site", siteKeys[0], "subdomain", siteKeys[1], "source", targetURI, "target", strVal)
 				}
 				continue
@@ -278,15 +277,13 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				discardedFromFile(isFromFile, "rewrite", joinedSite(siteKeys[1], siteKeys[0]), targetURI, "the target is longer than 512 bytes")
 				continue
 			}
-			// Compared as it is kept: decoded, and with its scheme in a letter. It was compared as written, so the
-			// same target answered "Rewrite changed", and a target without its scheme "Rewrite unchanged".
+			// Compared as it is kept: decoded, and with its scheme in a letter
 			if isExisting && current == schemeMode+strVal {
 				if printErrors {
 					return false, "Rewrite unchanged"
 				}
 				continue
 			}
-			// Written once the rewrite changes, as for an expression: a target sent again unchanged wrote them again
 			if labelsBeforeOneLabel(schemeMode + strVal) {
 				slog.Warn("Rewrite whose host is {SUBDOMAIN} and one label: under a wildcard subdomain, the visitor chooses the whole domain of the redirection. Write the rest of the host as a domain of the site", "site", joinedSite(siteKeys[1], siteKeys[0]), "source", targetURI)
 			}
@@ -307,7 +304,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		}
 		return true, "Rewrites processed"
 	},
-	"$": func(printErrors bool, mimeData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // MIMEs check
+	"$": func(printErrors bool, mimeData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // MIME types
 		if len(siteKeys) != 2 {
 			return false, msgMissingData + " for MIMEs"
 		}
@@ -319,11 +316,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		if printErrors && !siteExists(siteKeys[0], siteKeys[1]) {
 			return false, missingSiteMessage(siteKeys[1])
 		}
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
+		siteKeys[1] = joinedSite(siteKeys[1], siteKeys[0])
 
 		if _, exists := mimeTypes[siteKeys[1]]; !exists {
 			return false, "No MIMEs defined"
@@ -331,9 +324,8 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 
 		for _, writtenExt := range sortedKeys(entries) {
 			rawMIME := entries[writtenExt]
-			ext := strings.ToLower(writtenExt) // Looked up in lower case (ext): ".PHP" is also preprocessed
-			// ".HTML" and "html" are the same extension: the first one is kept, as with the headers. The second
-			// replaced it without a word.
+			ext := strings.ToLower(writtenExt)
+			// ".HTML" and "html" are the same extension
 			if _, repeated := mimeTypes[siteKeys[1]][strings.TrimPrefix(ext, ".")]; isFromFile && repeated {
 				slog.Warn("MIME repeated in turbo.config (with a dot or in other case): the first one is kept", "site", siteKeys[1], "extension", writtenExt)
 				continue
@@ -406,7 +398,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		}
 		return true, "MIMEs processed"
 	},
-	".": func(printErrors bool, headerData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Headers check
+	".": func(printErrors bool, headerData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Headers
 		if len(siteKeys) != 2 {
 			return false, msgMissingData + " for headers"
 		}
@@ -418,11 +410,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		if printErrors && !siteExists(siteKeys[0], siteKeys[1]) {
 			return false, missingSiteMessage(siteKeys[1])
 		}
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
+		siteKeys[1] = joinedSite(siteKeys[1], siteKeys[0])
 
 		if _, exists := customHeaders[siteKeys[1]]; !exists {
 			return false, "No headers defined"
@@ -474,9 +462,9 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				continue
 			}
 			if source, isExpression := expressionSource(value); isExpression {
-				// An expression is compiled now: what it gives is checked for each request. One of turbo.config that
-				// doesn't compile is kept as it is, and what the site serves answers 500 until it is fixed: dropped, the
-				// site would go out without a header that may be what keeps its pages safe.
+				// One of turbo.config that doesn't compile is kept, and the site answers 500 until it is fixed:
+				// dropped, its pages would go out without a header that may protect them. What it gives is checked for
+				// each request.
 				if _, err := compileExpression(expr.HeaderValue, header, source); err != nil {
 					if printErrors {
 						return false, err.Error()
@@ -502,7 +490,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				}
 				continue
 			}
-			if !isFromFile { // The same header in other case is this one: replaced (both would go out, either first)
+			if !isFromFile { // The same header in other case is replaced: both would go out
 				for existing := range customHeaders[siteKeys[1]] {
 					if existing != header && strings.EqualFold(existing, header) {
 						delete(customHeaders[siteKeys[1]], existing)
@@ -521,7 +509,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		}
 		return true, "Headers processed"
 	},
-	"?": func(printErrors bool, preprocessorData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Preprocessors check
+	"?": func(printErrors bool, preprocessorData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Preprocessors
 		if len(siteKeys) != 2 {
 			return false, msgMissingData + " for preprocessors"
 		}
@@ -533,17 +521,13 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		if printErrors && !siteExists(siteKeys[0], siteKeys[1]) {
 			return false, missingSiteMessage(siteKeys[1])
 		}
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
+		siteKeys[1] = joinedSite(siteKeys[1], siteKeys[0])
 
 		if _, exists := preprocessors[siteKeys[1]]; !exists {
 			return false, "No preprocessors defined"
 		}
 
-		defer closeIntendedExtensions(siteKeys[1]) // Once every entry is read: one that can be used wins, in any order
+		defer closeIntendedExtensions(siteKeys[1]) // Once every entry is read: one that can be used wins
 		for _, writtenExt := range sortedKeys(entries) {
 			rawValue := entries[writtenExt]
 			ext := strings.ToLower(writtenExt) // Looked up in lower case (ext): ".PHP" is also preprocessed
@@ -552,16 +536,15 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				slog.Warn("Preprocessor repeated in turbo.config (in upper or lower case): the first one is kept", "site", site, "extension", writtenExt)
 				continue
 			}
-			// From turbo.config, an entry that can't be used is kept, so that saving doesn't lose it, and the extension
-			// it was meant for answers 500: never the source of the files it should run. Kept under its own key, an
-			// entry such as "php " or "blade.php" matched no file, and the files of php were served as text.
+			// An entry of turbo.config that can't be used is kept, so that saving doesn't lose it, and the extension it
+			// was meant for answers 500: the source of its files is never served
 			keepFailing := func(value string, reason string) {
-				if value == "" { // An empty value would mean no preprocessor
+				if value == "" { // Empty, it would mean no preprocessor
 					value = invalidPreprocessorMark
 				}
 				key := failingPreprocessorKey(ext)
 				preprocessors[site][key] = value
-				closed, closes := key, true // The extension whose files answer 500: its own, if its key is one
+				closed, closes := key, true // The extension whose files answer 500
 				if !preprocessorKeyIsExtension(key) {
 					closed = intendedExtension(key)
 					closes = closed != ""
@@ -572,7 +555,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				}
 				slog.Warn("turbo.config preprocessor that can't be used: the files of its extension answer 500 until it is fixed", "site", site, "entry", writtenExt, "extension", closed, "reason", reason)
 			}
-			value, isString := rawValue.(string) // From the panel, as sent: no character replacements (literalActions)
+			value, isString := rawValue.(string) // As sent: without character replacements (literalActions)
 			if !isString {
 				if printErrors {
 					return false, "Invalid preprocessor value"
@@ -615,7 +598,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				keepFailing(value, problem)
 				continue
 			}
-			if info, err := diskStat(executable); err != nil || info.IsDir() { // Doesn't exist, the path isn't valid on this system or it is a folder
+			if info, err := diskStat(executable); err != nil || info.IsDir() {
 				if printErrors {
 					if err != nil {
 						return false, "Preprocessor not found"
@@ -637,7 +620,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		}
 		return true, "Preprocessors processed"
 	},
-	"-": func(printErrors bool, indexData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Indexes check
+	"-": func(printErrors bool, indexData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Indexes
 		if len(siteKeys) != 2 {
 			return false, msgMissingData + " for indexes"
 		}
@@ -649,18 +632,14 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		if printErrors && !siteExists(siteKeys[0], siteKeys[1]) {
 			return false, missingSiteMessage(siteKeys[1])
 		}
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
+		siteKeys[1] = joinedSite(siteKeys[1], siteKeys[0])
 
 		if _, exists := indexFiles[siteKeys[1]]; !exists {
 			return false, "No indexes defined"
 		}
 
-		// From turbo.config, each index comes with its position; from the panel, it goes after the rest.
-		names := sortedKeys(entries) // Indexes with the same position go by name
+		// From turbo.config, each index comes with its position; from the panel, it goes last.
+		names := sortedKeys(entries) // Those with the same position go by name
 		sort.SliceStable(names, func(left, right int) bool {
 			return indexPosition(entries[names[left]]) < indexPosition(entries[names[right]])
 		})
@@ -676,8 +655,8 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				discardedFromFile(isFromFile, "index", siteKeys[1], name, "the name is empty or longer than 48 bytes")
 				continue
 			}
-			// The rules of the request paths, with those of Windows on every system: there, "index.php." or
-			// "INDEX~1.PHT" would open another file than the name says, and its extension wouldn't be preprocessed.
+			// The rules of Windows on every system: there, "index.php." or "INDEX~1.PHT" would open another file than
+			// the name says, without its preprocessor.
 			if strings.IndexByte(name, '\\') != -1 || strings.IndexByte(name, '/') != -1 || strings.Contains(name, "..") || !textAllowed(name, false) || !pathSegmentAllowed(name, true) {
 				if printErrors {
 					return false, "Invalid index file"
@@ -688,7 +667,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				continue
 			}
 			if _, exists := indexFiles[siteKeys[1]][name]; exists && printErrors {
-				// It keeps its place: "Index assigned" made the panel move it to the end of its list
+				// It keeps its place
 				return false, "Index unchanged"
 			}
 			addIndex(siteKeys[1], name)
@@ -698,7 +677,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		}
 		return true, "Indexes processed"
 	},
-	"&": func(printErrors bool, aliasData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Alias check
+	"&": func(printErrors bool, aliasData interface{}, isFromFile bool, siteKeys ...string) (bool, string) { // Aliases
 		if len(siteKeys) != 2 {
 			return false, msgMissingData + " for aliases"
 		}
@@ -710,11 +689,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 		if printErrors && !siteExists(siteKeys[0], siteKeys[1]) {
 			return false, missingSiteMessage(siteKeys[1])
 		}
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
+		siteKeys[1] = joinedSite(siteKeys[1], siteKeys[0])
 
 		for _, alias := range sortedKeys(entries) {
 			if strings.IndexByte(alias, '*') != -1 {
@@ -724,7 +699,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				discardedFromFile(isFromFile, "alias", siteKeys[1], alias, "an alias is a host, without wildcards")
 				continue
 			}
-			validHost, hostMsg := hostOk(alias, false)
+			validHost, hostMsg := hostOk(alias)
 			if !validHost {
 				if printErrors {
 					return false, hostMsg
@@ -732,7 +707,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				discardedFromFile(isFromFile, "alias", siteKeys[1], alias, "it isn't a host name in lower case ("+hostMsg+")")
 				continue
 			}
-			if siteNamedAsIP(alias) { // Only the site * serves an IP address (host), and then the alias is its host
+			if siteNamedAsIP(alias) { // Only the site * serves an IP address
 				if printErrors {
 					return false, "Only the site * serves an IP address: an alias " + alias + " would never be reached"
 				}
@@ -743,8 +718,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				if printErrors {
 					return false, "The alias is a site's host"
 				}
-				// The site wins. Of a site already there when the alias is read (one of turbo.config before it, or
-				// one that came while this one was kept without its folder); dropAliasesOfSites tells the others.
+				// dropAliasesOfSites discards the aliases of the sites that come after
 				slog.Warn("Alias discarded: its host is a site's", "alias", alias, "site", siteKeys[1])
 				continue
 			}
@@ -755,7 +729,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				if printErrors {
 					return false, "Alias already assigned"
 				}
-				if isFromFile && target != siteKeys[1] { // From turbo.config, or kept with a site that comes back
+				if isFromFile && target != siteKeys[1] {
 					slog.Warn("Alias of two sites: the first one is kept", "alias", alias, "site", target, "discarded", siteKeys[1])
 				}
 				continue
@@ -769,240 +743,58 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 	},
 }
 
-var subdomainContentDeleters = map[string]func(bool, interface{}, ...string) (bool, string){ // Subdomains content deletion check
-	"=": func(printErrors bool, rewriteData interface{}, siteKeys ...string) (bool, string) {
-		if len(siteKeys) != 2 {
-			return false, msgMissingData + " for deleting rewrites"
-		}
-		entries, isMap := rewriteData.(map[string]interface{})
-		if !isMap {
-			return false, "Invalid rewrites content"
-		}
-
-		if !siteExists(siteKeys[0], siteKeys[1]) {
-			return false, missingSiteMessage(siteKeys[1])
-		}
-
-		for rewriteKey := range entries {
-			rewriteKey = replaceURIChars(rewriteKey)
-			if _, exists := sitesMap[siteKeys[0]][siteKeys[1]][rewriteKey]; !exists {
-				if printErrors {
-					return false, "Rewrite not found"
-				}
-				continue
-			}
-			delete(sitesMap[siteKeys[0]][siteKeys[1]], rewriteKey)
-			if printErrors {
-				return true, "Rewrite deleted"
-			}
-		}
-		return true, "Rewrites processed"
+// subdomainContentDeleters delete an entry of a subdomain ("", the site itself) that exists: the del<…> actions of the
+// panel. Callers hold the global lock.
+var subdomainContentDeleters = map[string]func(entry string, domain string, subdomain string) (bool, string){
+	"=": func(source string, domain string, subdomain string) (bool, string) {
+		return deleteEntry(sitesMap[domain][subdomain], replaceURIChars(source), "Rewrite")
 	},
-	"$": func(printErrors bool, mimeData interface{}, siteKeys ...string) (bool, string) {
-		if len(siteKeys) != 2 {
-			return false, msgMissingData + " for deleting MIMEs"
-		}
-		entries, isMap := mimeData.(map[string]interface{})
-		if !isMap {
-			return false, "Invalid MIMEs content"
-		}
-
-		if !siteExists(siteKeys[0], siteKeys[1]) {
-			return false, missingSiteMessage(siteKeys[1])
-		}
-
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
-
-		if _, exists := mimeTypes[siteKeys[1]]; !exists {
-			return false, "No MIMEs defined"
-		}
-
-		for ext := range entries {
-			ext = strings.ToLower(ext)
-			if len(ext) > 0 && ext[0] == '.' {
-				ext = ext[1:]
-			}
-			if _, exists := mimeTypes[siteKeys[1]][ext]; !exists {
-				if printErrors {
-					return false, "MIME not found"
-				}
-				continue
-			}
-			delete(mimeTypes[siteKeys[1]], ext)
-			if printErrors {
-				return true, "MIME deleted"
-			}
-		}
-		return true, "MIMEs processed"
+	"$": func(extension string, domain string, subdomain string) (bool, string) {
+		return deleteEntry(mimeTypes[joinedSite(subdomain, domain)], strings.TrimPrefix(strings.ToLower(extension), "."), "MIME")
 	},
-	".": func(printErrors bool, headerData interface{}, siteKeys ...string) (bool, string) {
-		if len(siteKeys) != 2 {
-			return false, msgMissingData + " for deleting headers"
-		}
-		entries, isMap := headerData.(map[string]interface{})
-		if !isMap {
-			return false, "Invalid headers content"
-		}
-
-		if !siteExists(siteKeys[0], siteKeys[1]) {
-			return false, missingSiteMessage(siteKeys[1])
-		}
-
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
-
-		if _, exists := customHeaders[siteKeys[1]]; !exists {
-			return false, "No headers defined"
-		}
-
-		for header := range entries {
-			// In any case, as addHeader replaces a header written in other capitals: "x-test" deletes "X-Test"
-			deleted := false
-			for existing := range customHeaders[siteKeys[1]] {
-				if strings.EqualFold(existing, header) {
-					delete(customHeaders[siteKeys[1]], existing)
-					deleted = true
-				}
-			}
-			if !deleted {
-				if printErrors {
-					return false, "Header not found"
-				}
-				continue
-			}
-			if printErrors {
-				return true, "Header deleted"
+	".": func(header string, domain string, subdomain string) (bool, string) {
+		headers, deleted := customHeaders[joinedSite(subdomain, domain)], false
+		for existing := range headers { // In any case, as they are added
+			if strings.EqualFold(existing, header) {
+				delete(headers, existing)
+				deleted = true
 			}
 		}
-		return true, "Headers processed"
+		if !deleted {
+			return false, "Header not found"
+		}
+		return true, "Header deleted"
 	},
-	"?": func(printErrors bool, preprocessorData interface{}, siteKeys ...string) (bool, string) {
-		if len(siteKeys) != 2 {
-			return false, msgMissingData + " for deleting preprocessors"
+	"?": func(extension string, domain string, subdomain string) (bool, string) {
+		siteKey := joinedSite(subdomain, domain)
+		extension = strings.ToLower(extension)
+		if _, asKept := preprocessors[siteKey][extension]; !asKept { // One that can't be used may be kept with its dot
+			extension = strings.TrimPrefix(extension, ".")
 		}
-		entries, isMap := preprocessorData.(map[string]interface{})
-		if !isMap {
-			return false, "Invalid preprocessors content"
+		if preprocessors[siteKey][extension] == closedExtensionMark { // Closed by another entry: that one has to be deleted
+			return false, "Preprocessor not found"
 		}
-
-		if !siteExists(siteKeys[0], siteKeys[1]) {
-			return false, missingSiteMessage(siteKeys[1])
-		}
-
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
-
-		if _, exists := preprocessors[siteKeys[1]]; !exists {
-			return false, "No preprocessors defined"
-		}
-
-		// What an entry of turbo.config that can't be used closed opens again when that entry is deleted: the mark stayed,
-		// and the files of the extension answered 500 for an entry that was nowhere, until Turbo started again.
-		defer closeIntendedExtensions(siteKeys[1])
-		for ext := range entries {
-			ext = strings.ToLower(ext)
-			if _, asKept := preprocessors[siteKeys[1]][ext]; !asKept { // An entry that can't be used may be kept with its dot (".")
-				ext = strings.TrimPrefix(ext, ".")
-			}
-			if value, exists := preprocessors[siteKeys[1]][ext]; !exists || value == closedExtensionMark { // Closed by another entry: that one is deleted
-				if printErrors {
-					return false, "Preprocessor not found"
-				}
-				continue
-			}
-			delete(preprocessors[siteKeys[1]], ext)
-			if printErrors {
-				return true, "Preprocessor deleted"
-			}
-		}
-		return true, "Preprocessors processed"
+		defer closeIntendedExtensions(siteKey) // Opens again what the deleted entry closed
+		return deleteEntry(preprocessors[siteKey], extension, "Preprocessor")
 	},
-	"-": func(printErrors bool, indexData interface{}, siteKeys ...string) (bool, string) {
-		if len(siteKeys) != 2 {
-			return false, msgMissingData + " for deleting indexes"
-		}
-		entries, isMap := indexData.(map[string]interface{})
-		if !isMap {
-			return false, "Invalid indexes content"
-		}
-
-		if !siteExists(siteKeys[0], siteKeys[1]) {
-			return false, missingSiteMessage(siteKeys[1])
-		}
-
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
-
-		if _, exists := indexFiles[siteKeys[1]]; !exists {
-			return false, "No indexes defined"
-		}
-
-		for indexName := range entries {
-			indexName = replaceURIChars(indexName)
-			if _, exists := indexFiles[siteKeys[1]][indexName]; !exists {
-				if printErrors {
-					return false, "Index not found"
-				}
-				continue
-			}
-			delete(indexFiles[siteKeys[1]], indexName)
-			if printErrors {
-				return true, "Index deleted"
-			}
-		}
-		return true, "Indexes processed"
+	"-": func(name string, domain string, subdomain string) (bool, string) {
+		return deleteEntry(indexFiles[joinedSite(subdomain, domain)], replaceURIChars(name), "Index")
 	},
-	"&": func(printErrors bool, aliasData interface{}, siteKeys ...string) (bool, string) {
-		if len(siteKeys) != 2 {
-			return false, msgMissingData + " for deleting aliases"
+	"&": func(alias string, domain string, subdomain string) (bool, string) {
+		if owner, exists := domainAliases[alias]; exists && owner != joinedSite(subdomain, domain) {
+			return false, "Alias of another site"
 		}
-		entries, isMap := aliasData.(map[string]interface{})
-		if !isMap {
-			return false, "Invalid aliases content"
-		}
-
-		if !siteExists(siteKeys[0], siteKeys[1]) {
-			return false, missingSiteMessage(siteKeys[1])
-		}
-
-		if siteKeys[1] != "" {
-			siteKeys[1] += "." + siteKeys[0]
-		} else {
-			siteKeys[1] = siteKeys[0]
-		}
-
-		for alias := range entries {
-			if _, exists := domainAliases[alias]; !exists {
-				if printErrors {
-					return false, "Alias not found"
-				}
-				continue
-			} else if domainAliases[alias] != siteKeys[1] {
-				if printErrors {
-					return false, "Alias of another site"
-				}
-				continue
-			}
-			delete(domainAliases, alias)
-			if printErrors {
-				return true, "Alias deleted"
-			}
-		}
-		return true, "Aliases processed"
+		return deleteEntry(domainAliases, alias, "Alias")
 	},
+}
+
+// deleteEntry deletes a key of a list of a site, called name in its message.
+func deleteEntry[Value any](list map[string]Value, key string, name string) (bool, string) {
+	if _, exists := list[key]; !exists {
+		return false, name + " not found"
+	}
+	delete(list, key)
+	return true, name + " deleted"
 }
 
 // unknownPlaceholder returns the first "{NAME}" of a rewrite target that isn't a placeholder, or "".
@@ -1024,12 +816,10 @@ func unknownPlaceholder(target string) string {
 	}
 }
 
-// reservedResponseHeaders are the headers that HTTP sets for the connection and the length of a body, by their
-// canonical names: set by a site, they could cut a response or join it with the next one. A CGI can't set those of
-// the connection either (cgiHopByHopHeaders).
+// reservedResponseHeaders are the headers that HTTP sets for the connection and the length of a body, by canonical
+// name: a site could cut a response with them, or join it with the next one. For CGIs, see cgiHopByHopHeaders.
 var reservedResponseHeaders = map[string]bool{"Content-Length": true, "Transfer-Encoding": true, "Connection": true, "Keep-Alive": true, "Proxy-Connection": true, "Te": true, "Trailer": true, "Upgrade": true}
 
-// headerSetCaseInsensitive reports whether headers has name, in any case.
 func headerSetCaseInsensitive(headers map[string]string, name string) bool {
 	for header := range headers {
 		if strings.EqualFold(header, name) {
@@ -1039,9 +829,9 @@ func headerSetCaseInsensitive(headers map[string]string, name string) bool {
 	return false
 }
 
-// discardedFromFile logs an entry of turbo.config (or of a site kept without its folder, which comes back) that is
-// dropped because it can't be used: never without a word, as a rewrite that kept a folder private, or a header that
-// kept a site's pages safe, was. From the panel (isFromFile false), the action answers the reason instead.
+// discardedFromFile logs an entry of turbo.config, or of a site that comes back, that is dropped because it can't be
+// used: it may be a rewrite or a header that protected something. For the panel (isFromFile false), the action answers
+// the reason.
 func discardedFromFile(isFromFile bool, list string, site string, entry string, reason string) {
 	if !isFromFile {
 		return
@@ -1052,19 +842,16 @@ func discardedFromFile(isFromFile bool, list string, site string, entry string, 
 	slog.Warn("turbo.config entry discarded: "+reason, "list", list, "site", site, "entry", entry)
 }
 
-// invalidPreprocessorMark starts the value of a preprocessor of turbo.config whose extension or type is wrong: no
-// value written can have a NUL, so it only marks it (the rest is the value as written, kept for saving).
+// invalidPreprocessorMark starts the value of a preprocessor of turbo.config with a wrong extension or type, followed
+// by the value as written, for saving. No written value can have a NUL.
 const invalidPreprocessorMark = "\x00"
 
-// closedExtensionMark is the value of the extension that an entry of turbo.config that can't be used was meant for,
-// when no entry of that extension can be used: its files answer 500. It isn't written: it comes from that entry, which
-// is, each time the site is read (createSubdomainData leaves it out).
+// closedExtensionMark is the value of an extension that only an entry that can't be used was meant for: its files
+// answer 500. It isn't saved (createSubdomainData), as it comes from that entry each time the site is read.
 const closedExtensionMark = invalidPreprocessorMark + invalidPreprocessorMark
 
-// intendedExtension is the extension that the key of a preprocessor of turbo.config that can't be used was meant for:
-// what follows its last dot, in lower case, once what isn't a letter or a digit is taken from its ends ("php ", "php.",
-// "php,", "*.PHP", "blade.php" and a php with an invisible character after it are php), or "" if that is no extension
-// either (a space or a letter outside ASCII inside it).
+// intendedExtension is the extension that the key of a preprocessor that can't be used was meant for, or "": what
+// follows its last dot, without anything but letters and digits at its ends ("php ", "*.PHP" and "blade.php" are php).
 func intendedExtension(written string) string {
 	edges := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 	ext := strings.TrimFunc(strings.ToLower(written), edges)
@@ -1077,16 +864,14 @@ func intendedExtension(written string) string {
 	return ext
 }
 
-// preprocessorKeyIsExtension reports whether the key of a preprocessor, as it is kept, is an extension that files
-// have: the empty one, of the files without an extension, among them.
+// preprocessorKeyIsExtension reports whether the key of a preprocessor, as kept, is an extension that files have. The
+// empty one is that of the files without an extension.
 func preprocessorKeyIsExtension(key string) bool {
 	return key == "" || len(key) <= 12 && key[0] != '.' && extChars(key)
 }
 
-// failingPreprocessorKey is the key under which an entry of turbo.config that can't be used is kept, from its key as
-// written in lower case: without its first dot, as the extensions are kept, unless nothing else is left ("." alone
-// isn't the empty extension: kept as such, it closed the files without an extension, and was saved as "", which the
-// next start took for a preprocessor of all of them).
+// failingPreprocessorKey is the key under which an entry that can't be used is kept: ext without its first dot, but "."
+// alone stays, as the empty key would close the files without an extension.
 func failingPreprocessorKey(ext string) string {
 	if key := strings.TrimPrefix(ext, "."); key != "" || ext == "" {
 		return key
@@ -1094,9 +879,9 @@ func failingPreprocessorKey(ext string) string {
 	return ext
 }
 
-// closeIntendedExtensions marks, among the preprocessors of site, the extensions that its entries that can't be used
-// were meant for (intendedExtension), when their keys are no extension and no other entry has that extension, and takes
-// the mark from those that no entry closes any more. Callers hold the global lock.
+// closeIntendedExtensions marks, among the preprocessors of site, the extensions that only entries that can't be used
+// were meant for (closedExtensionMark), and takes the mark from those that no entry closes any more. Callers hold the
+// global lock.
 func closeIntendedExtensions(site string) {
 	entries := preprocessors[site]
 	closing := map[string]bool{}
@@ -1116,16 +901,15 @@ func closeIntendedExtensions(site string) {
 	}
 }
 
-// preprocessorCommand returns the executable a preprocessor value runs ("[<mode>>]<path>", as written in
-// turbo.config or addPreprocessor, with {TURBO_CURRENT_DIR} replaced), or why it can't run. The limit of 128
-// characters is for the path as written, without the mode.
+// preprocessorCommand returns the executable that a preprocessor value ("[<mode>>]<path>", as written) runs, or why it
+// can't run.
 func preprocessorCommand(value string) (executable string, problem string) {
 	_, executable, problem = preprocessorParts(value)
 	return executable, problem
 }
 
-// preprocessorParts returns the mode a preprocessor value runs its scripts with ("cgi" without one, in any case), and
-// its executable, as preprocessorCommand; or why it can't run, a mode this binary doesn't have among the reasons.
+// preprocessorParts returns the mode and the executable of a preprocessor value, or why it can't run. The mode is "cgi"
+// by default, and {TURBO_CURRENT_DIR} is replaced in the path, whose limit of 128 bytes is for the path as written.
 func preprocessorParts(value string) (mode preprocessorMode, executable string, problem string) {
 	if value == closedExtensionMark {
 		return nil, "", "an entry of turbo.config meant for this extension can't be used"
@@ -1145,7 +929,7 @@ func preprocessorParts(value string) (mode preprocessorMode, executable string, 
 	}
 	placeholder := "{" + currentDirPlaceholder + "}"
 	if !strings.Contains(path, placeholder) {
-		return mode, path, "" // Most values: the working directory isn't asked for on each request to a CGI
+		return mode, path, "" // Spares most requests to a CGI asking for the working directory
 	}
 	return mode, strings.Replace(path, placeholder, currentDir(), 1), ""
 }

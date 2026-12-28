@@ -2,17 +2,14 @@
 
 package server
 
-// The tests of the findings of the external review of v2.5.2 (GGCH) that only Windows has.
-
 import (
 	"io"
 	"os"
 	"testing"
 )
 
-// GGCH H-04: no other handle opens a temporary file of a CGI while it lives: it has a name in the temporary folder,
-// which another process of the same user could open to read, or write, the body or the answer that it holds. Turbo
-// reads and writes it by its own handle, and Windows deletes it when that handle closes.
+// No other handle opens a temporary file of a CGI while it lives: it has a name in the temporary folder, where another
+// process of the same user could read or write it. Windows deletes it when Turbo's handle closes.
 func TestGGCH_H04_TheTemporaryFilesOfTheCGIsAreNotShared(t *testing.T) {
 	file, err := openCGITempFile("turbo-cgi-ggch-*")
 	if err != nil {
@@ -31,7 +28,7 @@ func TestGGCH_H04_TheTemporaryFilesOfTheCGIsAreNotShared(t *testing.T) {
 		other.Close()
 		t.Error("another handle opened the temporary file to write it")
 	}
-	if _, err := os.Stat(name); err != nil { // Its name is there while it lives, as the tests of the CGIs look for it
+	if _, err := os.Stat(name); err != nil { // Its name is there while it lives
 		t.Errorf("stat of the temporary file: %v", err)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {

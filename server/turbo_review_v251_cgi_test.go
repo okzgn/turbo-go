@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the CGIs of the review of v2.5.1: each failed before its fix.
-
 import (
 	"io"
 	"os"
@@ -30,12 +28,10 @@ func main() {
 }
 `
 
-// V2.5.1 review CP-1 (decision E-2): through a rewrite whose target has a query, REQUEST_URI is what the client asked
-// for, as Apache and nginx pass it, without the parameters that the rewrite's query sets; QUERY_STRING is the client's
-// query without them, and the rewrite's after it. v2.5.1 put the whole QUERY_STRING in REQUEST_URI, and an
-// application that compares it with its canonical URL (WordPress's redirect_canonical) redirected without end. A CGI of
-// Go, which takes its URL from REQUEST_URI, never sees the client's value of a parameter that the rewrite sets, and
-// sees the rewrite's in QUERY_STRING only. The same for a CGI and for the mode dx.
+// Through a rewrite whose target has a query, REQUEST_URI is what the client asked for, as Apache and nginx pass it,
+// but the parameters that the rewrite's query sets; QUERY_STRING is the client's query without them, and the rewrite's
+// after it. Applications compare REQUEST_URI with their canonical URL (WordPress), and a CGI of Go takes its URL from
+// it: it must not see there the client's value of a parameter that the rewrite sets. The same for the mode dx.
 func TestR251_CP1_RequestURIIsWhatTheClientAskedFor(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)
@@ -104,7 +100,7 @@ func TestR251_CP1_RequestURIIsWhatTheClientAskedFor(t *testing.T) {
 	for path, lines := range map[string][]string{
 		"/g?role=admin&z=1":         {"query=z=1&role=user", "role=", "z=1", "path=/g"},
 		"/g":                        {"query=role=user", "role=", "z=", "path=/g"},
-		"/app.gocgi?role=admin&z=1": {"query=role=admin&z=1", "role=admin", "z=1", "path=/app.gocgi"}, // No rewrite
+		"/app.gocgi?role=admin&z=1": {"query=role=admin&z=1", "role=admin", "z=1", "path=/app.gocgi"},
 	} {
 		code, body, err := get(base, path, nil)
 		if err != nil || code != 200 {
@@ -118,8 +114,8 @@ func TestR251_CP1_RequestURIIsWhatTheClientAskedFor(t *testing.T) {
 	}
 }
 
-// cutBodyReader gives n bytes of "x", and then end: io.EOF for a body that ended, or what Go's body gives when the
-// connection ended before the length it said (io.ErrUnexpectedEOF).
+// cutBodyReader gives n bytes of "x", and then end: io.EOF for a body that ended, or io.ErrUnexpectedEOF, as Go's body
+// when the connection ended before the length it said.
 type cutBodyReader struct {
 	left int
 	end  error
@@ -137,9 +133,8 @@ func (r *cutBodyReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// V2.5.1 review CP-3: a body cut before its end (io.ErrUnexpectedEOF of the reader) is an error, with what it took of
-// the budgets given back, as on the way of the temporary file: in memory it was taken whole, with the length that
-// arrived. One that ends is the body.
+// A body cut before its end (io.ErrUnexpectedEOF of the reader) is an error, with what it took of the budgets given
+// back.
 func TestR251_CP3_ABodyCutShortIsAnError(t *testing.T) {
 	initForTest(t)
 	keys := cgiSlotKeys("192.0.2.9")

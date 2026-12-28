@@ -1,7 +1,7 @@
 //go:build unix
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -24,8 +24,6 @@ For commercial licensing, please visit one of the following:
 
 package customNetHttp
 
-// The process group of a CGI on Unix (turbo:P12, see 0.turbo.cgi.go).
-
 import (
 	"os"
 	"os/exec"
@@ -34,30 +32,27 @@ import (
 	"syscall"
 )
 
-// turboCGIGroup is a CGI's own process group: the process leads it and the
-// ones it leaves running inherit it.
+// turboCGIGroup is the process group of a CGI (turbo:P12): the process leads it, and what it starts inherits it.
 type turboCGIGroup struct {
 	pid    atomic.Int64
 	mutex  sync.Mutex
-	reaped bool // The leader was reaped once nothing kills the group any more (Linux): its ID may be another's
+	reaped bool // Never killed again: its ID may be another group's
 }
 
-// turboCGIPrepare prepares cmd to go in a process group of its own, which
-// cmd.Cancel (when the context expires) kills whole.
+// turboCGIPrepare gives cmd a process group of its own, which cmd.Cancel kills whole.
 func turboCGIPrepare(cmd *exec.Cmd) *turboCGIGroup {
 	group := &turboCGIGroup{}
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
-	cmd.Cancel = func() error { // cmd.Process already exists when exec calls it
+	cmd.Cancel = func() error {
 		return group.signal(cmd.Process.Pid)
 	}
 	return group
 }
 
-// start starts cmd in its group: its process makes it before it runs the
-// program, and names it.
+// start starts cmd, which makes its group before it runs the program.
 func (g *turboCGIGroup) start(cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
 		return err
@@ -66,8 +61,7 @@ func (g *turboCGIGroup) start(cmd *exec.Cmd) error {
 	return nil
 }
 
-// signal kills the group led by pid, unless its leader was reaped already:
-// then its ID may name another process's group.
+// signal kills the group led by pid, unless its ID may already name another group.
 func (g *turboCGIGroup) signal(pid int) error {
 	g.mutex.Lock()
 	defer g.mutex.Unlock()
@@ -77,23 +71,18 @@ func (g *turboCGIGroup) signal(pid int) error {
 	return syscall.Kill(-pid, syscall.SIGKILL)
 }
 
-// kill kills the whole group.
 func (g *turboCGIGroup) kill() {
 	if pid := int(g.pid.Load()); pid > 0 {
 		_ = g.signal(pid)
 	}
 }
 
-// wait waits for the leader to end (turboCGIWaitExit).
 func (g *turboCGIGroup) wait(cmd *exec.Cmd) {
 	turboCGIWaitExit(cmd)
 }
 
-// exited follows the end of the leader of a group kept running (TurboProcess),
-// once wait has seen it. Where wait reaped it (outside Linux), its ID may soon be
-// another process's group: what it left is killed now, and the group never
-// again. A kill long after, when a worker that ended while it waited is found,
-// could reach that other group.
+// exited follows the end, seen by wait, of the leader of a group kept running (TurboProcess). Outside Linux wait reaped
+// it, and its ID may soon be another group's: what it left is killed now, and the group never again.
 func (g *turboCGIGroup) exited() {
 	if turboCGIKeepsLeader {
 		return
@@ -104,15 +93,13 @@ func (g *turboCGIGroup) exited() {
 	g.mutex.Unlock()
 }
 
-// release ends the group's watch: on Linux, it reaps the leader, which
-// turboCGIWaitExit left as a zombie, and from then on the group is never
-// killed again.
+// release ends the use of the group, which is never killed again; on Linux, it reaps the leader.
 func (g *turboCGIGroup) release(cmd *exec.Cmd) {
 	if !turboCGIKeepsLeader {
 		return
 	}
 	g.mutex.Lock()
-	g.reaped = true // Before reaping it: a kill after it would reach whoever gets its ID
+	g.reaped = true // Before reaping: a kill after it would reach whoever gets the ID
 	g.mutex.Unlock()
 	cmd.Wait()
 }

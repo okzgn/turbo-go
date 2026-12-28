@@ -1,6 +1,6 @@
 package server
 
-// Go security patches ported to the fork (#66, T0.11).
+// Go security patches ported to the fork.
 
 import (
 	"bufio"
@@ -26,8 +26,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// CVE-2025-22871: the lines of a chunked body must end in CRLF; a bare LF, or
-// a CR before the end, is an error (request smuggling behind a proxy).
+// CVE-2025-22871: the lines of a chunked body must end in CRLF; a bare LF, or a CR before the end, is an error (request
+// smuggling behind a proxy).
 func TestT011_ChunkedBareLF(t *testing.T) {
 	for _, body := range []string{
 		"1\nX\r\n0\r\n\r\n",      // Size line ended by a bare LF
@@ -44,8 +44,7 @@ func TestT011_ChunkedBareLF(t *testing.T) {
 	}
 }
 
-// CVE-2023-39326: a sender can't add an unlimited amount of data that isn't
-// content (chunk extensions).
+// CVE-2023-39326: a sender can't add an unlimited amount of data that isn't content (chunk extensions).
 func TestT011_ChunkedExcess(t *testing.T) {
 	var sb strings.Builder
 	for i := 0; i < 64; i++ {
@@ -57,8 +56,7 @@ func TestT011_ChunkedExcess(t *testing.T) {
 	}
 }
 
-// CVE-2026-78667: a Range header with more than 200 ranges is ignored and the
-// whole file is served.
+// CVE-2026-78667: a Range header with more than 200 ranges is ignored and the whole file is served.
 func TestT011_RangeLimit(t *testing.T) {
 	dir := initForTest(t)
 	content := strings.Repeat("0123456789", 100)
@@ -81,8 +79,7 @@ func TestT011_RangeLimit(t *testing.T) {
 	}
 }
 
-// CVE-2026-94439: after answering a CONNECT, the server doesn't reuse the
-// connection for another request.
+// CVE-2026-94439: after answering a CONNECT, the server doesn't reuse the connection for another request.
 func TestT011_ConnectNoReuse(t *testing.T) {
 	srv := &customNetHttp.Server{Handler: customNetHttp.HandlerFunc(func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
 		w.WriteHeader(200)
@@ -113,8 +110,7 @@ func TestT011_ConnectNoReuse(t *testing.T) {
 	}
 }
 
-// selfSignedTLS returns a server TLS configuration with a self-signed
-// certificate for localhost and HTTP/2 enabled.
+// selfSignedTLS returns a server TLS configuration with a self-signed certificate for localhost and HTTP/2 enabled.
 func selfSignedTLS(t testing.TB) *tls.Config {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -139,8 +135,7 @@ func selfSignedTLS(t testing.TB) *tls.Config {
 	}
 }
 
-// HTTP/2 smoke test after porting the flow control and HPACK patches
-// (CVE-2026-78663, CVE-2026-97032): requests with a body, large response
+// HTTP/2 with the flow control and HPACK patches (CVE-2026-78663, CVE-2026-97032): requests with a body, large response
 // headers (asynchronous write) and requests cancelled halfway.
 func TestT011_HTTP2Smoke(t *testing.T) {
 	srv := &customNetHttp.Server{Handler: customNetHttp.HandlerFunc(func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
@@ -198,9 +193,8 @@ func TestT011_HTTP2Smoke(t *testing.T) {
 	}
 }
 
-// P6: the timeouts apply without a restart. An HTTP/2 connection opened with
-// IT = 0 must not break when the panel enables IT (the idle timer didn't exist
-// yet).
+// The timeouts apply without a restart: an HTTP/2 connection opened with IT = 0, and so without an idle timer, must not
+// break when the panel enables IT.
 func TestT04_HTTP2IdleTimeoutEnabledLater(t *testing.T) {
 	previous := *serverTimeLimits.Load()
 	t.Cleanup(func() { withGlobalLock(func() { setTimeLimits(func(t *customNetHttp.Timeouts) { *t = previous }) }) })
@@ -239,8 +233,8 @@ func TestT04_HTTP2IdleTimeoutEnabledLater(t *testing.T) {
 	fetch("after the idle close")
 }
 
-// R6 R-9: Turbo doesn't link Go's own net/http next to customNetHttp: its limits and its patches would be missing from
-// whatever used it, and nothing said so. The tests do use it, as clients; this looks at the program's packages.
+// Turbo doesn't link Go's own net/http next to customNetHttp: whatever used it would lack its limits and its patches.
+// The tests use it as clients, so this looks at the program's packages.
 func TestR6_NoRealNetHTTP(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go list")

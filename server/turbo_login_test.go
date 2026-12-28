@@ -1,7 +1,6 @@
 package server
 
-// A4 (H9, H46): login only by POST /admin:, with the credentials in the
-// body and a small body; signing out only by POST.
+// Login only by POST /admin:, with the credentials in a small body; signing out only by POST.
 
 import (
 	"bufio"
@@ -16,8 +15,8 @@ import (
 	"time"
 )
 
-// loginRequest sends a login with the given method, path, body and content
-// type, and returns the code, the body and whether it set the cookie.
+// loginRequest sends a login with the given method, path, body and content type, and returns the code, the body and
+// whether it set the cookie.
 func loginRequest(t *testing.T, base, method, path string, body io.Reader, contentType string) (int, string, bool) {
 	t.Helper()
 	req, _ := http.NewRequest(method, base+path, body)
@@ -43,8 +42,8 @@ func multipartCredentials(user, password string) (*bytes.Buffer, string) {
 	return &buf, w.FormDataContentType()
 }
 
-// H9: with the credentials in the URL, by GET or outside /admin: no session is
-// started; by POST /admin: with the credentials in the body, it is.
+// With the credentials in the URL, by GET or outside /admin: no session is started; by POST /admin: with the
+// credentials in the body, it is.
 func TestA4_LoginOnlyByPostBody(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -62,7 +61,7 @@ func TestA4_LoginOnlyByPostBody(t *testing.T) {
 	if cookie || strings.HasPrefix(body, "ok") {
 		t.Errorf("POST /admin:x: with credentials: %d cookie=%v %.40q", code, cookie, body)
 	}
-	for _, path := range []string{"/admin::", "/admin::x"} { // H60: only /admin: itself
+	for _, path := range []string{"/admin::", "/admin::x"} {
 		buf, contentType = multipartCredentials("Turbo", "Admin")
 		code, body, cookie = loginRequest(t, base, "POST", path, buf, contentType)
 		if cookie || strings.HasPrefix(body, "ok") {
@@ -89,8 +88,7 @@ func TestA4_LoginOnlyByPostBody(t *testing.T) {
 	}
 }
 
-// H46: the login body is limited to 4 KiB before it is read: with 1 MB the
-// answer is 413, without waiting for the rest.
+// The login body is limited to 4 KiB before it is read: with 1 MB the answer is 413, without waiting for the rest.
 func TestA4_LoginBodyLimit(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -119,8 +117,7 @@ func TestA4_LoginBodyLimit(t *testing.T) {
 	}
 }
 
-// H9: signing out only by POST; a GET (a link or an image on another
-// page) doesn't sign out.
+// A GET (a link or an image on another page) doesn't sign out.
 func TestA4_SignoutOnlyByPost(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)

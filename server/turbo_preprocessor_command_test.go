@@ -1,7 +1,6 @@
 package server
 
-// Review of 6046dbe (R6), O-7: the command of a preprocessor asks for the working directory only when its value
-// names it. Before, each request to a CGI asked the system for it, used or not.
+// The command of a preprocessor asks the system for the working directory only when its value names it.
 
 import (
 	"strings"
@@ -14,7 +13,7 @@ func TestR6_O7_PreprocessorCommandWithoutTheWorkingDirectory(t *testing.T) {
 		"cgi>C:/php/php-cgi.exe":                        "C:/php/php-cgi.exe",
 		"CGI>/opt/{OTHER}/bin":                          "/opt/{OTHER}/bin",
 		"{TURBO_CURRENT_DIR}/php/php-cgi":               currentDir() + "/php/php-cgi",
-		"cgi>{TURBO_CURRENT_DIR}/a/{TURBO_CURRENT_DIR}": currentDir() + "/a/{TURBO_CURRENT_DIR}", // Only the first, as before
+		"cgi>{TURBO_CURRENT_DIR}/a/{TURBO_CURRENT_DIR}": currentDir() + "/a/{TURBO_CURRENT_DIR}", // Only the first
 	} {
 		if executable, problem := preprocessorCommand(value); executable != expected || problem != "" {
 			t.Errorf("preprocessorCommand(%q) = %q, %q; expected %q", value, executable, problem, expected)

@@ -1,8 +1,7 @@
 package server
 
-// The tests of B17 of the review of v2.5.5: what a site has and can't be read (its permissions, a file that another program
-// keeps for itself, no descriptors left, a network disk that doesn't answer) was answered 404, as what it doesn't have, with
-// nothing in the log; and the page of a folder whose index couldn't be read was its next index.
+// What a site has and can't be read, for its permissions, another program, no descriptors left or a network disk, isn't
+// what it doesn't have.
 
 import (
 	"errors"
@@ -23,7 +22,7 @@ import (
 // r255Contents is the site localhost, with something of each kind that a site has.
 type r255Contents struct {
 	t         *testing.T
-	dir, root string // The directory of the sites, and the public folder of the site (@), each with a final "/"
+	dir, root string // The sites directory and @, each with a final "/"
 	logs      *syncBuffer
 }
 
@@ -94,8 +93,8 @@ type r255Way struct {
 	take func(t *testing.T, path string) (release func())
 }
 
-// r255Taken keeps the file or the folder at path from being opened, by the first of ways that does it: root reads
-// everything, and the CI's Windows what another program has open only for itself (r255HoldConfig).
+// r255Taken keeps path from being opened, by the first of ways that does it: root reads everything, and the CI's
+// Windows what another program has open only for itself.
 func r255Taken(t *testing.T, path string, ways ...r255Way) (release func()) {
 	t.Helper()
 	path = strings.TrimSuffix(path, "/")
@@ -118,7 +117,6 @@ func r255Taken(t *testing.T, path string, ways ...r255Way) (release func()) {
 	return nil
 }
 
-// r255PanelHost makes host the one of the panel, while the test lasts.
 func r255PanelHost(t *testing.T, host string) {
 	t.Helper()
 	list, problem := parsePanelAccess(host)
@@ -130,9 +128,9 @@ func r255PanelHost(t *testing.T, host string) {
 	t.Cleanup(func() { panelAccess.Store(previous) })
 }
 
-// B17: what a site has and can't be read now gets 503, and when to ask again, for the page, for the folder on the way to it,
-// for the script, whose source is never given, and for the folder of the site; neither the next index of a folder nor
-// anything of the site goes in its place. The log says once what it was and why, and it is served again once it can be read.
+// What can't be read gets 503, with a Retry-After: the page, the folder on the way to it, the script, whose source is
+// never given, and the folder of the site. Neither the next index nor anything of the site goes in its place. The log
+// says once what it was and why.
 func TestR255_B17_WhatCantBeReadIsNotMissing(t *testing.T) {
 	c := r255ContentsSite(t)
 	clock := r255Clock(t)
@@ -181,9 +179,9 @@ func TestR255_B17_WhatCantBeReadIsNotMissing(t *testing.T) {
 	}
 }
 
-// B17: what a site doesn't have is still a 404, with nothing in the log, whatever the system calls it: also a name that it
-// doesn't take, and a link that leads out of the site or nowhere. An index that isn't there, or that is a folder, still
-// leaves its place to the next one.
+// What a site doesn't have is a 404, with nothing in the log, whatever the system calls it: also a name that it doesn't
+// take, and a link that leads out of the site or nowhere. An index that isn't there, or that is a folder, leaves its
+// place to the next one.
 func TestR255_B17_WhatASiteDoesNotHave(t *testing.T) {
 	c := r255ContentsSite(t)
 	missing := func(t *testing.T, what, path string) {
@@ -220,9 +218,8 @@ func TestR255_B17_WhatASiteDoesNotHave(t *testing.T) {
 	}
 }
 
-// B17: which errors of the system say that a site doesn't have a name, and which that it can't be read, however Go wraps
-// them. One that this list doesn't know is of the second kind. Go calls "not found" also that of a network share whose
-// server doesn't answer.
+// Which errors of the system say that a site doesn't have a name, however Go wraps them; any other one says that it
+// can't be read. Go also calls "not found" that of a share whose server doesn't answer.
 func TestR255_B17_TheErrorsOfTheSystem(t *testing.T) {
 	missing := []syscall.Errno{syscall.ENOENT, syscall.ENOTDIR, syscall.EINVAL, syscall.ELOOP}
 	unreadable := []syscall.Errno{syscall.EACCES, syscall.EPERM, syscall.EIO, syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM, syscall.EAGAIN, syscall.EBUSY, syscall.ETIMEDOUT, syscall.Errno(99999)}
@@ -250,7 +247,8 @@ func TestR255_B17_TheErrorsOfTheSystem(t *testing.T) {
 	}
 }
 
-// B17: the log says once a minute, for each site and reason, what couldn't be read, however many files and requests there are.
+// The log says once a minute, for each site and reason, what couldn't be read, however many files and requests there
+// are.
 func TestR255_B17_TheLogSaysItOnceAMinute(t *testing.T) {
 	c := r255ContentsSite(t)
 	clock := r255Clock(t)
@@ -291,8 +289,8 @@ func TestR255_B17_TheLogSaysItOnceAMinute(t *testing.T) {
 	}
 }
 
-// B17: a site in use whose folder isn't there gets 503 until Turbo looks at the disk again, and then 404, once it is
-// deactivated; while it is the disk that isn't there, 503 all the time. It is served again when it comes back.
+// A site in use whose folder isn't there gets 503 until Turbo looks at the disk again, and then 404, as it is
+// deactivated; if it is the disk that isn't there, 503 all the time. It is served again when it comes back.
 func TestR255_B17_ASiteWithoutItsFolder(t *testing.T) {
 	for _, test := range []struct {
 		what, from, to string
@@ -343,7 +341,7 @@ func TestR255_B17_ASiteWithoutItsFolder(t *testing.T) {
 	}
 }
 
-// B17: over the network, with both protocols, the visitor gets the 503 and its connection goes on.
+// Over the network, with both protocols, the visitor gets the 503 and its connection goes on.
 func TestR255_B17_AVisitorGetsIt(t *testing.T) {
 	c := r255ContentsSite(t)
 	servers := r255Servers(t)
@@ -372,7 +370,7 @@ func TestR255_B17_AVisitorGetsIt(t *testing.T) {
 	}
 }
 
-// B17: the copy already compressed of a file is one more way to serve it: if it can't be read, the file goes as it is.
+// If the compressed copy of a file can't be read, the file goes as it is.
 func TestR255_B17_ACompressedCopyThatCantBeRead(t *testing.T) {
 	c := r255ContentsSite(t)
 	if applied, answer := lockedCheck(func() (bool, string) { return siteSSLSettingCheckers["Z"](false, "1", "localhost", "") }); !applied {
@@ -391,8 +389,8 @@ func TestR255_B17_ACompressedCopyThatCantBeRead(t *testing.T) {
 	check("with it again", "COMPRESSED", "br")
 }
 
-// B17: the file of an ACME challenge that can't be read gets 503, with why in the log: that of a site, which its front
-// controller doesn't answer, and that of the panel. One that isn't there is still what it was: the site's own answer, and 404.
+// The file of an ACME challenge that can't be read, of a site or of the panel, gets 503, with why in the log. One that
+// isn't there gets the site's own answer, or 404.
 func TestR255_B17_TheChallengesOfTheCertificates(t *testing.T) {
 	c := r255ContentsSite(t)
 	addSiteRewrites(t, map[string]string{"/": "/home.html"})

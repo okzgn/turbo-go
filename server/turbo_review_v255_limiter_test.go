@@ -1,6 +1,6 @@
 package server
 
-// Review of v2.5.5: how many requests of a client the limiter lets through (B2).
+// How many requests of a client the limiter lets through.
 
 import (
 	"fmt"
@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// r255Clock gives the limiters a clock of the test, in nanoseconds, which only moves when the test moves it: with atomic,
-// if it has servers, which look at it whenever a connection comes.
+// r255Clock gives the limiters a clock, in nanoseconds, that only the test moves: with atomic, if it has servers, which
+// look at it whenever a connection comes.
 func r255Clock(t *testing.T) *int64 {
 	clock, previous := int64(100*time.Second), monotonicNow
 	monotonicNow = func() int64 { return atomic.LoadInt64(&clock) }
@@ -19,11 +19,9 @@ func r255Clock(t *testing.T) *int64 {
 	return &clock
 }
 
-// B2: t after its first request, an IP has had CII × (⌊t/CIS⌋ + 1) requests at most, and it can have all of them,
-// whatever CIL is. Its count started again when CIL had passed, also halfway through a window of CIS, which gave its CII
-// requests once more: up to 50 times the limit got through with a CIL less than CIS. The periodic cleaning, which forgets
-// the counts that have ended, did the same. A count has now whole windows, as few as CIL needs, and what an IP doesn't use
-// of one window it can use in the next ones of the same count.
+// t after its first request, an IP has had CII × (⌊t/CIS⌋ + 1) requests at most, and it can have all of them, whatever
+// CIL is. A count has whole windows, as few as CIL needs, and what an IP doesn't use of a window it can use in the next
+// ones of the same count.
 func TestR255_B2_TheLimitIsCIIPerCIS(t *testing.T) {
 	initForTest(t)
 	r250KeepLimits(t)
@@ -32,7 +30,7 @@ func TestR255_B2_TheLimitIsCIIPerCIS(t *testing.T) {
 		{10000, 1000, 100, 10}, // The defaults
 		{10000, 50000, 10, 1},  // A window longer than the default CIL
 		{1000, 50000, 10, 1},   // The least CIL, and the longest window
-		{10000, 10001, 10, 1},  // About the same
+		{10000, 10001, 10, 1},
 		{10000, 10000, 10, 1},
 		{10000, 9999, 10, 2},
 		{10000, 3000, 10, 4}, // CIL is three windows and part of another
@@ -53,7 +51,7 @@ func TestR255_B2_TheLimitIsCIIPerCIS(t *testing.T) {
 				if cleaning {
 					cleanIPReferences()
 				}
-				return !perIPNotAvailable(client, true)
+				return !perIPNotAvailable(client)
 			}
 			another := func() clientAddress { // It has had a count, which ended a while ago
 				clients++
@@ -99,8 +97,8 @@ func TestR255_B2_TheLimitIsCIIPerCIS(t *testing.T) {
 	}
 }
 
-// B2: a CIL less than CIS is neither refused nor changed, from the panel or in turbo.config; each window of CIS is then
-// a count.
+// A CIL less than CIS is neither refused nor changed, from the panel or in turbo.config; each window of CIS is then a
+// count.
 func TestR255_B2_ACILLessThanCIS(t *testing.T) {
 	dir := initForTest(t)
 	r250KeepLimits(t)
@@ -127,7 +125,7 @@ func TestR255_B2_ACILLessThanCIS(t *testing.T) {
 	for _, moment := range []struct {
 		after  time.Duration
 		passed int
-		wait   string // Until the next window or, if it is later, the end of the block of 5 s (I27)
+		wait   string // Until the next window or, if it is later, the end of the block of 5 s
 	}{{0, 200, "10"}, {8 * time.Second, 0, "5"}, {20 * time.Second, 200, "10"}} { // The refusal at 8 s blocks it until 13 s
 		*clock = start + int64(moment.after)
 		passed, rec := 0, serveFrom(handler, "198.51.100.1")

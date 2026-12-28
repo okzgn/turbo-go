@@ -1,18 +1,5 @@
 package server
 
-// The independent review of v2.4.2 (blocks 6 to 8):
-// - the timer that publishes the certificates again overflowed for a certificate valid for centuries, and published
-//   and rearmed itself in a loop, holding the global lock;
-// - the default password signed in from a loopback address whatever the Host, so a page of another name that the
-//   browser of someone on this machine loaded, and whose name then resolved to 127.0.0.1 (DNS rebinding), could
-//   sign in with it;
-// - a login attempt took its counts again at its end, and a correct login of the same client in between (which
-//   trusts it) left its /48 with an attempt in flight forever;
-// - the current passwords of a session that were still being checked didn't count, so requests sent at once tried
-//   many before the fifth wrong one closed the session;
-// - an expired certificate of a name won over a valid wildcard that covers it;
-// - a shared ACME account that the server refused (deactivated) was copied into every new site's folder.
-
 import (
 	"context"
 	"os"
@@ -51,7 +38,7 @@ func TestRP3_Review_DefaultPasswordByAName(t *testing.T) {
 		{"127.0.0.1", "LOCALHOST:8080", nil, true},
 		{"127.0.0.1", "127.0.0.1:8080", nil, true},
 		{"::1", "[::1]", nil, true},
-		{"127.0.0.1", "attacker.test", nil, false}, // A page whose name resolves to 127.0.0.1
+		{"127.0.0.1", "attacker.test", nil, false}, // A page whose name resolves to 127.0.0.1 (DNS rebinding)
 		{"127.0.0.1", "attacker.test", map[string]string{"Origin": "http://attacker.test"}, false},
 		{"127.0.0.1", "192.0.2.10", nil, false},
 		{"127.0.0.1", "localhost", map[string]string{"Via": "1.1 proxy"}, false},

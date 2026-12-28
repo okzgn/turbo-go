@@ -1,9 +1,8 @@
 package server
 
-// T25 (N22): the schema version is read as a number or as an integer string,
-// a "^" that isn't understood makes the file invalid, the migration from v1
-// neither brings back discarded indexes nor overwrites an earlier backup, and
-// the v1 rewrites with "%" are decoded.
+// The schema version is read as a number or as an integer string, a "^" that isn't understood makes the file invalid,
+// the migration from v1 neither brings back discarded indexes nor overwrites an earlier backup, and the v1 rewrites
+// with "%" are decoded.
 
 import (
 	"encoding/json"
@@ -70,7 +69,7 @@ func TestN22_SecondV1Backup(t *testing.T) {
 	os.WriteFile(dir+"turbo.config.v1.bak", []byte("first"), 0600)
 	original := `{"localhost":{"":{}},".":{"CIL":"1000"}}`
 	loadConfig(t, dir, original)
-	ok := saveDefaultConfig() // It takes the locks itself (T20)
+	ok := saveDefaultConfig()
 	if !ok {
 		t.Fatal("couldn't save")
 	}
@@ -107,9 +106,8 @@ func TestN22_V1RewriteDecoded(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, F7: the rewrite sources of a v1 turbo.config are decoded once each, always with the same
-// result. Before, a decoded source added while the map was being walked could be decoded again, or not, depending on
-// the order of the map: /a%2541 ended up as /a%41 or as /aA.
+// The rewrite sources of a v1 turbo.config are decoded once each: /a%2541 is /a%41, never /aA, whatever the order of
+// the map.
 func TestRL_F7_V1RewriteSourcesDecodedOnce(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		var raw map[string]map[string]interface{}

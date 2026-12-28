@@ -1,6 +1,6 @@
 package server
 
-// Review of 6046dbe (R6 M-01): WFT, the time a site's file has to be written, apart from WT.
+// WFT is the time a site's file has to be written, apart from WT.
 
 import (
 	"bytes"
@@ -24,8 +24,8 @@ func withWFT(t *testing.T, limit time.Duration) {
 	fileWriteTimeout.Store(int64(limit))
 }
 
-// slowDownloadOf downloads url as a client that reads 256 KiB every 50 ms (about 5 MiB/s) does, and returns how many
-// bytes of the body it got.
+// slowDownloadOf downloads url as a client that reads 256 KiB every 50 ms (about 5 MiB/s), and returns how many bytes
+// of the body it got.
 func slowDownloadOf(t *testing.T, client *http.Client, url string) int64 {
 	t.Helper()
 	req, _ := http.NewRequest("GET", url, nil)
@@ -50,8 +50,8 @@ func slowDownloadOf(t *testing.T, client *http.Client, url string) int64 {
 	}
 }
 
-// R6 M-01: a file that a client takes longer than WT to download is whole when WFT gives it the time, in HTTP/1 and in
-// HTTP/2. Without WFT, WT cuts it, as always; and a WFT shorter than WT cuts it sooner.
+// A file that a client takes longer than WT to download is whole when WFT gives it the time, in HTTP/1 and in HTTP/2.
+// Without WFT, WT cuts it; and a WFT shorter than WT cuts it sooner.
 func TestR6_M01_FileWriteTimeout(t *testing.T) {
 	dir := initForTest(t)
 	const size = 16 << 20 // About 3 s for the slow client
@@ -94,7 +94,7 @@ func TestR6_M01_FileWriteTimeout(t *testing.T) {
 	}
 }
 
-// R6 M-01: WFT doesn't change how long a CGI may run, which is WT's, nor the time of its answer.
+// WFT doesn't change how long a CGI may run, which is WT's, nor the time of its answer.
 func TestR6_M01_FileWriteTimeoutLeavesCGIsToWT(t *testing.T) {
 	cgiSite(t)
 	withWT(t, 500*time.Millisecond)
@@ -107,8 +107,8 @@ func TestR6_M01_FileWriteTimeoutLeavesCGIsToWT(t *testing.T) {
 	}
 }
 
-// R6 M-01: setWFT takes a duration from 100 ms to 24 h, or 0 (WT applies), with the current password; it is saved
-// in turbo.config and read from it, and its default is 0.
+// setWFT takes a duration from 100 ms to 24 h, or 0 (WT applies), with the current password; it is saved in
+// turbo.config and read from it, and its default is 0.
 func TestR6_M01_FileWriteTimeoutSetting(t *testing.T) {
 	dir := initForTest(t)
 	if fileWriteTimeout.Load() != 0 {
@@ -149,7 +149,7 @@ func TestR6_M01_FileWriteTimeoutSetting(t *testing.T) {
 	if fileWriteTimeout.Load() != int64(5*time.Minute) {
 		t.Errorf("WFT after reading turbo.config: %v; expected 5m", time.Duration(fileWriteTimeout.Load()))
 	}
-	// A turbo.config without it, as those of earlier versions, leaves the default; an invalid one, too, with a warning
+	// A turbo.config without it leaves the default; an invalid one, too, with a warning
 	logs := captureLog(t)
 	loadConfig(t, dir, `{"^":{"v":"2"},"localhost":{"":{"-":{"index.html":"1"}}},".":{"WT":"10s"}}`)
 	if fileWriteTimeout.Load() != 0 {

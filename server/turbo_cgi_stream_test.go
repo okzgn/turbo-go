@@ -1,9 +1,8 @@
 package server
 
-// Streaming (production review of 775a809): the output of a CGI was never flushed to its client until the CGI ended
-// or the server's buffers filled, so server-sent events, progress and the heartbeats of long polling didn't work.
-// Now, when a CGI that goes on has been quiet for cgiQuietFlushDelay, what it wrote is flushed, and from then on what
-// it writes is flushed at once. A CGI that ends within that time is sent whole, with its length.
+// When a CGI that goes on has been quiet for cgiQuietFlushDelay, what it wrote is flushed to its client, and from then
+// on what it writes is flushed at once: server-sent events, progress and long polling need it. A CGI that ends within
+// that time is sent whole, with its length.
 
 import (
 	"bufio"

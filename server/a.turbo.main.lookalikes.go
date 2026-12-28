@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,14 +22,13 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// A rewrite is for a folder or a file of its site, and takes every path that opens it, however it is written: one that it
-// didn't take would be served as if the rewrite weren't there. Which names are the same one is for the disk to say, and each
-// kind has its rules. Windows and macOS ignore capitals. macOS, a folder with casefold (Linux) and a ZFS with normalization
-// take a letter and its accent apart for the letter that has it; the first two, "ß" for "ss"; and that folder and HFS+
-// don't look at some invisible characters. So the disk is asked. What rewrite finds by itself needs no question: the path
-// as it is written and, where names fold, in other capitals. Of the other rewrites, those that look like the path are
-// looked for (rewriteLookalikes), and the disk says whether both open the same, without the global lock (diskLookup).
-// Nearly every path looks like none, and nothing is asked.
+// A rewrite takes every path that opens its folder or file, however it is written: one that it missed would be served
+// as if the rewrite weren't there. Which names are the same is for the disk to say: some ignore capitals, take a letter
+// and its accent apart for the letter that has it, or "ß" for "ss", or ignore some invisible characters.
+//
+// rewrite finds by itself the path as it is written and, where names fold, in other capitals. The other rewrites that
+// look like it are found here, and the disk says, without the global lock, whether both open the same. Nearly every
+// path looks like none, and nothing is asked.
 
 import (
 	"math"
@@ -43,15 +42,15 @@ import (
 	"turbo/customNetHttp"
 )
 
-// diskLookup is how resolveRequest asks for what only the disk knows, which is never looked at with the global lock held: it
-// leaves the question and returns nil, and its next pass has the answer. Each question is asked once.
+// diskLookup is how resolveRequest, which holds the global lock, asks for what only the disk knows: it leaves the
+// question here, once, and its next pass has the answer.
 type diskLookup struct {
 	acme       acmeLookup
 	lookalikes lookalikeLookup
 }
 
-// answer looks at what the last pass of resolveRequest asked for, if anything: then it reports true, and another pass goes
-// on with it. Callers don't hold the global lock.
+// answer looks at what the last pass of resolveRequest asked for, and reports whether it asked, for another pass.
+// Callers don't hold the global lock.
 func (look *diskLookup) answer() bool {
 	if acme := &look.acme; acme.path != "" && !acme.checked {
 		info, err := siteDirStat(acme.path)
@@ -65,7 +64,7 @@ func (look *diskLookup) answer() bool {
 	return false
 }
 
-// acmeLookup asks whether the file of an ACME challenge, path, exists.
+// acmeLookup asks whether path, the file of an ACME challenge, exists.
 type acmeLookup struct {
 	path            string
 	checked, exists bool
@@ -73,12 +72,12 @@ type acmeLookup struct {
 
 // lookalike is a rewrite that looks like the path asked for, or like one of its folders.
 type lookalike struct {
-	source string // The path that the rewrite takes, as it is written
+	source string // As the rewrite is written
 	asked  string // The path asked for, or its folder
 }
 
-// lookalikeLookup asks which of the rewrites that look like a path is for what the path opens in root, the content folder of
-// the site: the first of them, in the order in which they go.
+// lookalikeLookup asks which of these rewrites, in order, is the first for what the path opens in root, the content
+// folder of the site.
 type lookalikeLookup struct {
 	root     string
 	rewrites []lookalike
@@ -86,8 +85,8 @@ type lookalikeLookup struct {
 	others   []lookalike // Those known to be for something else
 }
 
-// compare finds the rewrites that go before the first that is for what the path opens. If the folder can't be opened, none
-// is known to be for something else.
+// compare leaves in others the rewrites before the first that is for what the path opens; none, if the folder can't be
+// opened.
 func (lookup *lookalikeLookup) compare() {
 	lookup.answered = true
 	content, err := os.OpenRoot(lookup.root)
@@ -103,9 +102,8 @@ func (lookup *lookalikeLookup) compare() {
 	}
 }
 
-// first returns the path that the first of these rewrites takes, without those known to be for something else, or "". One
-// that wasn't asked about (it was added meanwhile) counts, as one that can't be known: a rewrite that closes a folder isn't
-// left out for that.
+// first returns the source of the first rewrite that isn't known to be for something else, or "". One added meanwhile
+// counts: a rewrite that closes a folder isn't left out for what isn't known.
 func (lookup *lookalikeLookup) first(rewrites []lookalike) string {
 	for _, rewrite := range rewrites {
 		if !slices.Contains(lookup.others, rewrite) {
@@ -115,9 +113,8 @@ func (lookup *lookalikeLookup) first(rewrites []lookalike) string {
 	return ""
 }
 
-// opensTheSame reports whether two paths of a site open the same file or folder, through the Root that serves it, or that
-// can't be known: an error that doesn't say that there is nothing by one of them (contentMissing). It is a variable so that
-// the tests can answer as a disk that isn't there.
+// opensTheSame reports whether two paths of a site open the same file or folder, or that can't be known. A variable for
+// the tests.
 var opensTheSame = func(content *os.Root, asked string, source string) bool {
 	opened, err := content.Stat(rootName(asked))
 	if err != nil {
@@ -130,17 +127,15 @@ var opensTheSame = func(content *os.Root, asked string, source string) bool {
 	return sameFileInfo(opened, rewritten) || !listedApart(content, rootName(asked), rootName(source))
 }
 
-// sameFileInfo is os.SameFile, which goes by the number that the disk gives each file. It is a variable so that the tests can
-// have a disk that gives one to each name of a file.
+// sameFileInfo is a variable for the tests.
 var sameFileInfo = os.SameFile
 
-// listedApart reports whether two names that look alike, and open files with different numbers, are two files: where they
-// differ, some name of the one asked for is in the list of its folder as it is written. Some disks give each name of a file a
-// number of its own (a network share mounted with noserverino, the shared folders of VirtualBox), and their folders list
-// only the name that it has. What can't be listed isn't known to be another file.
+// listedApart reports whether two names that look alike are two files, though their numbers differ. Some disks give
+// each name of a file its own number (a network share mounted with noserverino, the shared folders of VirtualBox), but
+// list only the name that it has: they are two if, where they differ, the one asked for is listed as written.
 func listedApart(content *os.Root, asked string, source string) bool {
 	folder, names, sourceNames := ".", strings.Split(asked, "/"), strings.Split(source, "/")
-	if len(names) != len(sourceNames) { // A last name that leaves nothing in the key: one of them is inside the other
+	if len(names) != len(sourceNames) { // A last name that leaves nothing in the key
 		return true
 	}
 	for i, name := range names {
@@ -152,7 +147,7 @@ func listedApart(content *os.Root, asked string, source string) bool {
 	return false
 }
 
-// folderLists reports whether a folder has an entry called name, written so.
+// folderLists reports whether a folder has an entry called exactly name; false if it can't be read.
 func folderLists(content *os.Root, folder string, name string) bool {
 	opened, err := content.Open(folder)
 	if err != nil {
@@ -164,26 +159,25 @@ func folderLists(content *os.Root, folder string, name string) bool {
 		if slices.Contains(names, name) {
 			return true
 		}
-		if err != nil { // The end, or what can't be read
+		if err != nil {
 			return false
 		}
 	}
 }
 
-// rewriteLookalikes returns the rewrites of a site that look like a decoded, clean request path or like one of its folders,
-// and go before the one that rewrite found for it (matched, or ""), in the order in which rewrite looks for them: those of
-// the path itself, of the folder named without its final "/", and of each folder that contains it, longest first. Those
-// that look like each other go in byte order. Callers hold the global lock, for reading or for writing.
+// rewriteLookalikes returns the rewrites of a site that look like a decoded, clean request path or one of its folders,
+// and go before the one that rewrite found (matched, or ""), in the order of rewrite. Those that look like each other
+// go in byte order. Callers hold the global lock, for reading or for writing.
 func rewriteLookalikes(path string, matched string, domain string, subdomain string) []lookalike {
 	rewrites := sitesMap[domain][subdomain]
 	if len(rewrites) == 0 || matched == path {
 		return nil
 	}
 	alike := lookalikeRewritesOf(domain, subdomain)
-	if len(alike.byKey) == 0 && isLookalikeKey(path) { // Each is its own key: another one would have another key
+	if len(alike.byKey) == 0 && isLookalikeKey(path) { // Path and rewrites are their own keys: none looks like it
 		return nil
 	}
-	taken := 0 // How much of the path the rewrite found takes: only a longer one goes before it
+	taken := 0 // Only a rewrite that takes more of the path goes before it
 	if matched != "" {
 		taken = matchedPrefixLength(path, matched)
 	}
@@ -200,7 +194,7 @@ func rewriteLookalikes(path string, matched string, domain string, subdomain str
 			found = append(found, lookalike{string(key), asked})
 		}
 	}
-	key, end := make([]byte, 0, 128), 0 // Those of the path up to each name
+	key, end := make([]byte, 0, 128), 0 // The key of the path up to each name, and where it ends
 	for name := range strings.SplitAfterSeq(path, "/") {
 		key, end = appendLookalikeKey(key, name, alike.longest), end+len(name)
 		if name == "" || len(key) > alike.longest { // Nothing after the final "/", or no rewrite is as long
@@ -221,9 +215,8 @@ func rewriteLookalikes(path string, matched string, domain string, subdomain str
 	return found
 }
 
-// lookalikeRewrites are the rewrites of a site by their lookalikeKey, in byte order: those of the keys that some rewrite isn't
-// written as. Any other key has at most the rewrite written as it, which isn't here. longest is the length of the longest key
-// of all.
+// lookalikeRewrites are the rewrites of a site by lookalikeKey, in byte order, but for the keys whose only rewrite is
+// written as them. longest is the length of the longest key of all.
 type lookalikeRewrites struct {
 	byKey   map[string][]string
 	longest int
@@ -248,8 +241,8 @@ func newLookalikeRewrites(rewrites map[string]string) *lookalikeRewrites {
 	return alike
 }
 
-// lookalikeRewritesOf returns the lookalikeRewrites of a site: those kept since the last write lock, made by the first
-// request that needs them. Callers hold the global lock, for reading or for writing.
+// lookalikeRewritesOf returns the lookalikeRewrites of a site, kept until the next write lock. Callers hold the global
+// lock, for reading or for writing.
 func lookalikeRewritesOf(domain string, subdomain string) *lookalikeRewrites {
 	kept := viewsKept()
 	if kept == nil {
@@ -266,10 +259,9 @@ func lookalikeRewritesOf(domain string, subdomain string) *lookalikeRewrites {
 	return alike.(*lookalikeRewrites)
 }
 
-// lookalikeKey returns what is left of a path without what some file system doesn't look at when it compares two names: its
-// capitals, its accents, its invisible characters, and whether its letters are written with others that stand for them
-// ("ß", a ligature, a wide form). Two paths that a file system takes for one have the same key, and two that have the same
-// may be different ones: it only says what to ask. A path that is its own key, as most are, is returned as it is.
+// lookalikeKey returns a path without what some file system ignores in a name: capitals, accents, invisible characters,
+// and letters written with others that stand for them ("ß", a ligature, a wide form). Two paths that a file system
+// takes for one have the same key; two with the same key may be different: it only says what to ask.
 func lookalikeKey(path string) string {
 	if isLookalikeKey(path) {
 		return path
@@ -277,7 +269,7 @@ func lookalikeKey(path string) string {
 	return string(appendLookalikeKey(make([]byte, 0, len(path)), path, math.MaxInt))
 }
 
-// isLookalikeKey reports whether a path is its own lookalikeKey at first sight: ASCII without capitals.
+// isLookalikeKey reports whether a path is its own lookalikeKey at first sight.
 func isLookalikeKey(path string) bool {
 	for i := 0; i < len(path); i++ {
 		if c := path[i]; c >= utf8.RuneSelf || 'A' <= c && c <= 'Z' {
@@ -287,11 +279,10 @@ func isLookalikeKey(path string) bool {
 	return true
 }
 
-// appendLookalikeKey appends the lookalikeKey of a path to key: what each of its characters gives, one after the other, and
-// only a "/" gives a "/". Once key is longer than enough it leaves the rest, so that a request can't make it work for more
-// than the rewrites need.
+// appendLookalikeKey appends the lookalikeKey of a path to key. It stops once key is longer than enough, so that a
+// request can't make it work for more than the rewrites need.
 func appendLookalikeKey(key []byte, path string, enough int) []byte {
-	var parts []byte // What a character is made of
+	var parts []byte
 	for size := 0; path != "" && len(key) <= enough; path = path[size:] {
 		if path[0] < utf8.RuneSelf {
 			key, size = utf8.AppendRune(key, foldRune(rune(path[0]))), 1
@@ -300,8 +291,7 @@ func appendLookalikeKey(key []byte, path string, enough int) []byte {
 		_, size = utf8.DecodeRuneInString(path)
 		parts = customNetHttp.NFKD.AppendString(parts[:0], path[:size])
 		for _, r := range string(parts) {
-			// Every mark, the accents among them: the systems that take some for others, or put them in order, don't do it
-			// alike. But the iota written below, which folds to an iota.
+			// Every mark goes, as file systems don't agree on them, but the iota subscript, which folds with the iota.
 			if r >= utf8.RuneSelf && r != '\u0345' && unicode.In(r, unicode.M, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point) {
 				continue
 			}

@@ -1,9 +1,8 @@
 package server
 
-// T18 (I9, I11; D25 (b), D26 (a)): concurrent CGI processes have a limit
-// (CGP, 0 = max(16, 4×NumCPU)): without a free slot within 2 s, 503 with
-// Retry-After. A body of unknown length (chunked, or HTTP/2 without
-// Content-Length) reaches the CGI whole, up to MBB, with CONTENT_LENGTH.
+// Concurrent CGI processes have a limit (CGP, 0 = max(16, 4×NumCPU)): without a free slot within 2 s, 503 with
+// Retry-After. A body of unknown length (chunked, or HTTP/2 without Content-Length) reaches the CGI whole, up to MBB,
+// with CONTENT_LENGTH.
 
 import (
 	"bytes"
@@ -29,8 +28,7 @@ func cgiLoadSetup(t *testing.T) (string, string) {
 	return dir, startServer(t)
 }
 
-// I9: with CGP=3, of 20 slow CGIs at once, 3 run and the rest get 503 with
-// Retry-After without hanging.
+// With CGP=3, of 20 slow CGIs at once, 3 run and the rest get 503 with Retry-After without hanging.
 func TestI09_CGIConcurrencyLimit(t *testing.T) {
 	_, base := cgiLoadSetup(t)
 	if ok, msg := defaultSettingValidators["."]["CGP"]("3", "Admin"); !ok {
@@ -85,8 +83,7 @@ func TestI09_CGPSetting(t *testing.T) {
 	}
 }
 
-// I11: chunked POSTs of 100 KiB and 3 MiB (MBB of 5 MiB): the CGI gets the
-// whole body; one larger than MBB, 413.
+// Chunked POSTs of 100 KiB and 3 MiB (MBB of 5 MiB) reach the CGI whole; one larger than MBB gets 413.
 func TestI11_CGIChunkedBody(t *testing.T) {
 	_, base := cgiLoadSetup(t)
 	maxBodySize.Store(5 << 20)
@@ -117,7 +114,7 @@ func TestI11_CGIChunkedBody(t *testing.T) {
 	}
 }
 
-// I11: over HTTP/2, a POST without Content-Length reaches the CGI.
+// Over HTTP/2, a POST without Content-Length reaches the CGI.
 func TestI11_CGIHTTP2BodyWithoutLength(t *testing.T) {
 	cgiSite(t)
 	cfg := selfSignedTLS(t)

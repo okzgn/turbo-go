@@ -1,5 +1,4 @@
-# MSVC: LuaJIT is built with the static C runtime (/MT), so the program is too (one runtime, and no DLL of it to
-# install); and LuaJIT exports its functions, so the linker would write a .lib and a .exp beside each program.
+# MSVC: the static C runtime, as LuaJIT; and without the .lib and .exp that its exports would leave
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/NOIMPLIB", "-C", "link-arg=/NOEXP"]
 

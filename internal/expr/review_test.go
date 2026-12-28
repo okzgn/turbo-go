@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,17 +22,15 @@ For commercial licensing, please visit one of the following:
 
 package expr
 
-// What the second review of v2.5 found in the language: each case failed before its fix.
-
 import (
 	"errors"
 	"strings"
 	"testing"
 )
 
-// The rules of a target that only the texts joined, or the end of the expression, break: a redirection without a
-// host whatever it gives, "//" or ".." made of two texts, and a host that ends with the labels a wildcard lets the
-// client choose ("https://" + SUBDOMAIN, with SUBDOMAIN "evil.example" of the host evil.example.mysite.com).
+// The rules of a target hold for the texts once joined and for the end of the expression: a redirection has a host, no
+// "//" or ".." is made of two texts, and no host ends with the labels a wildcard lets the client choose ("https://" +
+// SUBDOMAIN, with SUBDOMAIN "evil.example" of the host evil.example.mysite.com).
 func TestTargetsJoinedTextsAndHostsEnd(t *testing.T) {
 	const host, joined, labels = "the target needs a host", "a target can't have '..' or '//'", "can't end the host of a redirection"
 	for _, c := range []struct {
@@ -82,16 +80,16 @@ func TestTargetsJoinedTextsAndHostsEnd(t *testing.T) {
 			t.Errorf("%s: %v", source, err)
 		}
 	}
-	// What a host made of labels and a "." gives, part by part: the caller checks it again as it places them
+	// The caller checks the parts of the host again as it places them
 	got, err := mustCompile(t, "'https://' + SUBDOMAIN + '.' + DOMAIN", rewriteOptions).Rewrite(&fakeRequest{vars: map[Variable]string{Subdomain: "a.b", Domain: "example.com"}})
 	if err != nil || len(got) != 4 || got[1].Class != Labels || got[3].Class != Host {
 		t.Errorf("labels, a dot and a host: %+v, %v", got, err)
 	}
 }
 
-// quoted keeps a text together only where the header's grammar has quoted texts: in Set-Cookie a ";" inside the
-// quotes still starts an attribute ("lang=\"x; Domain=example.com\""), and Content-Security-Policy has no quoted texts
-// at all. Compiled for such a header (NoQuoted), it is refused where it reaches the value.
+// quoted keeps a text together only where the header's grammar has quoted texts: in Set-Cookie a ";" inside the quotes
+// still starts an attribute ("lang=\"x; Domain=example.com\""), and Content-Security-Policy has no quoted texts. For
+// such a header (NoQuoted) it is refused.
 func TestQuotedOnlyWhereQuotesHold(t *testing.T) {
 	noQuoted := headerOptions
 	noQuoted.NoQuoted = true

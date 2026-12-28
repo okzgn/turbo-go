@@ -1,8 +1,8 @@
 package server
 
-// Review of 6046dbe (R6), V-08 and P-12: the panel's actions that change files (a site's folder, a certificate's files,
-// the folders of the certificates) and the load of a certificate just issued don't touch the disk holding the global
-// lock, so a slow or network disk doesn't stop every request while they run.
+// The panel's actions that change files (a site's folder, a certificate's files, the folders of the certificates) and
+// the load of a certificate just issued don't touch the disk holding the global lock: a slow or network disk would stop
+// every request meanwhile.
 
 import (
 	"crypto/tls"
@@ -16,7 +16,7 @@ import (
 )
 
 // slowDiskWork makes each removal of a certificate file, each folder made, each certificate file read and each pair
-// loaded take 600 ms, as on a slow network disk.
+// loaded take 600 ms.
 func slowDiskWork(t *testing.T) {
 	t.Helper()
 	remove, makeDir, read, load := siteFileRemove, siteDirMake, certificateFileRead, certificatePairLoad
@@ -30,10 +30,9 @@ func slowDiskWork(t *testing.T) {
 	})
 }
 
-// slowDiskMargin is how long a request may take while something works on a slow disk (600 ms per operation or more,
-// slowDiskWork and slowStatOf): one held by the global lock waits at least 400 ms, as it starts 200 ms into the action.
-// At 150 ms, a request that nothing held went over it now and then on a busy machine (154 ms), or when it was the first
-// one of the run on Windows, where Go then reads the types of the files from the registry.
+// slowDiskMargin is how long a request may take while something works on a slow disk (600 ms per operation or more):
+// one held by the global lock waits at least 400 ms, as it starts 200 ms into the action, and a free one may take 150
+// ms on a busy machine.
 const slowDiskMargin = 300 * time.Millisecond
 
 func dirThere(path string) bool {
@@ -41,7 +40,7 @@ func dirThere(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// R6 V-08: adding a site or a subdomain, deleting a site's certificate and asking for one, with a slow disk.
+// Adding a site or a subdomain, deleting a site's certificate and asking for one, with a slow disk.
 func TestR6_V08_SiteActionsWithASlowDisk(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", 90*24*time.Hour, "localhost")
@@ -74,14 +73,13 @@ func TestR6_V08_SiteActionsWithASlowDisk(t *testing.T) {
 	}
 }
 
-// siteExistsLocked is siteExists with the read lock.
 func siteExistsLocked(domain, subdomain string) bool {
 	globalMutex.RLock()
 	defer globalMutex.RUnlock()
 	return siteExists(domain, subdomain)
 }
 
-// R6 P-12: the panel's certificate, looked at (its expiry) and deleted, with a slow disk.
+// The panel's certificate, looked at (its expiry) and deleted, with a slow disk.
 func TestR6_P12_PanelCertificateWithASlowDisk(t *testing.T) {
 	dir, base, token, _ := panelCertSetup(t, "ok")
 	if code, body := postHost(t, base, "panel.test", "/admin:inside:cfgPC?"+url.Values{"a": {"1"}, "z": {"admin@example.com"}}.Encode(), token); code != 202 {
@@ -113,7 +111,7 @@ func TestR6_P12_PanelCertificateWithASlowDisk(t *testing.T) {
 	}
 }
 
-// R6 V-08: a certificate just issued is read before taking the global lock that puts it in use.
+// A certificate just issued is read before taking the global lock that puts it in use.
 func TestR6_V08_IssuedCertificateLoadedWithoutTheGlobalLock(t *testing.T) {
 	dir := initForTest(t)
 	useFakeCertbot(t, "ok")
@@ -143,8 +141,7 @@ func TestR6_V08_IssuedCertificateLoadedWithoutTheGlobalLock(t *testing.T) {
 	}
 }
 
-// R6 V-08: a deletion whose files can't be removed changes nothing: the certificate stays in use, and the state of the
-// site's or the panel's certificate is as it was.
+// A deletion whose files can't be removed changes nothing: the certificate stays in use, and its state is as it was.
 func TestR6_V08_DeletionThatFailsChangesNothing(t *testing.T) {
 	dir, base, token, _ := panelCertSetup(t, "ok")
 	if code, body := postHost(t, base, "panel.test", "/admin:inside:cfgPC?"+url.Values{"a": {"1"}, "z": {"admin@example.com"}}.Encode(), token); code != 202 {
@@ -187,10 +184,9 @@ func TestR6_V08_DeletionThatFailsChangesNothing(t *testing.T) {
 	}
 }
 
-// R6 R-0: adding a site from the panel keeps the subdomains that its domain already has without their root (a folder
-// whose root was refused while another site had its key, and whose subdomain was activated). The check that addSite
-// makes before the folder is made undid the site with deleteSiteLocked, which for a root deletes the whole domain:
-// those subdomains lost their preprocessors, headers and aliases, and their scripts would be served as text.
+// Adding a site from the panel keeps the subdomains that its domain already has without their root (a folder whose root
+// was refused while another site had its key): undoing the site with deleteSiteLocked would delete the whole domain,
+// and the scripts of those subdomains would be served as text.
 func TestR6_V08_AddSiteKeepsSubdomainsWithoutRoot(t *testing.T) {
 	dir := initForTest(t)
 	rootless := func(domain string) {
@@ -237,7 +233,7 @@ func TestR6_V08_AddSiteKeepsSubdomainsWithoutRoot(t *testing.T) {
 	if siteExistsLocked("panel.b.test", "") || !kept("panel.b.test") {
 		t.Error("a site refused for the panel's host stayed, or took the subdomain of its domain with it")
 	}
-	// And a site whose domain had nothing leaves nothing when it is refused
+	// A site whose domain had nothing leaves nothing when it is refused
 	list, _ = parsePanelAccess("only.c.test")
 	panelAccess.Store(list)
 	if ok, _ := addSiteFromPanel("only.c.test", ""); ok {
@@ -252,9 +248,8 @@ func TestR6_V08_AddSiteKeepsSubdomainsWithoutRoot(t *testing.T) {
 	}
 }
 
-// R6 R-1: asking for the panel's certificate with its folders already there makes none, and looks at none with the
-// global lock held. They were made before the lock only when they were missing; there, MkdirAll looked at them again
-// under it.
+// Asking for the panel's certificate with its folders already there makes none, and looks at none with the global lock
+// held (MkdirAll would).
 func TestR6_P12_PanelCertificateFoldersAlreadyThere(t *testing.T) {
 	dir, base, token, _ := panelCertSetup(t, "ok")
 	for _, folder := range []string{certificatesDirName, panelCertDirName + "/" + acmeWebrootDirName} {
@@ -287,8 +282,7 @@ func TestR6_P12_PanelCertificateFoldersAlreadyThere(t *testing.T) {
 	}
 }
 
-// R6 R-2: "Create SSL" makes the folder of the certificates only when Certbot is going to run. It was made for every
-// request with an e-mail, also for a site that already had its certificate.
+// "Create SSL" makes the folder of the certificates only when Certbot is going to run.
 func TestR6_V08_CertificatesFolderOnlyForCertbot(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", 90*24*time.Hour, "localhost")
@@ -311,7 +305,7 @@ func TestR6_V08_CertificatesFolderOnlyForCertbot(t *testing.T) {
 		t.Error("the folder of the certificates wasn't made for Certbot")
 	}
 	waitIdle()
-	// The error of that attempt waits to be answered: it is, and nothing is made for it
+	// The error of that attempt is waiting to be answered: nothing is made for it
 	os.RemoveAll(dir + certificatesDirName)
 	if code, body, _ := post(base, ask, tok); code != 400 || strings.Contains(body, "WAIT") {
 		t.Errorf("the error of the last attempt: %d %q; expected it answered with 400", code, body)

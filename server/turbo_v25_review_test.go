@@ -1,7 +1,5 @@
 package server
 
-// What the second review of v2.5 found (expressions and the mode dx): each test failed before its fix.
-
 import (
 	"os"
 	"os/exec"
@@ -14,9 +12,8 @@ import (
 	"time"
 )
 
-// A program slower to start than WT: the start of each request that gave up goes on until the worker greets, and it
-// counts with the workers in use, up to CGP at once; the requests beyond get 503, as without a free slot. Each request
-// started one more, beyond the slots.
+// With a program slower to start than WT, the start of each request that gave up goes on until the worker greets, and
+// it counts with the workers in use, up to CGP at once; the requests beyond get 503, as without a free slot.
 func TestDXStartsAreBoundedBySlots(t *testing.T) {
 	_, base := setupDX(t, dxVariant(t, "slowgreet-bounded"))
 	if ok, message := setting("WT", "200ms"); !ok {
@@ -49,8 +46,7 @@ func TestDXStartsAreBoundedBySlots(t *testing.T) {
 }
 
 // A worker has an environment of its own also when Turbo's has none of what a CGI gets of it (PATH, the temporary
-// folder, what the system needs): an empty one was nil, and exec gave the worker Turbo's whole environment,
-// TURBO_PASSWORD with it.
+// folder, what the system needs): with a nil one, exec would give it Turbo's, TURBO_PASSWORD included.
 func TestDXEnvironmentIsNeverTurbos(t *testing.T) {
 	for _, name := range append([]string{"PATH", "SystemRoot", "COMSPEC", "PATHEXT", "WINDIR", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"}, cgiTempVariables...) {
 		t.Setenv(name, "")
@@ -67,10 +63,9 @@ func TestDXEnvironmentIsNeverTurbos(t *testing.T) {
 	}
 }
 
-// A worker that ends right after a whole answer (as one that ends after some requests) isn't the end of the next
-// request: its end, not seen yet, cost that request a 500. The request goes to another worker when nothing of it
-// reached the ended one (it couldn't be written: any request), or when that one ended without a byte of an answer and
-// the request may be made twice (GET, without a body); a POST that reached it isn't made again.
+// A worker that ends right after a whole answer isn't the end of the next request, which goes to another worker when
+// nothing of it reached the ended one (it couldn't be written: any request), or when that one ended without a byte of
+// an answer and the request may be made twice (GET, without a body). A POST that reached it isn't made again.
 func TestDXWorkerThatEndsAfterItsAnswer(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	for i := range 10 {
@@ -81,7 +76,7 @@ func TestDXWorkerThatEndsAfterItsAnswer(t *testing.T) {
 			t.Errorf("%d: the next request: %d %q; expected 200", i, code, body)
 		}
 	}
-	for i := range 3 { // Its input closed, and still running: the next request, a POST, can't be written to it
+	for i := range 3 { // Its input closed, and still running: a POST can't be written to it
 		if code, body := dxRequest(t, "GET", base, "/x.dx?closein=1", nil, nil); code != 200 {
 			t.Fatalf("%d: the answer of a worker that closes its input after it: %d %q", i, code, body)
 		}
@@ -89,7 +84,7 @@ func TestDXWorkerThatEndsAfterItsAnswer(t *testing.T) {
 			t.Errorf("%d: a POST after it: %d %q; expected 200 with its body", i, code, body)
 		}
 	}
-	// A POST that a worker took, and ended without answering, isn't made again: it gets 500
+	// A POST that a worker took, and ended without answering, gets 500
 	before := pidAfter(t, base)
 	if code, _ := dxRequest(t, "POST", base, "/x.dx?die=before", []byte("once"), nil); code != 500 {
 		t.Errorf("a POST whose worker ended without answering: %d; expected 500", code)
@@ -100,7 +95,7 @@ func TestDXWorkerThatEndsAfterItsAnswer(t *testing.T) {
 }
 
 // The starts of a program that fail together (requests at once while its binary is replaced, for one) count once: the
-// next start waits 1 s, as after one failure. Each counted on its own: five made it wait 16 s.
+// next start waits 1 s, as after one failure.
 func TestDXStartsThatFailTogetherCountOnce(t *testing.T) {
 	saved := dxGreetingWait
 	dxGreetingWait = 300 * time.Millisecond
@@ -126,9 +121,9 @@ func TestDXStartsThatFailTogetherCountOnce(t *testing.T) {
 	}
 }
 
-// When WT runs out, Turbo kills its worker and closes its ends of the worker's pipes: something that the worker
-// started outside its group (setsid), and that still held them, held the request and its slot until it ended. On
-// Windows the Job Object ends whatever the worker started.
+// When WT runs out, Turbo kills its worker and closes its ends of the worker's pipes: something that the worker started
+// outside its group (setsid), and that still holds them, doesn't hold the request nor its slot. On Windows the Job
+// Object ends whatever the worker started.
 func TestDXPipesHeldOutsideTheGroup(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Job Object ends every process that a worker starts")
@@ -150,8 +145,7 @@ func TestDXPipesHeldOutsideTheGroup(t *testing.T) {
 	}
 }
 
-// HEADER('Host') is the host of the request: Go keeps it apart from the other headers, and it gave nothing, so that a
-// condition on it never held (and the response varied by Host all the same).
+// HEADER('Host') is the host of the request, which Go keeps apart from the other headers.
 func TestExpressionReadsTheHost(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/page.html", []byte("page"), 0644)
@@ -163,7 +157,7 @@ func TestExpressionReadsTheHost(t *testing.T) {
 }
 
 // lower and upper of REWRITE_COMPLEMENT keep its rule: the rest of the path in other capitals, and the request's query
-// as it came, after it in a redirection. Changed, it was placed as any value: the query went into the path, encoded.
+// as it came, after it in a redirection.
 func TestRewriteComplementInOtherCapitals(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/files", 0755)
@@ -181,8 +175,8 @@ func TestRewriteComplementInOtherCapitals(t *testing.T) {
 	}
 }
 
-// A redirection whose host a keyword left empty is logged once a minute for its rewrite, whatever the host and port
-// the client names: keyed by them, each request with another port wrote a line.
+// A redirection whose host a keyword left empty is logged once a minute for its rewrite, whatever the host and port the
+// client names.
 func TestRedirectionWithoutAHostIsLoggedOnceWhateverTheHost(t *testing.T) {
 	initForTest(t)
 	addSiteRewrites(t, map[string]string{"/x": "https://{FIRST_SITE}/x"})
@@ -199,8 +193,8 @@ func TestRedirectionWithoutAHostIsLoggedOnceWhateverTheHost(t *testing.T) {
 	}
 }
 
-// quoted isn't for the headers whose grammar doesn't keep a quoted text together: in Set-Cookie a ";" inside the
-// quotes added an attribute ("lang=\"x; Domain=example.com\""), and Content-Security-Policy has no quoted texts.
+// quoted isn't for the headers whose grammar doesn't keep a quoted text together: in Set-Cookie a ";" inside the quotes
+// adds an attribute, and Content-Security-Policy has no quoted texts.
 func TestQuotedIsRefusedWhereItDoesntHold(t *testing.T) {
 	initForTest(t)
 	for _, header := range []string{"Set-Cookie", "set-cookie", "Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
@@ -214,8 +208,8 @@ func TestQuotedIsRefusedWhereItDoesntHold(t *testing.T) {
 	addSiteHeaders(t, map[string]string{"Content-Disposition": "='attachment; filename=' + quoted(FILE)", "Set-Cookie": "='lang=' + token(QUERY('l'))"})
 }
 
-// The host of a redirection checked again for each request: labels that the client may choose need a "." and the
-// rest of the host after them (Compile refuses the expressions that don't).
+// The host of a redirection checked again for each request: labels that the client may choose need a "." and the rest
+// of the host after them.
 func TestHostAfterLabels(t *testing.T) {
 	for _, c := range []struct {
 		state int
@@ -242,11 +236,10 @@ func TestHostAfterLabels(t *testing.T) {
 	}
 }
 
-// The targets written as a text follow the rules of an expression's (§6.3 of the API): the host of a redirection only
-// gets the names of the site, of its wildcards and the rewrite's key; {SUBDOMAIN} and {FIRST_SUBDOMAIN}, which a
-// wildcard lets the client choose, only start it; and {TURBO_CURRENT_DIR} is no keyword of a rewrite. They let the
-// client choose where the visitors go, or put a folder of the server in a URL. Refused when added, dropped from
-// turbo.config with a warning, and 500 for one kept before.
+// The targets written as a text follow the rules of an expression's (§6.3 of the API), so that the client can't choose
+// where the visitors go: the host of a redirection only gets the names of the site and of its wildcards; {SUBDOMAIN}
+// and {FIRST_SUBDOMAIN} only start it; and {TURBO_CURRENT_DIR} is no keyword of a rewrite. Refused when added, dropped
+// from turbo.config with a warning, and 500 for one kept.
 func TestTextTargetsFollowTheRulesOfExpressions(t *testing.T) {
 	initForTest(t)
 	add := func(target string) (bool, string) {
@@ -266,7 +259,7 @@ func TestTextTargetsFollowTheRulesOfExpressions(t *testing.T) {
 		"https://{SUBDOMAIN}m/x":                   "can't end the host",
 		"/x/{TURBO_CURRENT_DIR}":                   "{TURBO_CURRENT_DIR} can't be in a rewrite",
 		"https://x.example/?d={TURBO_CURRENT_DIR}": "{TURBO_CURRENT_DIR} can't be in a rewrite",
-		"https://x.example{REWRITE}":               "{REWRITE} starts with", // Always "/": no URL in the host (review of v2.5.1, XP-3)
+		"https://x.example{REWRITE}":               "{REWRITE} starts with", // Always "/": no URL in the host
 	} {
 		if ok, message := add(target); ok || !strings.Contains(message, want) {
 			t.Errorf("%s: %v %q; expected %q", target, ok, message, want)

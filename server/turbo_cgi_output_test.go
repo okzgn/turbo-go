@@ -1,15 +1,9 @@
 package server
 
-// V1, V6, V17 and V18 (production review of 775a809): the output of a CGI that waits for its client.
-// - V1: the temporary file of a response stays within its limit on disk (it grew with everything the CGI wrote while
-//   the limits counted only what wasn't sent), and so do the files of all of them.
-// - V17: the memory of a response counts what the sender has taken and not yet written.
-// - V6: a client (an IPv4 address or an IPv6 /64) may take a quarter of each budget and a /48 half, and only a quarter
-//   of the CGI slots may wait for one client's responses (a half for a /48): beyond, the response is cut and its CGI
-//   ended. Before, the clients of one address that didn't read filled the budgets and then held every slot.
-// - V18: a cut response frees its slot at once, not after the sender gives up on its client.
-// And, in v2.4.2, the output waits in temporary files of an eighth of the limit of a response each, removed as soon
-// as they are sent (TestRP3_*).
+// The output of a CGI that waits for its client. What a response keeps in memory and in temporary files has limits, and
+// so has what all of them keep together. A client (an IPv4 address or an IPv6 /64) may take a quarter of each budget
+// and a /48 half, and only a quarter of the CGI slots may wait for one client's responses (a half for a /48): beyond,
+// the response is cut, its CGI ended and its slot freed, so that clients that don't read can't hold every slot.
 
 import (
 	"bytes"
@@ -192,10 +186,8 @@ func TestRP2_V1_FileNeverExceedsItsLimit(t *testing.T) {
 	}
 }
 
-// v2.4.2: the output waits in temporary files of an eighth of the limit of a response each, and one that its client
-// has taken whole is removed, and given back, at once: what was sent never takes more than one of them. The single
-// file was emptied only once its client had taken all of it, so with a client almost as fast as its CGI it held, on
-// disk and in the budgets, everything already sent, up to the limit of the response, where the CGI then waited.
+// The output waits in temporary files of an eighth of the limit of a response each, and one that its client has taken
+// whole is removed, and given back, at once: what was sent never takes more than one of them.
 func TestRP3_SentOutputReleased(t *testing.T) {
 	temp := withCGIOutputTemp(t)
 	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 16 << 10, budget: 64 << 20, fileMax: 1 << 20, fileBudget: 1 << 30}) // Files of 128 KiB
@@ -250,7 +242,7 @@ func TestRP3_SentOutputReleased(t *testing.T) {
 	}
 	output.mutex.Lock()
 	var sizes []int64
-	for _, segment := range output.segments { // Without a name on Unix: looked at through the file itself
+	for _, segment := range output.segments { // Looked at through the file itself: on Unix it has no name
 		info, err := segment.file.Stat()
 		if err != nil {
 			t.Error(err)
@@ -272,8 +264,8 @@ func TestRP3_SentOutputReleased(t *testing.T) {
 	}
 }
 
-// v2.4.2: when a new temporary file can't be created, the output goes on in the one it has, as a single file, and the
-// CGI doesn't wait for its client for that.
+// When a new temporary file can't be created, the output goes on in the one it has, and the CGI doesn't wait for its
+// client for that.
 func TestRP3_OutputGoesOnWhenNoNewFile(t *testing.T) {
 	temp := withCGIOutputTemp(t)
 	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 16 << 10, budget: 64 << 20, fileMax: 1 << 20, fileBudget: 1 << 30}) // Files of 128 KiB
@@ -493,9 +485,9 @@ func TestRP2_V6_WaitingLimit(t *testing.T) {
 	checkCGIOutputsEnded(t)
 }
 
-// End to end: the CGIs of one client that reads nothing can't hold every slot; another client, and other requests,
-// get theirs. The other client is a server of the same Turbo that sees its connections as coming from 127.0.0.2:
-// macOS has no 127.0.0.2 to connect from.
+// End to end: the CGIs of one client that reads nothing can't hold every slot; another client, and other requests, get
+// theirs. The other client is a server of the same Turbo that sees its connections as coming from 127.0.0.2: macOS has
+// no 127.0.0.2 to connect from.
 func TestRP2_V6_ClientCannotHoldAllSlots(t *testing.T) {
 	slowClientsSetup(t)
 	base := startServer(t)
@@ -537,8 +529,8 @@ func TestRP2_V6_ClientCannotHoldAllSlots(t *testing.T) {
 	}
 }
 
-// V18: a response cut when WT runs out (its CGI keeps running after writing) frees its slot when the CGI ends, while
-// the sender still waits for a client that reads nothing until WT + 2 s.
+// A response cut when WT runs out (its CGI keeps running after writing) frees its slot when the CGI ends, while the
+// sender still waits for a client that reads nothing until WT + 2 s.
 func TestRP2_V18_CutResponseFreesItsSlot(t *testing.T) {
 	slowClientsSetup(t)
 	base := startServer(t)
@@ -583,9 +575,8 @@ func (w *tokenClientWriter) received() []byte {
 	return bytes.Clone(w.got.Bytes())
 }
 
-// V6, after the independent review: a response whose CGI has ended no longer counts among those that wait for their
-// client, while the rest of its output reaches it. It counted until all of it was sent, and the next response of
-// that client that had to wait was cut, although no CGI of that client waited.
+// A response whose CGI has ended doesn't count among those that wait for their client, although the rest of its output
+// is still to be sent: the next response of that client may wait.
 func TestRP2_V6_EndedCGINoLongerWaits(t *testing.T) {
 	previousCGP := cgiProcesses.Load()
 	cgiProcesses.Store(4) // One CGI may wait per client
@@ -637,10 +628,8 @@ func TestRP2_V6_EndedCGINoLongerWaits(t *testing.T) {
 	checkCGIOutputsEnded(t)
 }
 
-// V6, after the independent review: when the budget is full because of other clients (here, as if they had filled
-// it), a client whose responses are within their limits and its share goes on as it reads, a chunk at a time, and
-// none of its responses is cut, however many there are. Every response that had to wait counted, and those of a
-// client that read at once were cut beyond a quarter of the slots.
+// When the budget is full because of other clients, a client whose responses are within its limits goes on as it reads,
+// a chunk at a time, and none of its responses is cut, however many there are.
 func TestRP2_V6_FullBudgetCutsNoOne(t *testing.T) {
 	previousCGP := cgiProcesses.Load()
 	cgiProcesses.Store(4) // One CGI may wait per client
@@ -681,8 +670,8 @@ func TestRP2_V6_FullBudgetCutsNoOne(t *testing.T) {
 	}
 }
 
-// V18, after the independent review: a CGI that waits in Write for a client that reads nothing when WT runs out is
-// ended by P12, and its slot is freed then; it stayed taken until the sender's write deadline, WT + 2 s.
+// A CGI that waits in Write for a client that reads nothing is ended when WT runs out, and its slot is freed then, not
+// at the sender's write deadline, WT + 2 s.
 func TestRP2_V18_CGIEndedWhileWaitingFreesItsSlot(t *testing.T) {
 	slowClientsSetup(t)
 	base := startServer(t)

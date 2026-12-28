@@ -1,7 +1,5 @@
 package server
 
-// What an independent review of the expressions found (2026-11-18), each with the test that failed before its fix.
-
 import (
 	"net/http"
 	"os"
@@ -22,9 +20,9 @@ func rawLocation(t *testing.T, base string, path string) (int, string) {
 	return response.StatusCode, response.Header.Get("Location")
 }
 
-// "https://\/" passed for a target with a host, and a browser skips every "/" and "\" after "https:": the text that
-// followed, the client's, was the host of the redirection. Refused now, in an expression and in a target with
-// keywords, when added; and a redirection whose host starts with "/", "\", "?" or "#" answers 500.
+// A browser skips every "/" and "\" after "https:", so in "https://\/" the text that follows, the client's, would be
+// the host of the redirection. Such a target is refused when added, in an expression and with keywords; and a
+// redirection whose host starts with "/", "\", "?" or "#" answers 500.
 func TestRedirectionHostCantStartWithASlashOrBackslash(t *testing.T) {
 	initForTest(t)
 	for _, target := range []string{`='https://\\/' + QUERY('u')`, `='http://\\\\/' + QUERY('u')`, `='https://' + '\\/' + QUERY('u')`, `='https://#' + QUERY('u')`, `https://\/{REWRITE_COMPLEMENT}`, `https://#{REWRITE_COMPLEMENT}`} {
@@ -35,7 +33,7 @@ func TestRedirectionHostCantStartWithASlashOrBackslash(t *testing.T) {
 			t.Errorf("%s accepted: %q", target, message)
 		}
 	}
-	// One kept before (turbo.config of an earlier version) answers 500
+	// One kept from the turbo.config of an earlier version answers 500
 	globalMutex.Lock()
 	sitesMap["localhost"][""]["/old/"] = `S\/{REWRITE_COMPLEMENT}`
 	globalMutex.Unlock()
@@ -45,8 +43,8 @@ func TestRedirectionHostCantStartWithASlashOrBackslash(t *testing.T) {
 	}
 }
 
-// An expression whose redirection has no host for a request answers 500, logged at most once a minute and without
-// what the request sent: before, each request logged its path and query.
+// An expression whose redirection has no host for a request answers 500, logged at most once a minute and without what
+// the request sent.
 func TestRedirectionWithoutAHostIsLoggedOnce(t *testing.T) {
 	initForTest(t)
 	addSiteRewrites(t, map[string]string{"/x": "='https://' + FIRST_SITE + '/x'"})
@@ -63,8 +61,8 @@ func TestRedirectionWithoutAHostIsLoggedOnce(t *testing.T) {
 	}
 }
 
-// The answers that a rewrite expression decided, also a 404 or the redirection of a folder, say in Vary the headers
-// it read: a shared cache kept them for everyone.
+// The answers that a rewrite expression decided, also a 404 or the redirection of a folder, say in Vary the headers it
+// read: a shared cache would keep them for everyone.
 func TestVaryOnEveryAnswerARewriteExpressionDecided(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/v", 0755)
@@ -110,8 +108,8 @@ func TestVaryOnEveryAnswerARewriteExpressionDecided(t *testing.T) {
 	}
 }
 
-// An expression of turbo.config with a control character other than a tab or a line break was dropped when read,
-// and the site went out without it. Kept now, as any that doesn't compile: what it covers answers 500.
+// An expression of turbo.config with a control character other than a tab or a line break is kept, as any that doesn't
+// compile: what it covers answers 500, instead of going out without it.
 func TestExpressionWithAControlCharacterIsKept(t *testing.T) {
 	dir := initForTest(t)
 	loadConfig(t, dir, `{"^":{"v":"2"},"localhost":{"":{".":{"Content-Security-Policy":"='default-src \u000c self'"},"=":{"/private/":"='/denied\u000c'"},"-":{"index.html":"1"}}}}`)

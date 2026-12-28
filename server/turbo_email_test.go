@@ -1,7 +1,6 @@
 package server
 
-// T22 (N19, DOC13): the Certbot e-mail is validated the same way in cfgE and
-// in the z parameter of cfgC, and it is saved as it arrives.
+// The Certbot e-mail is validated the same way in cfgE and in the z parameter of cfgC, and it is saved as it arrives.
 
 import (
 	"net/url"
@@ -44,8 +43,7 @@ func TestN19_CertbotEmail(t *testing.T) {
 				t.Errorf("cfgE %q saved %q", c.email, saved)
 			}
 		}
-		// cfgC with z: without a certificate it answers "No certificate" (a=2 doesn't issue), but only after the e-mail
-		// was accepted.
+		// cfgC with z: "No certificate" (a=2 doesn't issue) means that the e-mail was accepted.
 		code, body, _ = post(base, "/admin:inside:cfgC?"+url.Values{"s": {"localhost"}, "d": {""}, "a": {"2"}, "z": {c.email}}.Encode(), tok)
 		accepted := !strings.Contains(body, "mail")
 		if accepted != c.ok {
@@ -53,7 +51,6 @@ func TestN19_CertbotEmail(t *testing.T) {
 		}
 	}
 
-	// Saved and read again, the e-mail stays the same.
 	post(base, "/admin:inside:cfgE?"+url.Values{"s": {"localhost"}, "d": {""}, "a": {"a+b%41@x.com"}}.Encode(), tok)
 	if code, body, _ := post(base, "/admin:inside:setC?a=&b=Admin", tok); code != 200 {
 		t.Fatalf("setC: %d %q", code, body)

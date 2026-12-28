@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about reading turbo.config of the review of v2.5 (_revision/INFORME_REVISION_4cb626c.md,
-// block 2): each failed before its fix.
-
 import (
 	"os"
 	"strings"
@@ -19,9 +16,9 @@ func v25ReviewCGI(t *testing.T) string {
 	return dir
 }
 
-// V2.5 review E-1 (decision D2): a key of turbo.config that isn't the name of a site or of a subdomain makes the file
-// invalid, as a site that isn't a JSON object: skipped, the folder of the site came from the disk with the defaults,
-// its scripts served as text. A reload keeps the configuration in use.
+// A key of turbo.config that isn't the name of a site or of a subdomain makes the file invalid: skipped, the folder of
+// the site would come from the disk with the defaults, its scripts served as text. A reload keeps the configuration in
+// use.
 func TestV25R_E1_AKeyThatIsNoSiteNameMakesTheFileInvalid(t *testing.T) {
 	dir := v25ReviewCGI(t)
 	base := startServer(t)
@@ -53,7 +50,7 @@ func TestV25R_E1_AKeyThatIsNoSiteNameMakesTheFileInvalid(t *testing.T) {
 			t.Errorf("after reading %s: %d, source served %v; expected the configuration in use kept", config, code, strings.Contains(body, "<?php"))
 		}
 	}
-	// Names of sites as Turbo writes them are still valid: wildcards, a subdomain *, an IP address
+	// Names of sites as Turbo writes them are valid: wildcards, a subdomain *, an IP address
 	for _, config := range []string{
 		`{"^":{"v":"2"},"*.example.test":{"":{},"*":{},"a.b":{}}}`,
 		`{"^":{"v":"2"},"*":{"":{}},"192.0.2.10":{"":{}},"xn--bcher-kva.example":{"":{}}}`,
@@ -81,10 +78,9 @@ func asConfigSiteError(err error, target *configSiteError) bool {
 	return false
 }
 
-// V2.5 review E-2 (decision D3): a preprocessor of turbo.config whose key can't be used ("cgi ", "*.cgi", "a.cgi")
-// makes the extension it was meant for answer 500, unless an entry of that extension can be used: kept under its own
-// key, it matched no file, and the files of that extension were served as text. The extension closed isn't written
-// when the configuration is saved.
+// A preprocessor of turbo.config whose key can't be used ("cgi ", "*.cgi", "a.cgi") makes the extension it was meant
+// for answer 500, unless an entry of that extension can be used: its files would be served as text. The extension
+// closed isn't written when the configuration is saved.
 func TestV25R_E2_AnEntryThatCantBeUsedClosesItsExtension(t *testing.T) {
 	dir := v25ReviewCGI(t)
 	base := startServer(t)
@@ -98,7 +94,7 @@ func TestV25R_E2_AnEntryThatCantBeUsedClosesItsExtension(t *testing.T) {
 		{`"*.cgi":"` + echo + `"`, 500},
 		{`"a.cgi":"` + echo + `"`, 500},
 		{`"cgi":42`, 500},
-		// Second pass, M-3: what isn't a letter or a digit at the ends of the key, a control character among it
+		// What isn't a letter or a digit at the ends of the key, a control character among it
 		{`"cgi.":"` + echo + `"`, 500},
 		{`"cgi,":"` + echo + `"`, 500},
 		{`".cgi;":"` + echo + `"`, 500},
@@ -124,9 +120,8 @@ func TestV25R_E2_AnEntryThatCantBeUsedClosesItsExtension(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, M-2: the extension that an entry of turbo.config that can't be used closed opens again
-// once that entry is deleted from the panel: its mark stayed, and the files answered 500 for an entry that was neither
-// in the panel nor in the file, until Turbo started again. The extension closed is no entry to delete by itself.
+// The extension that an entry of turbo.config that can't be used closed opens again once that entry is deleted from the
+// panel. The extension closed is no entry to delete by itself.
 func TestV25R_M2_AnExtensionClosedOpensWhenItsEntryIsDeleted(t *testing.T) {
 	dir := v25ReviewCGI(t)
 	base := startServer(t)
@@ -136,7 +131,7 @@ func TestV25R_M2_AnExtensionClosedOpensWhenItsEntryIsDeleted(t *testing.T) {
 	}
 	remove := func(key string) (bool, string) {
 		return lockedCheck(func() (bool, string) {
-			return subdomainContentDeleters["?"](true, map[string]interface{}{key: false}, "localhost", "")
+			return subdomainContentDeleters["?"](key, "localhost", "")
 		})
 	}
 	if ok, message := remove("cgi"); ok || message != "Preprocessor not found" {
@@ -156,9 +151,8 @@ func TestV25R_M2_AnExtensionClosedOpensWhenItsEntryIsDeleted(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, M-4: the log says what an entry that can't be used does when its key is the empty
-// extension (the files without an extension answer 500: it said that it matched no file); and "." alone, which isn't
-// that extension, is kept as written: kept as "", it closed those files, and was saved as a preprocessor of all of them.
+// The log says what an entry that can't be used does when its key is the empty extension (the files without an
+// extension answer 500); and "." alone, which isn't that extension, is kept as written.
 func TestV25R_M4_TheEmptyExtensionAndADotAlone(t *testing.T) {
 	dir := v25ReviewCGI(t)
 	os.WriteFile(dir+"localhost/@/noext", []byte("<?php source"), 0644)
@@ -179,8 +173,7 @@ func TestV25R_M4_TheEmptyExtensionAndADotAlone(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, M-10: the message of a key that isn't a site's name says that a wildcard is written "*",
-// where its folder has "#": it said only "named as its folder".
+// The message of a key that isn't a site's name says that a wildcard is written "*", where its folder has "#".
 func TestV25R_M10_TheMessageOfAKeyNamesTheWildcard(t *testing.T) {
 	dir := initForTest(t)
 	if err := os.WriteFile(dir+"turbo.config", []byte(`{"^":{"v":"2"},"#.example.com":{"":{}}}`), 0600); err != nil {
@@ -192,8 +185,8 @@ func TestV25R_M10_TheMessageOfAKeyNamesTheWildcard(t *testing.T) {
 	}
 }
 
-// V2.5 review E-3 (decision D4): every entry of turbo.config that is dropped because it can't be used says so in the
-// log: a rewrite that kept a folder private, or a header that kept the pages safe, went without a word.
+// Every entry of turbo.config that is dropped because it can't be used says so in the log: a rewrite may keep a folder
+// private, or a header the pages safe.
 func TestV25R_E3_EveryEntryDroppedIsLogged(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -218,8 +211,8 @@ func logQuoted(value string) string {
 	return value
 }
 
-// V2.5 review E-8: an alias that is an IP address is refused: only the site * serves an IP address, and with it the
-// alias is a site's host. It was assigned without the site *, and never reached.
+// An alias that is an IP address is refused: only the site * serves an IP address, and with it the alias is a site's
+// host.
 func TestV25R_E8_NoIPAlias(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -235,8 +228,8 @@ func TestV25R_E8_NoIPAlias(t *testing.T) {
 	}
 }
 
-// V2.5 review E-12: a preprocessor of the files without extension doesn't run the file of an ACME challenge, which is
-// given as it is: Certbot couldn't validate the site.
+// A preprocessor of the files without extension doesn't run the file of an ACME challenge, which is given as it is for
+// Certbot to validate the site.
 func TestV25R_E12_AnACMEChallengeIsNeverRun(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/.well-known/acme-challenge", 0755)

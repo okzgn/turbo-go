@@ -1,18 +1,5 @@
 package server
 
-// R2-06, R3-04, CONNECT, R3 I-1, S8 and O5 (production reviews of 2026-11-04): requests and the limiter. R3 I-3,
-// TLS 1.2 with AEAD suites only, is in the "Versions" of TestW_SSL_TLSFlow.
-// - R2-06 / R3-04: canonicalHost served some Hosts that aren't hosts as another one ("[localhost]x" as localhost),
-//   and kept the zone of an IPv6 address, any text, in the HTTP_HOST and SERVER_NAME of a CGI of the site "*"; the
-//   Content-Security-Policy of the panel's host was decided on the raw Host ("[0::1]" wasn't ::1), and an Origin
-//   with a final dot wasn't the panel's.
-// - CONNECT: its target (host:port) was served as GET /.
-// - R3 I-1: a client's parameter came before the same one of the rewrite's query, and the CGIs that take the first
-//   value (Python's parse_qs, Perl's CGI.pm, Go's Query().Get) read the client's.
-// - S8: past the cap of the limiter's entries, every new client shared one, which a flood of new addresses kept
-//   blocked for every new visitor.
-// - O5: a timeout of 0, without a limit, wasn't warned about.
-
 import (
 	"net/url"
 	"os"
@@ -45,7 +32,7 @@ func TestRP3_R206_CanonicalHost(t *testing.T) {
 	}
 }
 
-// A Host that isn't a host gets 400, on HTTP/1.1 as on HTTP/2 (TestRL_S4 and the :authority of TestN89).
+// A Host that isn't a host ("[localhost]x") gets 400, on HTTP/1.1 as on HTTP/2.
 func TestRP3_R206_HostsThatArentHostsGet400(t *testing.T) {
 	initForTest(t)
 	addr := strings.TrimPrefix(startServer(t), "http://")
@@ -59,8 +46,8 @@ func TestRP3_R206_HostsThatArentHostsGet400(t *testing.T) {
 	}
 }
 
-// The panel's own host is recognized as PA lists it, whatever form the Host gives its address: a site's page served
-// there carries panelCSP.
+// The panel's own host is recognized as PA lists it, whatever form the Host gives its address ("[0::1]" is ::1): a
+// site's page served there carries panelCSP.
 func TestRP3_R206_PanelCSPOnTheCanonicalHost(t *testing.T) {
 	dir := initForTest(t)
 	if err := os.MkdirAll(dir+"#/@", 0755); err != nil { // The site "*", which serves the IP addresses
@@ -110,8 +97,8 @@ func TestRP3_Connect400(t *testing.T) {
 	}
 }
 
-// R3 I-1: the parameters that the rewrite's query sets come only from it; the rest of the client's query keeps its
-// bytes and its order, before the rewrite's.
+// The parameters that the rewrite's query sets come only from it: some CGI libraries take the first value of a name,
+// and others the last. The rest of the client's query keeps its bytes and its order, before the rewrite's.
 func TestRP3_I1_RewriteQueryWins(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/app.cgi", []byte("x"), 0644)
@@ -123,7 +110,7 @@ func TestRP3_I1_RewriteQueryWins(t *testing.T) {
 	for query, want := range map[string]string{
 		"role=admin&z=3&%72ole=a;role=b": "z=3&role=user",
 		"z=3;role=admin&y=%41":           "z=3&y=%41&role=user", // ";" separates too, as some CGI libraries take it
-		"role=admin;z=3":                 ";z=3&role=user",      // Not "z=3": who separates by "&" alone, as QUERY(), saw no z (M9)
+		"role=admin;z=3":                 ";z=3&role=user",      // Not "z=3": who separates by "&" alone, as QUERY(), sees no z
 		"":                               "role=user",
 		"z=1":                            "z=1&role=user",
 		"rolex=1&ROLE=2&role":            "rolex=1&ROLE=2&role=user",
@@ -143,9 +130,9 @@ func TestRP3_I1_RewriteQueryWins(t *testing.T) {
 	}
 }
 
-// S8: past ipReferenceLimit, a new client shares the entry of its network, an IPv4 /24 or an IPv6 /48, while there
-// are fewer than an eighth of the cap of those; then that of a wider one, a /16 or a /32, up to a sixty-fourth; and
-// only then the entry of every other one. A shared entry answers 429 but closes no connection, and a known client
+// Past ipReferenceLimit, a new client shares the entry of its network, an IPv4 /24 or an IPv6 /48, up to an eighth of
+// the cap of those; then that of a wider one, a /16 or a /32, up to a sixty-fourth; and only then a single one, which a
+// flood of new addresses may keep blocked. A shared entry answers 429 but closes no connection, and a known client
 // keeps its own.
 func TestRP3_S8_LimiterLevels(t *testing.T) {
 	initForTest(t)
@@ -157,7 +144,7 @@ func TestRP3_S8_LimiterLevels(t *testing.T) {
 	previousClock := monotonicNow
 	monotonicNow = func() int64 { return clock }
 	t.Cleanup(func() { monotonicNow = previousClock })
-	refused := func(ip string) bool { return perIPNotAvailable(clientOf(ip), true) }
+	refused := func(ip string) bool { return perIPNotAvailable(clientOf(ip)) }
 	for i := 1; i <= 16; i++ {
 		if refused("198.51.100." + strconv.Itoa(i)) {
 			t.Fatalf("client %d refused", i)
@@ -211,7 +198,7 @@ func TestRP3_S8_LimiterLevels(t *testing.T) {
 	}
 }
 
-// O5: the timeouts of 0, without a limit, are warned about at the start and when the panel saves one.
+// The timeouts of 0, without a limit, are warned about at the start and when the panel saves one.
 func TestRP3_O5_UnlimitedTimeoutsWarned(t *testing.T) {
 	initForTest(t)
 	logs := captureLog(t)

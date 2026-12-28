@@ -1,8 +1,7 @@
 package server
 
-// B7 (H23): the denied IPs and the client's are compared in their canonical
-// form: IPv6 in lower case and compressed, and IPv4 too when it comes inside
-// IPv6 (::ffff:1.2.3.4).
+// The denied IPs and the client's are compared in their canonical form: IPv6 in lower case and compressed, and IPv4 too
+// when it comes inside IPv6 (::ffff:1.2.3.4).
 
 import (
 	"strconv"
@@ -29,8 +28,7 @@ func TestB7_IPAddrCanonical(t *testing.T) {
 	}
 }
 
-// H23: a denied IP written in any valid form blocks the client, and it can be
-// deleted written in another form.
+// A denied IP written in any valid form blocks the client, and it can be deleted written in another form.
 func TestB7_DeniedIPNormalized(t *testing.T) {
 	initForTest(t)
 	handler := serverHandlerFn(false)
@@ -69,9 +67,8 @@ func TestB7_DeniedIPNormalized(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S7: denying an IPv6 address denies its /64, the client that the rate limits count; the panel
-// doesn't let its administrator deny an address of their own /64. Before, another address of the /64 (privacy
-// addresses change by themselves) got through.
+// Denying an IPv6 address denies its /64, the client that the rate limits count, as privacy addresses change by
+// themselves; the panel doesn't let its administrator deny an address of their own /64.
 func TestRL_S7_IPv6DenialCoversItsSlash64(t *testing.T) {
 	initForTest(t)
 	future := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)

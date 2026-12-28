@@ -21,7 +21,7 @@ func (r sameRequest) Cookie(string) string     { return r.b }
 func (r sameRequest) HTTPS() bool              { return r.https }
 
 var fuzzSeeds = []string{
-	`'https://' + SUBDOMAIN + '.example.org'`, // The example of the API: labels that the client may choose start the host
+	`'https://' + SUBDOMAIN + '.example.org'`, // Labels that the client may choose start the host
 	`'https://' + SUBDOMAIN + '.' + FIRST_DOMAIN + '/home'`,
 	`'no-cache'`,
 	`EXT in ['js', 'css'] ? 'public, max-age=31536000' : 'no-cache'`,
@@ -67,10 +67,10 @@ func FuzzCompile(f *testing.F) {
 	})
 }
 
-// FuzzEvaluate: what Compile accepts keeps the rules of its target when evaluated, whatever the request sends. A
-// header's value has no control characters (a tab aside), no spaces at its ends and 512 bytes at most; a rewrite's
-// target starts with a text of the expression that is "/", "http://" or "https://", and no part the client chose
-// falls in the host of a redirection.
+// FuzzEvaluate: what Compile accepts keeps the rules of its target, whatever the request sends. A header's value has no
+// control characters (a tab aside), no spaces at its ends and 512 bytes at most; a rewrite's target starts with a text
+// of the expression that is "/", "http://" or "https://", and no part the client chose falls in the host of a
+// redirection.
 func FuzzEvaluate(f *testing.F) {
 	for _, seed := range fuzzSeeds {
 		f.Add(seed, "/a/b.js", "https://a.example", true)
@@ -111,8 +111,7 @@ func FuzzEvaluate(f *testing.F) {
 				t.Fatalf("%q gave an empty part: %+v", source, parts)
 			}
 			if part.Class != Const {
-				// Labels too: whether a "." and the rest of the host follow them is the caller's to check as it places
-				// the parts (the server's expressionTarget), as a part that gives nothing isn't among them
+				// Labels too: the server's expressionTarget checks that a "." and the rest of the host follow them
 				if at == positionStart || at == positionHost && part.Class != Config && part.Class != Host && part.Class != Labels {
 					t.Fatalf("%q placed part %d (%+v) where it can't go: %+v", source, i, part, parts)
 				}

@@ -1,11 +1,8 @@
 package server
 
-// T31 (N33, N34; D23 (a)): the keywords of a rewrite target are encoded
-// according to their position (in the path, segment by segment without
-// touching "/"; in the query, as a value; in the host, unable to change the
-// shape of the URL), come from the decoded path, and unknown ones are
-// rejected. An http(s):// target needs a host, and its scheme is not case
-// sensitive.
+// The keywords of a rewrite target are encoded according to their position (in the path, segment by segment without
+// touching "/"; in the query, as a value; in the host, unable to change the shape of the URL), and come from the
+// decoded path.
 
 import (
 	"net/url"
@@ -18,8 +15,8 @@ import (
 
 func TestN33_RewritePlaceholderEncoding(t *testing.T) {
 	for _, c := range []struct{ template, match, uri, want string }{
-		// An internal target already gets the request's query (the CGI, in
-		// QUERY_STRING): it isn't added again here (N64). A redirect does carry it.
+		// An internal target already gets the request's query (the CGI, in QUERY_STRING): it isn't added again here. A
+		// redirect does carry it.
 		{"N/new/{REWRITE_COMPLEMENT}", "/blog/", "/blog/a/b?x=1", "N/new/a/b"},
 		{"N/new/{REWRITE_COMPLEMENT}?y=2", "/blog/", "/blog/a/b?x=1", "N/new/a/b?y=2"},
 		{"Sexample.test/new/{REWRITE_COMPLEMENT}", "/blog/", "/blog/a/b?x=1", "Sexample.test/new/a/b?x=1"},
@@ -31,7 +28,7 @@ func TestN33_RewritePlaceholderEncoding(t *testing.T) {
 		{"N/app.cgi?q={FIRST_QUERY}", "/", "/x?a=1&b=2", "N/app.cgi?q=a%3D1%26b%3D2"},
 		{"Sexample.test/x/{FILE}?f={FILE}", "/", "/a?b.txt", "Sexample.test/x/a?f=a"},
 		{"S{SITE}/{FILE}", "/", "/a%3Fb", "Sfoo.example.com/a%3Fb"},
-		// Refused when added and when answering (textTargetProblem): placed all the same, it can't change the URL
+		// Refused when added and when answering; placed all the same, it can't change the URL
 		{"S{FILE}/x", "/", "/evil.test%40x%3Fy", "Sevil.test%40x%3Fy/x"},
 	} {
 		req := &customNetHttp.Request{RequestURI: c.uri, Header: customNetHttp.Header{}}
@@ -43,8 +40,7 @@ func TestN33_RewritePlaceholderEncoding(t *testing.T) {
 	}
 }
 
-// Validation: unknown keywords, targets without a host and the scheme in
-// upper case.
+// Unknown keywords and targets without a host are refused; the scheme may be in upper case.
 func TestN33_RewriteTargetValidation(t *testing.T) {
 	initForTest(t)
 	add := func(target string) (bool, string) {
@@ -79,7 +75,7 @@ func TestN33_RewriteTargetValidation(t *testing.T) {
 	}
 }
 
-// N34: a target whose host comes out empty when responding gives 500, never https:///.
+// A target whose host comes out empty when responding gives 500, never https:///.
 func TestN34_RewriteEmptyHostAt500(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -95,8 +91,7 @@ func TestN34_RewriteEmptyHostAt500(t *testing.T) {
 	}
 }
 
-// N77: the query a redirect copies from the request has its control
-// characters encoded, like the rest of the target.
+// The query a redirect copies from the request has its control characters encoded, like the rest of the target.
 func TestN77_RedirectQueryControlChars(t *testing.T) {
 	for _, template := range []string{"S/{REWRITE_COMPLEMENT}", "Hexample.org/b/{REWRITE_COMPLEMENT}"} {
 		req := &customNetHttp.Request{RequestURI: "/a?x=1\r\ny\x7f\t", Header: customNetHttp.Header{}}
@@ -107,8 +102,8 @@ func TestN77_RedirectQueryControlChars(t *testing.T) {
 	}
 }
 
-// FuzzRewriteTarget: with any target and request, the internal path doesn't
-// leave @ nor carry CR/LF, and a redirect never goes to https:///.
+// FuzzRewriteTarget: with any target and request, the internal path doesn't leave @ nor carry CR/LF, and a redirect
+// never goes to https:///.
 func FuzzRewriteTarget(f *testing.F) {
 	for _, seed := range [][2]string{{"N/new/{REWRITE_COMPLEMENT}", "/blog/a/b?x=1"}, {"S{FILE}", "/%2F%2Fevil"}, {"N/{DIR}/../{FILE}", "/a/b"}, {"H{FIRST_REQUEST}", "/x\r\n"}} {
 		f.Add(seed[0], seed[1])
@@ -143,8 +138,7 @@ func FuzzRewriteTarget(f *testing.F) {
 	})
 }
 
-// N64: {REWRITE_COMPLEMENT} in the path of an internal rewrite to a CGI: the
-// client's query reaches QUERY_STRING only once.
+// {REWRITE_COMPLEMENT} in the path of an internal rewrite to a CGI: the client's query reaches QUERY_STRING only once.
 func TestN64_ComplementQueryOnceForCGI(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/new", 0755)
@@ -161,7 +155,7 @@ func TestN64_ComplementQueryOnceForCGI(t *testing.T) {
 	if q := cgiEnv(body)["QUERY_STRING"]; q != "a[]=1" {
 		t.Errorf("QUERY_STRING=%q; expected the client's query once", q)
 	}
-	// With a query in the target, both, each one once
+	// With a query in the target, both, once each
 	globalMutex.Lock()
 	subdomainContentCheckers["="](true, map[string]interface{}{"/other/": "/new/{REWRITE_COMPLEMENT}?y=2"}, false, "localhost", "")
 	globalMutex.Unlock()
@@ -170,9 +164,8 @@ func TestN64_ComplementQueryOnceForCGI(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, F9: {REWRITE_COMPLEMENT} in the path keeps a "?" of the decoded path (%3F), encoded again;
-// only the request's query, which a redirection adds after, is left out of the path. Before, it was cut at that "?":
-// /blog/a%3Fb became /new/a.
+// {REWRITE_COMPLEMENT} in the path keeps a "?" of the decoded path (%3F), encoded again; only the request's query,
+// which a redirection adds after, is left out of the path.
 func TestRL_F9_RewriteComplementWithEncodedQuestionMark(t *testing.T) {
 	for _, c := range []struct{ template, match, uri, want string }{
 		{"N/new/{REWRITE_COMPLEMENT}", "/blog/", "/blog/a%3Fb", "N/new/a%3Fb"},
@@ -188,9 +181,7 @@ func TestRL_F9_RewriteComplementWithEncodedQuestionMark(t *testing.T) {
 	}
 }
 
-// R6 V-09: a "}" before the first placeholder of a target doesn't stop its placeholders from being replaced. The
-// validator, which takes the first "}" after each "{", accepted "/a}b/{REWRITE_COMPLEMENT}"; answering, the first "}"
-// of all was taken, and the target stayed as written.
+// A "}" before the first placeholder of a target doesn't stop its placeholders from being replaced.
 func TestR6_V09_BraceBeforeAPlaceholder(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"localhost/@/a}b", 0755)
@@ -205,7 +196,7 @@ func TestR6_V09_BraceBeforeAPlaceholder(t *testing.T) {
 	if code, body, _ := get(base, "/x/note.txt", nil); code != 200 || body != "note" {
 		t.Errorf("GET /x/note.txt: %d %q; expected the file of /a}b/note.txt", code, body)
 	}
-	// Both read a target the same way: what one accepts, the other replaces
+	// Validating and answering read a target the same way
 	for _, target := range []string{"/a}b/{DOMAIN}", "/}{DOMAIN}", "/{DOMAIN}}/{DOMAIN}", "/a}{DOMAIN}}b"} {
 		if unknown := unknownPlaceholder(target); unknown != "" {
 			t.Errorf("%q: unknown placeholder %q", target, unknown)

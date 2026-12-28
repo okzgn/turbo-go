@@ -1,12 +1,6 @@
-# Turbo's continuous integration: the checks of "Checks Before Publishing" in the README, on every push and
-# pull request. Fuzzing runs 15 s per target in three parallel shards (about four minutes); the full fuzzing
-# (1 min per target) and the upgrade test are run by hand before a release, as the README says. The jobs of macOS
-# are in macos.yml, which says why.
-# What fails is said in an annotation of the run, as the log of a job can only be read with a session of GitHub: by
-# annotate.sh, through which the checks and the downloads of their tools run, and by GitHub itself where a line of the
-# log starts with the file and the line of the code (setup-go has it read them): so are the warnings of staticcheck.
-# The actions are pinned by commit, with their tag in a comment, and setup-go caches nothing: a tag can be
-# moved, and a cache filled by another branch's run could change what a run builds.
+# The checks of "Checks Before Publishing" (TESTING.md), on every push and pull request; those of macOS are in macos.yml.
+# The log of a job needs a session of GitHub: annotate.sh says in an annotation what failed.
+# The actions are pinned by commit and nothing is cached: a tag can be moved, and another branch could fill a cache.
 name: CI
 
 on:
@@ -19,14 +13,12 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A run of main always ends, so that each commit published has its result; elsewhere a push cancels the run of the
-  # one before.
+  # A run of main always ends, so that each commit published has its result
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   scripts:
-    # A job of its own: as the first step of the analysis, a commit that lost the bit skipped gofmt, vet, staticcheck,
-    # govulncheck and gosec with it.
+    # A job of its own, so that a script without the bit doesn't hide the other checks
     name: Executable scripts
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -35,15 +27,14 @@ jobs:
         with:
           persist-credentials: false
       - name: The scripts are executable in the repository
-        # release.sh and the scripts of deploy/ are run as their usage lines say: a commit that loses the bit (one made
-        # by copying the files on Windows) fails here.
+        # A commit made by copying the files on Windows loses the bit
         run: |
           lost="$(git ls-files -s release.sh 'deploy/*.sh' | awk '$1 != "100755" {print $4}')"
           if [ -n "$lost" ]; then
             echo "::error title=Not executable in the repository (git update-index --chmod=+x)::"$lost; exit 1
           fi
       - name: What fails through annotate.sh, fails and is told
-        # Nearly every check of the CI runs through it: if it lost their exit code, they would all be green.
+        # Nearly every check runs through it: if it lost their exit code, they would all be green
         run: |
           status=0
           bash .github/annotate.sh sh -c 'echo "--- FAIL: TestX (0.00s)"; exit 3' > told.txt || status=$?
@@ -73,20 +64,17 @@ jobs:
             echo "::error title=Not formatted with gofmt::"$unformatted; exit 1
           fi
       - name: go vet
-        # Also as Windows builds it: its own files (server/a.turbo.y.tempfile.windows.go, customNetHttp/0.turbo.cgi_windows.go)
-        # are otherwise only compiled here.
+        # Also with the files that only Windows builds
         run: |
           bash .github/annotate.sh go vet ./...
           bash .github/annotate.sh env GOOS=windows go vet ./...
       - name: customNetHttp = Go of UPSTREAM + the patches
         run: bash .github/annotate.sh go run ./customNetHttp/regenerate -check
       - name: staticcheck
-        # The generated files of customNetHttp are Go's own code plus the patches (checked by the step above):
-        # they are not analyzed.
+        # customNetHttp is Go's code plus the patches, checked by the step above: not analyzed
         run: |
           bash .github/annotate.sh go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-          # Exit code 0: no warnings; 1: warnings (as JSON). Anything else, or a 1 with no output, means the
-          # analysis did not finish. Once as Linux builds the code and once as Windows does (its own files).
+          # 0: no warnings; 1: warnings, as JSON. Anything else, or a 1 without output: the analysis didn't finish
           for goos in linux windows; do
             set +e
             GOOS="$goos" staticcheck -f json ./... > staticcheck.json
@@ -104,8 +92,7 @@ jobs:
           bash .github/annotate.sh go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           bash .github/annotate.sh govulncheck ./...
       - name: gosec (the program, the package server and the expressions)
-        # Not customNetHttp: gosec can't load it (it merges packages of Go whose import comments differ), and its own
-        # files (0.turbo.*.go) are checked by go vet and staticcheck above, as the rest of the fork.
+        # Not customNetHttp: gosec can't load it
         run: |
           bash .github/annotate.sh go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           bash .github/annotate.sh gosec . ./server ./internal/expr
@@ -128,7 +115,7 @@ jobs:
       - name: go test
         run: bash .github/annotate.sh go test -count=1 -timeout 30m ./...
       - name: Benchmarks, once
-        # So that they keep building and running; their times aren't compared here.
+        # So that they keep working: their times aren't compared
         run: bash .github/annotate.sh go test -run '^$' -bench . -benchtime 1x ./...
 
   tests-shuffled:
@@ -146,7 +133,7 @@ jobs:
           go-version: ${{ steps.go.outputs.version }}
           cache: false
       - name: go test -shuffle=on
-        # A test that depends on another one's leftovers fails here; the seed it prints repeats the order.
+        # The seed that it prints repeats the order
         run: bash .github/annotate.sh go test -count=1 -shuffle=on -timeout 30m ./...
 
   race:
@@ -164,7 +151,7 @@ jobs:
           go-version: ${{ steps.go.outputs.version }}
           cache: false
       - name: go test -race
-        # About ten minutes on twelve CPUs; more on a hosted runner.
+        # Several times longer than without it
         run: bash .github/annotate.sh go test -race -count=1 -timeout 60m ./...
 
   tests-windows:
@@ -187,14 +174,12 @@ jobs:
         run: bash .github/annotate.sh go test -count=1 -timeout 30m ./...
 
   dx:
-    # The workers of the mode dx (dx/, in Rust): format and clippy, their tests, and Turbo's tests with the dx-lua just
-    # built (server/turbo_dx_lua_test.go, which the other jobs skip: they have no dx-lua). Rust comes from the rustup
-    # of the runners, without an action of a third party, and cargo caches nothing, as setup-go doesn't.
+    # The workers of the mode dx, and Turbo's tests with the dx-lua just built, which the other jobs skip
     name: dx (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest] # That of macOS is in macos.yml
+        os: [ubuntu-latest, windows-latest] # macOS: macos.yml
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -205,8 +190,7 @@ jobs:
         with:
           persist-credentials: false
       - name: The Rust of dx/rust-toolchain.toml
-        # Fixed, so that a new lint of the Rust of the runners doesn't turn the CI red without a change of the code;
-        # it is moved by hand, with dx/rust-toolchain.toml.
+        # Fixed, so that a new lint doesn't fail without a change of the code
         working-directory: dx
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
@@ -218,8 +202,7 @@ jobs:
         run: |
           bash ../.github/annotate.sh cargo fmt --all -- --check
           bash ../.github/annotate.sh cargo clippy --locked --all-targets -- -D warnings
-      # On Windows, LuaJIT's build runs a program of its own (minilua) by its name from the folder it is in, which
-      # NoDefaultCurrentDirectoryInExePath forbids: taken out for cargo, where the image sets it.
+      # LuaJIT's build runs minilua by its name from its folder, which NoDefaultCurrentDirectoryInExePath forbids
       - name: cargo test
         working-directory: dx
         run: bash ../.github/annotate.sh env -u NoDefaultCurrentDirectoryInExePath cargo test --locked
@@ -235,14 +218,12 @@ jobs:
           cache: false
       - name: Turbo's tests with dx-lua
         shell: bash
-        # The path of the program as Go reads it on each system (on Windows, pwd -W gives D:/a/...), and a test that
-        # is skipped fails the step: it would mean that dx-lua wasn't found.
-        # Every test that go test lists has passed: a step that ran none (a name changed) was green.
+        # Every test that go test lists must pass: one skipped means that dx-lua wasn't found
         run: |
           program="$(cd dx/target/release && (pwd -W 2>/dev/null || pwd))/dx-lua"
           [ -f "$program.exe" ] && program="$program.exe"
           "$program" --version
-          status=0 # The shell ends at a command that fails (-e, and pipefail): its messages below are still written
+          status=0 # The shell ends at a command that fails
           TURBO_DX_LUA="$program" bash .github/annotate.sh go test -count=1 -run 'TestDXLua' -v ./server 2>&1 | tee dx.log || status=$?
           if grep -q -- '--- SKIP' dx.log; then echo "::error::A test was skipped: dx-lua wasn't found"; exit 1; fi
           expected="$(go test -list '^TestDXLua' ./server | grep -c '^TestDXLua' || true)"
@@ -285,9 +266,7 @@ jobs:
           CGO_ENABLED: "0"
         run: bash .github/annotate.sh go build -trimpath -o "$RUNNER_TEMP/turbo" .
       - name: deploy/real-ports-test.sh
-        # Hosted runners have sudo without a password (for unshare and setcap). The test has a network of its own, with
-        # only localhost: some runners have a program of GitHub's on 127.0.0.2:443 (actions/runner-images#15496), and
-        # nothing else can listen on the port 443 of every address there.
+        # In a network of its own: some runners have a program on 127.0.0.2:443 (actions/runner-images#15496)
         run: |
           bash .github/annotate.sh sudo unshare --net bash -c 'ip link set lo up && exec sudo -u "$SUDO_USER" env TURBO_BIN="$1" bash deploy/real-ports-test.sh' _ "$RUNNER_TEMP/turbo"
 
@@ -312,9 +291,7 @@ jobs:
           bash .github/annotate.sh go build -trimpath -o "$RUNNER_TEMP/turbo" .
           bash .github/annotate.sh go build -trimpath -o "$RUNNER_TEMP/dxecho" ./internal/testtools/dxecho
       - name: deploy/systemd-test.sh
-        # Hosted runners have systemd as PID 1 and sudo without a password: the script installs the unit as its comments
-        # say, checks it and removes it all. With DXECHO, a worker of the mode dx too. In a network of its own, as the
-        # job real-ports.
+        # In a network of its own, as the job real-ports
         run: |
           bash .github/annotate.sh sudo DXECHO="$RUNNER_TEMP/dxecho" unshare --net bash -c 'ip link set lo up && exec bash deploy/systemd-test.sh "$1"' _ "$RUNNER_TEMP/turbo"
       - name: Journal of the unit
@@ -340,8 +317,7 @@ jobs:
           go-version: ${{ steps.go.outputs.version }}
           cache: false
       - name: The Fuzz targets of this shard
-        # Every Fuzz function of the packages server and internal/expr, split by package and name across the three
-        # shards.
+        # The Fuzz functions, split across the three shards
         run: |
           for entry in $(for dir in server internal/expr; do grep -ho '^func Fuzz[A-Za-z0-9_]*' $dir/*_test.go | cut -c6- | sed "s|^|$dir:|"; done | sort | awk -v n=3 -v i=${{ matrix.shard }} 'NR % n == i'); do
             echo "== $entry"

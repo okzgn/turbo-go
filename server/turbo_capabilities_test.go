@@ -2,10 +2,9 @@
 
 package server
 
-// T19 (N14): with AmbientCapabilities=CAP_NET_BIND_SERVICE in the systemd
-// unit, the CGIs don't inherit that capability: Turbo clears its ambient
-// capabilities at startup. It needs root to give them to Turbo with setpriv;
-// it runs in WSL with wsl -u root.
+// With AmbientCapabilities=CAP_NET_BIND_SERVICE in the systemd unit, the CGIs don't inherit that capability: Turbo
+// clears its ambient capabilities at startup. The test needs root, to give them to Turbo with setpriv (in WSL, wsl -u
+// root).
 
 import (
 	"io"
@@ -65,8 +64,8 @@ func TestN14_CGIWithoutAmbientCapabilities(t *testing.T) {
 	}
 }
 
-// N84: nor do they keep it in their inheritable set (with it, a program a CGI runs whose file marks the
-// capability as inheritable would get it back): Turbo empties its inheritable capabilities too.
+// Turbo empties its inheritable capabilities too: with them, a program a CGI runs whose file marks the capability as
+// inheritable would get it back.
 func TestN84_CGIWithoutInheritableCapabilities(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to give Turbo inheritable capabilities (wsl -u root)")

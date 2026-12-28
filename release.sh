@@ -1,32 +1,14 @@
 #!/bin/bash
-# Builds the binaries of a Turbo release and their SHA256SUMS in dist/<version>/.
+# Builds the binaries of a release and their SHA256SUMS in dist/<version>/, which is removed if anything fails.
 #
 # Usage: git tag v2.5.6 && bash release.sh v2.5.6
 #
-# - It uses the Go on the PATH, which must be the latest patch of the go.mod version: that Go itself, not an older
-#   one that switches to it (inside the repository "go version" shows the one it switches to). If the Go of go.mod is
-#   in the module cache: PATH="$(go env GOROOT)/bin:$PATH" bash release.sh v2.5.6
-# - Static binaries (CGO_ENABLED=0), without local paths (-trimpath) or symbols, named with the version as the
-#   releases up to v2.3.rc3 were (turbo-v2.5.2-linux-amd64, turbo-v2.5.2-windows-x64.exe),
-#   with the version embedded: Turbo writes it at startup, with the commit and the Go.
-# - It requires the version's tag on HEAD and a clean tree (also without untracked
-#   files, or files marked so that git doesn't see their changes), so that the
-#   published binaries are exactly the code of the tag.
-# - It requires that no file ignored by git goes into the build: those of
-#   server/turbo.dev (they are embedded) and the .go, .s, .S, .sx or .syso files of the
-#   folders Go builds (not those starting with _ or ., nor testdata), and go.work
-#   or go.work.sum.
-# - It builds with a fixed Go environment (without the go env file or the GOFLAGS,
-#   GOEXPERIMENT or GOWORK of whoever runs it).
-# - It requires customNetHttp to be the net/http of that Go plus Turbo's patches.
-# - It checks that each binary was built from HEAD, without changes and without cgo
-#   (go version -m), and with govulncheck before writing SHA256SUMS: if it finds a
-#   vulnerability, there is no SHA256SUMS. Without govulncheck it stops, unless
-#   TURBO_RELEASE_WITHOUT_GOVULNCHECK=1 says so on purpose.
-# - With TURBO_RELEASE_SIGNING_KEY (the file of the publisher's SSH private key), it signs SHA256SUMS with
-#   ssh-keygen -Y sign: SHA256SUMS.sig, checked with the public key that SECURITY.md publishes. Without it, the
-#   release goes unsigned, with a warning.
-# - If anything fails, dist/<version> is removed: nothing half done is left to publish.
+# - The Go of go.mod must be the first in the PATH, not an older one that switches to it:
+#   PATH="$(go env GOROOT)/bin:$PATH" bash release.sh v2.5.6
+# - HEAD must have the tag, and the tree must be clean, without ignored files that would go into the build.
+# - The binaries are static, without local paths or symbols, and customNetHttp must be that Go's net/http plus the patches.
+# - Without govulncheck it stops, unless TURBO_RELEASE_WITHOUT_GOVULNCHECK=1.
+# - TURBO_RELEASE_SIGNING_KEY=<SSH private key> signs SHA256SUMS (SHA256SUMS.sig, ssh-keygen -Y sign).
 set -euo pipefail
 
 VERSION="${1:?Usage: $0 <version, for example v2.5.1>}"

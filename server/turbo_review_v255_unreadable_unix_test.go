@@ -2,8 +2,6 @@
 
 package server
 
-// What the tests of what can't be read (B17 of the review of v2.5.5) need of Unix, and those of what only Unix has.
-
 import (
 	"net"
 	"os"
@@ -13,7 +11,7 @@ import (
 	"time"
 )
 
-// r255Ways are the ways that there are here to keep a file or a folder from being opened.
+// r255Ways are the ways to keep a file or a folder from being opened here.
 var r255Ways = []r255Way{{"without permission", r255Denied}}
 
 func r255Denied(t *testing.T, path string) (release func()) {
@@ -28,8 +26,8 @@ func r255Denied(t *testing.T, path string) (release func()) {
 	return func() { os.Chmod(path, info.Mode().Perm()) }
 }
 
-// B17: a server with no descriptors left, with many visitors at once, said that its pages didn't exist. They get 503, and
-// the page as soon as there is one, whether it lacks that of the folder of the site or that of the file.
+// With no descriptors left, the pages get 503, and are served as soon as there is one, whether it is missing for the
+// folder of the site or for the file.
 func TestR255_B17_NoDescriptorsLeft(t *testing.T) {
 	c := r255ContentsSite(t)
 	clock := r255Clock(t)
@@ -58,7 +56,7 @@ func TestR255_B17_NoDescriptorsLeft(t *testing.T) {
 		}
 		*clock += int64(time.Minute)
 		answer := &responseRecorder{code: 200}
-		for try := 0; answer.code == 200 && try < 100; try++ { // The file is opened if something of another test was closed meanwhile
+		for try := 0; answer.code == 200 && try < 100; try++ { // Something of another test was closed meanwhile
 			file, err := os.Open(os.DevNull)
 			if err != nil {
 				t.Fatal(err)
@@ -83,7 +81,7 @@ func r255Descriptors[number int64 | uint64](limit *number, descriptors int) {
 	*limit = number(descriptors)
 }
 
-// B17: what is neither a file nor a folder is still what a site doesn't have: 404 at once, and nothing in the log.
+// What is neither a file nor a folder is what a site doesn't have: 404 at once, and nothing in the log.
 func TestR255_B17_NeitherAFileNorAFolder(t *testing.T) {
 	c := r255ContentsSite(t)
 	t.Chdir(c.root) // macOS takes only short names for a socket
@@ -105,8 +103,8 @@ func TestR255_B17_NeitherAFileNorAFolder(t *testing.T) {
 	}
 }
 
-// B17: Turbo opens each folder on the way to a file, for which it needs permission to read it too. In one that it can only
-// enter (0711), which is enough for other servers, its pages "didn't exist", and nothing said why.
+// Turbo has to read each folder on the way to a file: the pages of one that it can only enter (0711) get 503, and the
+// log says why.
 func TestR255_B17_AFolderThatCanOnlyBeEntered(t *testing.T) {
 	c := r255ContentsSite(t)
 	if err := os.Chmod(c.root+"docs", 0111); err != nil {

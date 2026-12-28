@@ -1,8 +1,5 @@
 package server
 
-// Review of 6046dbe (R6), O-6: an HTTP request to a site without HTTPS is not asked for the port of its Host to decide
-// that it isn't redirected. Reading it made an error for each Host without a port, which is how most come.
-
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -40,8 +37,8 @@ func memoryCertificate(tb testing.TB, names ...string) *tls.Certificate {
 	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
-// R6 O-6: the redirection to HTTPS is decided as before, for a site with HTTPS and for one without, with :443 open
-// and closed, and for a Host with a port; and for a site without HTTPS it costs no allocation.
+// The redirection to HTTPS, for a site with HTTPS and for one without, with :443 open and closed, and for a Host with a
+// port. For a site without HTTPS the port of the Host isn't read, which would allocate an error when there is none.
 func TestR6_O6_HTTPSRedirectReadsTheHostWhenItCounts(t *testing.T) {
 	initForTest(t)
 	listening := httpsListening.Load()

@@ -1,5 +1,4 @@
-//! The worker as Turbo runs it: the program itself, with the protocol DX 3 by its standard input and output. What
-//! depends on the process (the stack of the thread that runs the scripts) can't be seen in the tests of the engine.
+//! The program itself, as Turbo runs it, for what depends on the process.
 
 use dx_core::{read_response, write_request, Response, GREETING};
 use std::io::Read;
@@ -32,7 +31,7 @@ impl Worker {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
-        // The answers are read in a thread, so that a worker that doesn't answer fails the test instead of holding it.
+        // In a thread, so that a worker that doesn't answer fails the test
         let (sender, answers) = channel();
         std::thread::spawn(move || {
             let mut greeting = [0u8; 4];
@@ -52,8 +51,7 @@ impl Worker {
         Worker { child, input, answers, root, id: 0x1234_5678_9abc_def0 }
     }
 
-    /// The answer of the worker to a request of a script, as Turbo makes it; an error if the worker ends, or writes
-    /// what isn't the answer of that request.
+    /// The answer to a request of a script; an error if the worker ends, or writes something else.
     fn request(&mut self, script: &str) -> Result<Response, String> {
         let root = self.root.to_string_lossy().replace('\\', "/");
         let pairs: Vec<(Vec<u8>, Vec<u8>)> = [
@@ -100,11 +98,8 @@ impl Drop for Worker {
     }
 }
 
-/// A script that recurses through functions of C (string.gsub with a function, table.sort with a comparator,
-/// string.format with a __tostring) gets LuaJIT's "stack overflow", an error as any other, and the worker answers the
-/// next request. LuaJIT doesn't limit those calls as it limits the calls of Lua, and with the stack of the main
-/// thread the process ended, pcall or not: Turbo answered 500 for a worker that "ended without a byte of an answer",
-/// and lost a second worker with its retry (review of v2.5.0, DX-1).
+/// A script that recurses through functions of C (string.gsub, table.sort, string.format) gets LuaJIT's "stack
+/// overflow", and the worker answers the next request.
 #[test]
 fn a_recursion_through_c_functions_is_an_error_and_the_worker_goes_on() {
     let mut worker = Worker::start(&[
@@ -133,9 +128,7 @@ fn a_recursion_through_c_functions_is_an_error_and_the_worker_goes_on() {
             return tostring(ok) .. " " .. tostring(e)"#,
         ),
         ("uncaught.lua", r#"local function f() return (string.gsub("x", "x", f)) end return f()"#),
-        // As a tail call, string.gsub takes the frame of f: 5 slots of LuaJIT's stack a level instead of 8, so some
-        // 13 000 levels, each with its buffer of C, the deepest of all (some 116 MiB on Linux, review of v2.5.1, RS-1).
-        // With a stack of 96 or 112 MiB the worker ended here, and the variant above still passed.
+        // As a tail call it reaches the most levels, some 13 000, and takes the most stack
         (
             "tail.lua",
             r#"local depth = 0

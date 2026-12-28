@@ -1,8 +1,5 @@
 package server
 
-// Review of 6046dbe (R6): certificate files that can't be loaded, deleted halfway or installed from another volume,
-// and the opening of the HTTPS address.
-
 import (
 	"bytes"
 	"crypto/tls"
@@ -13,8 +10,8 @@ import (
 	"time"
 )
 
-// placeCertificateFile writes a certificate file with a fixed date, so that a later version of the same size has
-// the same stamp (date and size), as a file whose owner or permissions change.
+// placeCertificateFile writes a certificate file with a fixed date, so that a later version of the same size has the
+// same stamp (date and size).
 func placeCertificateFile(t *testing.T, path string, data []byte, moment time.Time) {
 	t.Helper()
 	if err := os.WriteFile(path, data, 0600); err != nil {
@@ -32,9 +29,8 @@ func panelCertificateInUse() *tls.Certificate {
 	return panelCertificate
 }
 
-// R6 V-05: the certificate files of a site that couldn't be loaded are read again at the next look, also when what
-// makes them usable changes neither their date nor their size (a key that a renewal hook copies and then gives to
-// Turbo's user). They were taken as read, and the site kept its previous certificate until it expired.
+// A site's certificate files that couldn't be loaded are read again at the next look, even with the same date and size:
+// a renewal hook may copy a key and only then give it to Turbo's user.
 func TestR6_V05_UnloadableSiteCertificateIsReadAgain(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -77,8 +73,7 @@ func TestR6_V05_UnloadableSiteCertificateIsReadAgain(t *testing.T) {
 	}
 }
 
-// R6 V-05: the same for the panel's certificate, whose certificate in use was dropped (the panel left without
-// HTTPS) when its files changed to a pair that couldn't be loaded.
+// A pair that can't be loaded leaves the panel's certificate in use.
 func TestR6_V05_UnloadablePanelCertificateKeepsTheOneInUse(t *testing.T) {
 	dir := initForTest(t)
 	panelDir := dir + panelCertDirName + "/"
@@ -111,7 +106,7 @@ func TestR6_V05_UnloadablePanelCertificateKeepsTheOneInUse(t *testing.T) {
 	if got := panelCertificateInUse(); !sameCertificate(got, renewed) {
 		t.Error("the panel's pair, once it can be loaded, isn't in use")
 	}
-	// Without a certificate in use, an invalid pair is still only warned about, once, and read again
+	// Without a certificate in use, an invalid pair is only warned about, once, and read again
 	withGlobalLock(func() { panelCertificate, panelCertificateStamp = nil, "" })
 	placeCertificateFile(t, panelDir+keyFileName, bytes.Repeat([]byte("x"), len(key)), moment)
 	logs.Reset()
@@ -128,8 +123,7 @@ func TestR6_V05_UnloadablePanelCertificateKeepsTheOneInUse(t *testing.T) {
 	}
 }
 
-// R6 V-06: "Delete SSL" also deletes what a deletion that failed halfway left. With only the key there, the answer
-// was "No certificate", and the panel could no longer delete it.
+// "Delete SSL" also deletes what a deletion that failed halfway left.
 func TestR6_V06_DeleteSSLAfterAHalfDeletion(t *testing.T) {
 	dir := initForTest(t)
 	deleteSSL := func() (bool, string) {
@@ -156,9 +150,9 @@ func TestR6_V06_DeleteSSLAfterAHalfDeletion(t *testing.T) {
 	}
 }
 
-// R6 V-06: "Delete SSL" leaves the certificate in use, so that replacing a certificate leaves no gap, unless it is
-// asked to stop using it too (x=1, which the panel asks about). The site is then left as a restart would leave it:
-// with HTTPS on and no certificate, until another one reaches its folder.
+// "Delete SSL" leaves the certificate in use, so that replacing a certificate leaves no gap, unless x=1 (which the
+// panel asks about). The site is then left as a restart would leave it: with HTTPS on and no certificate, until another
+// one reaches its folder.
 func TestR6_V06_DeleteSSLAndTheCertificateInUse(t *testing.T) {
 	dir := initForTest(t)
 	site := dir + "localhost/"
@@ -191,7 +185,7 @@ func TestR6_V06_DeleteSSLAndTheCertificateInUse(t *testing.T) {
 		return inUse, httpsEnabled("localhost")
 	}
 
-	// A value of x that isn't one: nothing is deleted
+	// An invalid value of x: nothing is deleted
 	if code, body := deleteSSL("&x=yes"); code != 400 || !strings.Contains(body, "Invalid value for x") || !filesLeft() || certificateFor("localhost") != first {
 		t.Errorf("x=yes: %d %q, files left %v; expected 400 and nothing deleted", code, body, filesLeft())
 	}
@@ -202,7 +196,7 @@ func TestR6_V06_DeleteSSLAndTheCertificateInUse(t *testing.T) {
 	if code, body := deleteSSL("&x=0"); code != 400 || body != "No certificate" || certificateFor("localhost") != first {
 		t.Errorf("x=0 without files: %d %q; expected \"No certificate\" and the certificate in use", code, body)
 	}
-	// x=1 for the one that a deletion left in use
+	// x=1 for the certificate that a deletion left in use
 	logs := captureLog(t)
 	if code, body := deleteSSL("&x=1"); code != 200 || body != "SSL certificate no longer in use" || certificateFor("localhost") != nil {
 		t.Errorf("x=1 with a certificate in use and no files: %d %q, in use %v; expected it out of use", code, body, certificateFor("localhost") != nil)
@@ -219,7 +213,7 @@ func TestR6_V06_DeleteSSLAndTheCertificateInUse(t *testing.T) {
 	if res, body := requestTo(t, base, "GET", "/"); res.StatusCode != 200 || body != "hello" {
 		t.Errorf("GET / by HTTP without the certificate: %d %q; expected the site", res.StatusCode, body)
 	}
-	// The next certificate that reaches the folder is put in use, and x=1 deletes it and takes it out of use at once
+	// The next certificate that reaches the folder is put in use, and x=1 deletes it and stops using it at once
 	next := loadTestCertificate(t, site, time.Hour, "localhost")
 	loadPendingCertificates()
 	if got := certificateFor("localhost"); !sameCertificate(got, next) {
@@ -252,8 +246,8 @@ func TestR6_V06_DeleteSSLAndTheCertificateInUse(t *testing.T) {
 	}
 }
 
-// R6 V-07: a new certificate reaches the folder of a site that is in another volume than Certbot's, where a rename
-// can't: its files are copied. The installation failed there, and every attempt issued another certificate.
+// A new certificate reaches the folder of a site that is in another volume than Certbot's, where a rename can't: its
+// files are copied.
 func TestR6_V07_CertificateInstalledAcrossVolumes(t *testing.T) {
 	scratch := t.TempDir() + "/"
 	site := scratch + "site/"
@@ -293,8 +287,7 @@ func TestR6_V07_CertificateInstalledAcrossVolumes(t *testing.T) {
 	}
 }
 
-// R6 M-06: opening the HTTPS address while it is already open, or being opened, does nothing. The second attempt
-// found the address taken, logged it as an error and left a retry waiting.
+// Opening the HTTPS address while it is already open, or being opened, does nothing.
 func TestR6_M06_HTTPSAddressOpenedOnce(t *testing.T) {
 	initForTest(t)
 	previousAddr := httpsAddr

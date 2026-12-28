@@ -14,9 +14,8 @@ import (
 	"time"
 )
 
-// The mode dx with the real worker of Lua, dx-lua (dx/dx-lua, in Rust): TURBO_DX_LUA names the program,
-// or it is found in the PATH; without it these tests are skipped, as the one of php-cgi is. The continuous integration
-// builds it.
+// The mode dx with the real worker of Lua, dx-lua (dx/dx-lua, in Rust): TURBO_DX_LUA names the program, or it is found
+// in the PATH; without it these tests are skipped. The continuous integration builds it.
 func dxLuaProgram(t testing.TB) string {
 	t.Helper()
 	source := os.Getenv("TURBO_DX_LUA")
@@ -60,7 +59,7 @@ var dxLuaScripts = map[string]string{
 		local function f() depth = depth + 1 return (string.gsub("x", "x", f)) end
 		local ok, message = pcall(f)
 		return tostring(ok) .. "|" .. depth .. "|" .. tostring(message)`,
-	// As a tail call, string.gsub takes the frame of f: some 13 000 levels, the deepest (review of v2.5.1, RS-1)
+	// As a tail call, string.gsub takes the frame of f: some 13 000 levels, the deepest
 	"deeptail.lua": `
 		local depth = 0
 		local function f() depth = depth + 1 return string.gsub("x", "x", f) end
@@ -113,8 +112,8 @@ func TestDXLuaServesScripts(t *testing.T) {
 	}
 }
 
-// What a script gets of the request, through Turbo: the path asked for and the script's, a header, the cookies but the
-// panel's session, a form with a file in memory; and nothing granted, whatever the client sends.
+// What a script gets of the request: the path asked for and the script's, a header, the cookies but the panel's
+// session, a form with a file in memory; and nothing granted, whatever the client sends.
 func TestDXLuaGetsTheRequest(t *testing.T) {
 	_, base := setupDXLua(t)
 	var form bytes.Buffer
@@ -143,8 +142,8 @@ func TestDXLuaHeaders(t *testing.T) {
 	}
 }
 
-// A script that doesn't end: the worker stops it before WT is over (DX_TIMEOUT_MS leaves it a margin) and answers
-// 500, before Turbo would give up (504) and kill it; and the next request is answered.
+// A script that doesn't end: the worker stops it before WT is over (DX_TIMEOUT_MS leaves it a margin) and answers 500,
+// before Turbo gives up (504) and kills it; and the next request is answered.
 func TestDXLuaTime(t *testing.T) {
 	_, base := setupDXLua(t)
 	if ok, message := setting("WT", "1s"); !ok {
@@ -159,11 +158,9 @@ func TestDXLuaTime(t *testing.T) {
 	}
 }
 
-// V2.5.0 review DX-1: a script that recurses through a function of the library (string.gsub with a function) gets
-// LuaJIT's "stack overflow", an error that pcall catches, and its worker goes on: the stack of C ran out first, the
-// worker ended, and so did the one of the retry. Also as a tail call, the deepest (review of v2.5.1, RS-1: with a
-// stack of 96 or 112 MiB the worker ended there on Linux). And DX-4: a number with decimals is a body and a header's
-// value.
+// A script that recurses through a function of the library (string.gsub with a function), also as a tail call, gets
+// LuaJIT's "stack overflow", an error that pcall catches, and its worker goes on: the stack of C must not run out
+// first, which ends the worker. A number with decimals is a body and a header's value.
 func TestDXLuaDeepRecursionKeepsTheWorker(t *testing.T) {
 	_, base := setupDXLua(t)
 	logs := captureLog(t)
@@ -186,8 +183,7 @@ func TestDXLuaDeepRecursionKeepsTheWorker(t *testing.T) {
 	}
 }
 
-// Many requests at once: each gets its own answer. (What is tested is the workers, not the limiter: its limit is
-// removed, as in TestR_RealisticRace.)
+// Many requests at once: each gets its own answer. The limiter is removed, as in TestR_RealisticRace.
 func TestDXLuaManyAtOnce(t *testing.T) {
 	_, base := setupDXLua(t)
 	serverRequestLimits.CII.Store(1 << 40)
@@ -216,7 +212,7 @@ func TestDXLuaManyAtOnce(t *testing.T) {
 }
 
 // What a request to a script costs in each mode, through the server and its loopback: a CGI started for each request
-// (cgiecho), and a worker kept running (dxecho, which answers as cgiecho does, and dx-lua, where it is).
+// (cgiecho), and a worker kept running (dxecho, and dx-lua, where it is).
 func BenchmarkPreprocessorModes(b *testing.B) {
 	modes := []struct{ name, extension, value, code string }{
 		{"cgi-cgiecho", "e", toolPath("cgiecho"), "the script"},

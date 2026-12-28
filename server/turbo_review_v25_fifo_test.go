@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// V2.5 review E-13: a FIFO in the public folder of a site is never opened: opening it waited for a writer, and held a
-// thread of the server, for as long as the client waited, for each request. It is answered 404, as a name that isn't a
-// file nor a folder; so is one of its precompressed variants.
+// A FIFO in the public folder of a site is never opened: it would wait for a writer, and hold a thread of the server
+// for each request. It is answered 404; so is one of its precompressed variants.
 func TestV25R_E13_AFIFOIsNeverOpened(t *testing.T) {
 	dir := initForTest(t)
 	if err := syscall.Mkfifo(dir+"localhost/@/pipe.html", 0644); err != nil {

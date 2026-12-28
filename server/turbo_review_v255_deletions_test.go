@@ -1,8 +1,6 @@
 package server
 
-// The tests of B32 of the review of v2.5.5: on Windows, a site with something open (a file on its way to a visitor, a script
-// that works in its folder) couldn't be deleted from the panel, and neither the answer nor the log said why. And that of I24:
-// of two sites deleted at the same instant, the second one couldn't be moved aside while the first was there.
+// The deletion of a site from the panel, which on Windows waits for what is open in its folder.
 
 import (
 	"bufio"
@@ -24,8 +22,8 @@ import (
 	"time"
 )
 
-// r255Leaving are the sites localhost (with its subdomain www) and other.test, each with its page, and a session of the
-// panel to delete them.
+// r255Leaving is the sites localhost (with its subdomain www) and other.test, and a session of the panel to delete
+// them.
 type r255Leaving struct {
 	t                *testing.T
 	dir, base, token string
@@ -59,8 +57,8 @@ func (d *r255Leaving) waits(wait time.Duration) {
 	publicDirWait = wait
 }
 
-// moves puts in the place of each rename of the folder of a site ("localhost", "localhost/www") by its deletion what move
-// does of it, while the test lasts: do makes it. No request may be waiting for it: the global lock is free.
+// moves replaces each rename of the folder of a site ("localhost", "localhost/www") by its deletion, while the test
+// lasts: do makes it. The global lock must be free.
 func (d *r255Leaving) moves(folder string, move func(do func() error) error) {
 	d.t.Helper()
 	previous := renameFile
@@ -76,8 +74,7 @@ func (d *r255Leaving) moves(folder string, move func(do func() error) error) {
 	}
 }
 
-// open has something of the folder of a site open until the function that it returns is called: tried is closed once a
-// deletion has tried to move it.
+// open has something of the folder of a site open until closes; tried is closed once a deletion has tried to move it.
 func (d *r255Leaving) open(folder string) (tried <-chan struct{}, closes func()) {
 	d.t.Helper()
 	var closed atomic.Bool
@@ -117,7 +114,7 @@ func (d *r255Leaving) deleting(ctx context.Context, server r255Server, domain, s
 	return answers
 }
 
-// served is the code that the page of a host gives, and when it says to come back.
+// served is the code of the page of a host, and its Retry-After.
 func (d *r255Leaving) served(host, path string) (code int, retryAfter string) {
 	d.t.Helper()
 	request, _ := http.NewRequest("GET", d.base+path, nil)
@@ -130,7 +127,7 @@ func (d *r255Leaving) served(host, path string) (code int, retryAfter string) {
 	return response.StatusCode, response.Header.Get("Retry-After")
 }
 
-// expect checks what each host gives now: 503 is that of a site that is being deleted.
+// expect checks the code of each host: 503 is that of a site that is being deleted.
 func (d *r255Leaving) expect(when string, codes map[string]int) {
 	d.t.Helper()
 	for host, wanted := range codes {
@@ -140,7 +137,7 @@ func (d *r255Leaving) expect(when string, codes map[string]int) {
 	}
 }
 
-// isDeleted checks whether a site is deleted, in the state of Turbo and on the disk, and that no folder is left aside.
+// isDeleted checks whether a site is deleted, in Turbo and on the disk, and that no folder is left aside.
 func (d *r255Leaving) isDeleted(when, domain, subdomain string, deleted bool) {
 	d.t.Helper()
 	state, folder := "active", d.dir+strings.TrimSuffix(siteFolder(domain, subdomain), "/")
@@ -160,9 +157,8 @@ func (d *r255Leaving) isDeleted(when, domain, subdomain string, deleted bool) {
 	}
 }
 
-// B32: on Windows, the folder of a site can't be moved while something of it is open, and its deletion was refused at the
-// first try, with "Error deleting" and nothing in the log. Now it is waited for. Any other error is final, and the answer
-// and the log say which.
+// On Windows, a deletion waits for what is open in the folder of the site. Any other error is final, and the answer and
+// the log say which.
 func TestR255_B32_WhatIsOpenIsWaitedFor(t *testing.T) {
 	const open = 150 * time.Millisecond // Since the first try
 	for _, c := range []struct {
@@ -196,7 +192,7 @@ func TestR255_B32_WhatIsOpenIsWaitedFor(t *testing.T) {
 				return
 			}
 			reason, lines := "Error deleting: the folder of "+name+" can't be moved ("+c.code.Error()+"): nothing is deleted", 1
-			if c.code == 2 { // Not found, and there when it is looked at: nothing to say in the log
+			if c.code == 2 { // Not found, and there when it is looked at: nothing to log
 				reason, lines = "Error deleting: the folder of "+name+" wasn't found to be moved, and now it is there: nothing is deleted. Try again", 0
 			}
 			if answer.err != nil || answer.code != 400 || answer.body != reason || tries != 1 {
@@ -211,8 +207,8 @@ func TestR255_B32_WhatIsOpenIsWaitedFor(t *testing.T) {
 	}
 }
 
-// B32: what stays open is given up once the wait is over, with why in the answer and in the log. The site is as it was,
-// and is served again. Meanwhile it is tried now and then, not without stopping, and it can be deleted later.
+// What stays open is given up once the wait is over, with why in the answer and in the log. The site is served again,
+// and can be deleted later.
 func TestR255_B32_WhatStaysOpen(t *testing.T) {
 	r255OnWindows(t)
 	const waits = 500 * time.Millisecond
@@ -244,9 +240,8 @@ func TestR255_B32_WhatStaysOpen(t *testing.T) {
 	d.isDeleted("at the second time", "localhost", "", true)
 }
 
-// B32: from when a site begins to be deleted nothing of it is served, so nobody opens anything else of it: 503, which no
-// cache keeps, with its subdomains, whose folders go with its own. The other sites are, and those that the deletion of a
-// subdomain leaves. So are all of them, on a slow disk, while the folder is moved.
+// Nothing of a site that is being deleted is served, nor of its subdomains (503), so that nobody opens anything else of
+// it. The other sites are, also while a slow disk moves the folder, and so is what the deletion of a subdomain leaves.
 func TestR255_B32_NothingElseOfItIsOpened(t *testing.T) {
 	for _, c := range []struct {
 		subdomain    string
@@ -295,8 +290,8 @@ func TestR255_B32_NothingElseOfItIsOpened(t *testing.T) {
 	}
 }
 
-// B32: while a deletion waits, the reloads and the other actions of the panel go on, without waiting for it, and a reload
-// doesn't have its site served again.
+// While a deletion waits, the reloads and the other actions of the panel go on, and a reload doesn't have its site
+// served again.
 func TestR255_B32_TheReloadsGoOn(t *testing.T) {
 	r255OnWindows(t)
 	d := r255LeavingSites(t)
@@ -338,16 +333,15 @@ func TestR255_B32_TheReloadsGoOn(t *testing.T) {
 	}
 }
 
-// B32: each time that it is tried, a deletion looks again at what may have changed since: its session, its client (what is
-// cancelled can't be deleted seconds later), the directory of the sites, and its site. Another one with its name, that of
-// another directory or one made later, isn't the one to delete.
+// Each try looks again at what can have changed: the session, the client, the sites directory and the site. Another
+// site with its name isn't the one to delete.
 func TestR255_B32_WhatChangesWhileItWaits(t *testing.T) {
 	r255OnWindows(t)
 	const session, client, directory, kept = "its session is closed", "its client leaves", "the directory of the sites is another", "it is only kept in another directory"
 	const again, hand, twice = "it is deleted and made again", "its folder is deleted by hand", "it is deleted twice at once"
 	for _, c := range []struct {
 		name, protocol string
-		code           int // 0: no answer comes
+		code           int // 0: none comes
 		body           string
 	}{
 		{session, "HTTP/1", 0, ""},
@@ -418,7 +412,7 @@ func TestR255_B32_WhatChangesWhileItWaits(t *testing.T) {
 				ended <- first
 				answers = ended
 			}
-			// It gives up at once, with its folder still open, and the site is served as any other
+			// It gives up at once, with its folder still open, and the site is served again
 			if !eventually(20*time.Second, func() (none bool) {
 				withReadLock(func() { none = len(sitesLeaving) == 0 })
 				return none
@@ -455,7 +449,7 @@ func TestR255_B32_WhatChangesWhileItWaits(t *testing.T) {
 	}
 }
 
-// B32: a site that is deleted twice at once isn't served while one of the two waits, though the other has ended.
+// A site that is deleted twice at once isn't served until both have ended.
 func TestR255_B32_NotServedWhileAnyWaits(t *testing.T) {
 	r255OnWindows(t)
 	d := r255LeavingSites(t)
@@ -486,9 +480,8 @@ func TestR255_B32_NotServedWhileAnyWaits(t *testing.T) {
 	}
 }
 
-// B32: an upload to a site that is being deleted is refused, and one that was waiting for the same open file, too. The
-// folder of the site, which is moved without the global lock, could go between the two renames of the upload: its answer
-// was then that what the site was missing was in a folder that was no longer there.
+// An upload to a site that is being deleted is refused, also one that waits for the same open file: the folder of the
+// site is moved without the global lock, and could go between its two renames.
 func TestR255_B32_AnUploadMeanwhile(t *testing.T) {
 	const refused = "The site is being deleted: nothing was replaced"
 	d := r255LeavingSites(t)
@@ -517,7 +510,7 @@ func TestR255_B32_AnUploadMeanwhile(t *testing.T) {
 	}
 }
 
-// B32: the same, for an upload that waited already when the deletion of its site began.
+// The same, for an upload that already waited when the deletion began.
 func TestR255_B32_AnUploadThatWaited(t *testing.T) {
 	r255OnWindows(t)
 	d := r255LeavingSites(t)
@@ -547,11 +540,10 @@ func TestR255_B32_AnUploadThatWaited(t *testing.T) {
 	d.isDeleted("afterwards", "localhost", "", true)
 }
 
-// B32: the pause between two tries is that of the disk. What the last one waited for a lock, for as long as a reload or an
-// upload had it, was counted as if the disk were slow, and the next one came four times that later.
+// The pause between two tries depends on how slow the disk is, not on the wait for a lock.
 func TestR255_B32_TheQueueForALockIsNotTheDisks(t *testing.T) {
 	r255OnWindows(t)
-	const busy, soon = 700 * time.Millisecond, 1500 * time.Millisecond // Less than four times it
+	const busy, soon = 700 * time.Millisecond, 1500 * time.Millisecond // Less than four times busy
 	for _, c := range []struct {
 		name string
 		lock sync.Locker
@@ -594,8 +586,7 @@ func TestR255_B32_TheQueueForALockIsNotTheDisks(t *testing.T) {
 	}
 }
 
-// B32: the time of a request (RT) is for it to arrive, and that of its answer (WT) counts from when there is one: neither
-// ends a deletion that waits, nor is taken for a client that left.
+// Neither RT, for the request to arrive, nor WT, from its answer on, ends a deletion that waits.
 func TestR255_B32_TheWaitHasATimeOfItsOwn(t *testing.T) {
 	r255OnWindows(t)
 	for _, protocol := range []string{"HTTP/1", "HTTP/2"} {
@@ -616,8 +607,8 @@ func TestR255_B32_TheWaitHasATimeOfItsOwn(t *testing.T) {
 	}
 }
 
-// B32, with nothing simulated: a visitor takes a large file of the site, slowly. If the download ends while its deletion
-// waits, the site is deleted; if it goes on, it isn't, on Windows, and it is as it was. The download is whole in both cases.
+// With nothing simulated: a visitor downloads a large file of the site, slowly. The site is deleted if that ends while
+// the deletion waits, and stays if not, on Windows. The download is whole in both cases.
 func TestR255_B32_WhileAFileIsDownloaded(t *testing.T) {
 	const size = 64 << 20 // More than what goes out to a client that doesn't read
 	for _, ends := range []bool{true, false} {
@@ -633,7 +624,7 @@ func TestR255_B32_WhileAFileIsDownloaded(t *testing.T) {
 				t.Fatal(err)
 			}
 			connection := r255AskUnread(t, d.base, "/large.bin")
-			response, err := http.ReadResponse(bufio.NewReader(connection), nil) // It is on its way
+			response, err := http.ReadResponse(bufio.NewReader(connection), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -674,8 +665,8 @@ func TestR255_B32_WhileAFileIsDownloaded(t *testing.T) {
 	}
 }
 
-// B32, with nothing simulated: sites whose visitors read without stopping, or those of their subdomain, are deleted at the
-// first time that it is asked for. On Windows, most weren't.
+// With nothing simulated: sites whose visitors, or those of their subdomain, read without stopping are deleted at the
+// first request.
 func TestR255_B32_WithVisitorsAllTheTime(t *testing.T) {
 	d := r255LeavingSites(t)
 	const sites = 6
@@ -741,10 +732,8 @@ func TestR255_B32_WithVisitorsAllTheTime(t *testing.T) {
 	}
 }
 
-// I24: the folder of a deleted site is put aside with a name that no other one has, however many are deleted at the same
-// instant. The name was taken from the time, and the clock of Windows moves in steps: the second deletion of a step couldn't
-// put its folder aside while that of the first was there. Here the clock stands still, on any system, and only moves if a
-// deletion has to try again.
+// Sites deleted at the same instant get different names for the folders put aside, though the clock of Windows moves in
+// steps. Here it stands still, unless a deletion has to try again.
 func TestR255_I24_DeletedAtTheSameInstant(t *testing.T) {
 	dir := initForTest(t)
 	for _, folder := range []string{"one.test/a/@", "one.test/b/@", "one.test/@", "two.test/@"} {

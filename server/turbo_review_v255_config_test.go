@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about turbo.config of the review of v2.5.5: each failed before its fix.
-
 import (
 	"encoding/json"
 	"errors"
@@ -17,7 +15,7 @@ import (
 	"testing"
 )
 
-// r255EditConfig writes turbo.config as a hand edit that the next reload sees.
+// r255EditConfig writes turbo.config as a hand edit: the next reload sees it.
 func r255EditConfig(t *testing.T, dir, config string) {
 	t.Helper()
 	if err := os.WriteFile(dir+configFileName, []byte(config), 0600); err != nil {
@@ -26,8 +24,8 @@ func r255EditConfig(t *testing.T, dir, config string) {
 	withGlobalLock(func() { configFileStamp = configStamp{} })
 }
 
-// M7: a key of turbo.config that the same object already has makes the file invalid, at any level and also when it is
-// written with escapes; the message says where both are, and shows no password. The decoder kept the last one, whole.
+// A repeated key in an object of turbo.config, at any level and also written with escapes, makes the file invalid; the
+// message says where both are, and shows no password.
 func TestR255_M7_ARepeatedKeyMakesTheFileInvalid(t *testing.T) {
 	path := filepath.ToSlash(t.TempDir()) + "/" + configFileName
 	for _, c := range []struct{ what, config, position, where, first, marked string }{
@@ -90,7 +88,7 @@ func TestR255_M7_ARepeatedKeyMakesTheFileInvalid(t *testing.T) {
 		}
 	}
 
-	// The same key in different objects, and keys that are only alike, are no repeated keys
+	// The same key in different objects, or keys that are only alike, aren't repeated
 	if err := os.WriteFile(path, []byte(`{"localhost": {"": {"?": {"php": "x", "PHP": "y"}}, "www": {"?": {"php": "x"}, "=": {"/?": "/", "?": ""}}}, "a.test": {"": {"?": {"php": "x"}}}, ".": {"P": "secret", "p": "", "PA": "", "pa": ""}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -99,9 +97,8 @@ func TestR255_M7_ARepeatedKeyMakesTheFileInvalid(t *testing.T) {
 	}
 }
 
-// M7: with a repeated key, a reload keeps the configuration in use, whole, Turbo doesn't start, and a save first keeps a
-// copy of what was written by hand. What the file said went into use without the settings of the first of the two (the
-// scripts of the site were served as text, the panel answered on any host) and the next save lost them for good.
+// With a repeated key, a reload keeps the configuration in use, Turbo doesn't start, and a save first keeps a copy of
+// the file.
 func TestR255_M7_TheConfigurationInUseStays(t *testing.T) {
 	dir, base, _ := r255ScriptSites(t)
 	withGlobalLock(func() { defaultSettingValidators["."]["PA"]("localhost", internalAuth) })
@@ -163,15 +160,14 @@ func TestR255_M7_TheConfigurationInUseStays(t *testing.T) {
 	}
 
 	r255EditConfig(t, dir, edited)
-	resetTestState(dir) // As a start
+	resetTestState(dir)
 	if err := updateSettings(false); !errors.As(err, &configRepeatedKeyError{}) {
 		t.Errorf("the start with a repeated key gives %v; expected the file refused", err)
 	}
 }
 
-// M7: setM refuses a directory whose turbo.config has a repeated key, and one whose "M" leads there: also at the start,
-// the message says what is wrong in that other file, which any JSON tool gives as valid. And a save doesn't take one for
-// a file that only points to another directory, which it replaces without a copy.
+// setM and a start refuse a directory whose turbo.config has a repeated key, or whose "M" leads to one, and name that
+// file. A save keeps a copy of such a file, which could pass for one that only points to another directory.
 func TestR255_M7_TheOtherDirectories(t *testing.T) {
 	dir := initForTest(t)
 	other := filepath.ToSlash(t.TempDir()) + "/"
@@ -226,10 +222,8 @@ func TestR255_M7_TheOtherDirectories(t *testing.T) {
 	}
 }
 
-// M8: a turbo.config that can't be read, for its permissions or because another program has it open, is read again by every
-// reload until it can be: what keeps it from being read goes without changing its date nor its size. It was noted as read,
-// and what was written in it (a PA that closes the panel) never applied, though the log asked for just that. The log says it
-// once, and not at every reload. One that isn't valid still waits for a change.
+// A turbo.config that can't be read, for its permissions or because another program has it open, is read again by every
+// reload, though its date and size don't change; the log says it once. One that isn't valid waits for a change.
 func TestR255_M8_AFileThatCantBeReadIsReadAgain(t *testing.T) {
 	dir := initForTest(t)
 	path := dir + configFileName
@@ -281,10 +275,10 @@ func TestR255_M8_AFileThatCantBeReadIsReadAgain(t *testing.T) {
 	}
 }
 
-// M8: a turbo.config that could never be read was there all the same: once it is gone, with the folder of a site, their
-// disk may be away, and the site isn't deleted (M6).
+// A turbo.config that could never be read was there: if it goes with the folder of a site, the disk may be away, and
+// the site isn't deleted.
 func TestR255_M8_AFileThatCantBeReadWasThere(t *testing.T) {
-	dir, base, token := r255ScriptSites(t) // Without a turbo.config
+	dir, base, token := r255ScriptSites(t)
 	if err := os.WriteFile(dir+configFileName, []byte(`{"^":{"v":"2"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -301,10 +295,9 @@ func TestR255_M8_AFileThatCantBeReadWasThere(t *testing.T) {
 	r255DeleteSite(t, base, token, "without its folder nor turbo.config", "localhost", "", 400, "neither the folder of localhost nor its own turbo.config")
 }
 
-// I12: a turbo.config that goes between the look at it and its reading, as while another program replaces it, isn't taken
-// for a new installation, whose defaults open the panel to any host and, at the start, to the default user and password.
-// Neither is that of the directory that "M" leads to, nor that directory, if it goes once it has been checked. Nothing
-// changes until it is back, and Turbo doesn't start.
+// A turbo.config that goes while it is read, also that of the directory "M" leads to, isn't taken for a new
+// installation, whose defaults open the panel to any host with the default credentials: nothing changes until it is
+// back, and Turbo doesn't start.
 func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -324,7 +317,7 @@ func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// edited has a configuration in use, and turbo.config changed since: read by the reload or, starting, by the start.
+	// edited has a configuration in use and a turbo.config changed since, read by a reload or, starting, by a start.
 	edited := func(settings string, starting bool) {
 		t.Helper()
 		resetTestState(dir)
@@ -333,7 +326,7 @@ func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		write(path, settings)
-		withGlobalLock(func() { configFileStamp = configStamp{kind: stampFile, modTime: 3} }) // Whatever its date and its size
+		withGlobalLock(func() { configFileStamp = configStamp{kind: stampFile, modTime: 3} })
 		if starting {
 			resetTestState(dir)
 		}
@@ -375,7 +368,7 @@ func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 	for _, moment := range []struct {
 		what, says string
 		set        func()
-		whole      string // The PA in use then if what leads there is a whole turbo.config; "" if nothing changes
+		whole      string // The PA in use if that is a whole turbo.config; "" if nothing changes
 	}{
 		{"its turbo.config goes as it is read", gone, func() {
 			beforeConfigRead = func(file string) {
@@ -393,7 +386,7 @@ func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 			for _, starting := range []bool{false, true} {
 				what := fmt.Sprintf(`"M" with %q leads to a directory, starting %v: %s`, settings, starting, moment.what)
 				write(target+configFileName, `"PA":"there.test"`)
-				if settings == "" { // Without "_": nothing but "M"
+				if settings == "" { // Nothing but "M"
 					edited("", starting)
 					if err := os.WriteFile(path, []byte(`{"^":{"v":"2"},".":{"M":`+jsonString(target)+`}}`), 0600); err != nil {
 						t.Fatal(err)
@@ -404,7 +397,7 @@ func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 				moment.set()
 				err := updateSettings(!starting)
 				restore()
-				if settings != "" && moment.whole != "" { // It applies there, as where there is no turbo.config
+				if settings != "" && moment.whole != "" { // As where there is no turbo.config
 					if access := panelAccess.Load().setting; err != nil || access != moment.whole || sitesDir.Get() != target {
 						t.Errorf("%s: %v, PA %q and the sites directory %s; expected the whole one to apply there", what, err, access, sitesDir.Get())
 					}
@@ -435,14 +428,14 @@ func TestR255_I12_AFileThatGoesWhileItIsReadLeavesNoDefaults(t *testing.T) {
 	}
 }
 
-// r255SavedDir is a sites directory with the site name (its index.html says so), and the whole turbo.config that a save
-// leaves there, with "M" written as m.
+// r255SavedDir is a sites directory with the site name (its index.html says so) and the turbo.config of a save, with
+// "M" written as m.
 func r255SavedDir(t *testing.T, name string, m string) string {
 	t.Helper()
 	return chainDir(t, name, `{"^":{"v":"2"},"`+name+`":{"":{"-":{"index.html":"1"},".":{"X-Site":"`+name+`"}}},".":{"M":`+jsonString(m)+`,"CII":"55"},"_":{}}`)
 }
 
-// r255PageAt is what the server at base answers to / of the site name: its page and its header X-Site, or the code.
+// r255PageAt is what base answers to / of the site name: its page and its X-Site, or the code.
 func r255PageAt(t *testing.T, base string, name string) string {
 	t.Helper()
 	request, err := http.NewRequest("GET", base+"/", nil)
@@ -462,8 +455,8 @@ func r255PageAt(t *testing.T, base string, name string) string {
 	return string(body) + " " + response.Header.Get("X-Site")
 }
 
-// r255CurrentDirs are the ways of writing the working directory itself in "M": the first is what a save writes when Turbo
-// is started from its sites folder, and "." what it writes when it was with TURBO_DIR=.
+// r255CurrentDirs are the ways of writing the working directory in "M": the first is that of a save when Turbo is
+// started from its sites folder, and "." that with TURBO_DIR=.
 func r255CurrentDirs() []string {
 	values := []string{"{TURBO_CURRENT_DIR}", ".", "{TURBO_CURRENT_DIR}/", "{TURBO_CURRENT_DIR}/.", "./"}
 	if runtime.GOOS == "windows" {
@@ -472,10 +465,7 @@ func r255CurrentDirs() []string {
 	return values
 }
 
-// B19: "{TURBO_CURRENT_DIR}" is what a save writes in "M" when Turbo was started from its sites folder. In a directory that
-// setM led to, it was the working directory of the Turbo that read it, where no site has its folder: setM answered "Sites
-// directory set", every site answered 404, and saving wrote the configuration in the working directory. It is the directory
-// of that file now, as it was already for that of TURBO_DIR.
+// In the "M" of a directory that setM leads to, "{TURBO_CURRENT_DIR}" is that directory, not the working one.
 func TestR255_B19_SetMToAFolderSavedByATurboStartedThere(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
@@ -484,7 +474,7 @@ func TestR255_B19_SetMToAFolderSavedByATurboStartedThere(t *testing.T) {
 	t.Chdir(working)
 	for _, m := range r255CurrentDirs() {
 		start, saved := chainDir(t, "a.test", `{"^":{"v":"2"},"a.test":{"":{"-":{"index.html":"1"}}}}`), r255SavedDir(t, "b.test", m)
-		r255Start(t, start) // As TURBO_DIR sets it
+		r255Start(t, start)
 		if served := r255PageAt(t, base, "a.test"); served != "a.test " {
 			t.Fatalf("before: a.test answers %q", served)
 		}
@@ -503,7 +493,7 @@ func TestR255_B19_SetMToAFolderSavedByATurboStartedThere(t *testing.T) {
 			t.Errorf("%q: %d lines in the log about that \"M\"; expected one: %s", m, warned, logs.String())
 		}
 		config, _ := os.ReadFile(saved + configFileName)
-		r255EditConfig(t, saved, strings.Replace(string(config), `"CII":"55"`, `"CII":"56"`, 1)) // By hand, and the reload finds it
+		r255EditConfig(t, saved, strings.Replace(string(config), `"CII":"55"`, `"CII":"56"`, 1))
 		if err := updateSettings(true); err != nil {
 			t.Errorf("%q: the reload: %v", m, err)
 		}
@@ -514,7 +504,7 @@ func TestR255_B19_SetMToAFolderSavedByATurboStartedThere(t *testing.T) {
 		if _, err := os.Lstat(working + configFileName); !os.IsNotExist(err) {
 			t.Errorf("%q: saving wrote a turbo.config in the working directory", m)
 		}
-		for _, dir := range []string{start, saved} { // From then on it is written with its path
+		for _, dir := range []string{start, saved} { // It is written with its path
 			if config, _ := os.ReadFile(dir + configFileName); !strings.Contains(string(config), `"M":`+jsonString(saved)) {
 				t.Errorf("%q: after saving, the turbo.config of %s is %s; expected %s in its \"M\"", m, dir, config, saved)
 			}
@@ -524,9 +514,7 @@ func TestR255_B19_SetMToAFolderSavedByATurboStartedThere(t *testing.T) {
 	}
 }
 
-// B19: and so it is at a start, or in a reload, that gets there through the "M" of others: one that only points there, a
-// whole one, and two in a row, as many as Turbo follows. It ended in the working directory, without a word. With "." it did
-// also in the directory of TURBO_DIR.
+// The same through the "M" of others, one or two in a row, at a start or in a reload, and also with ".".
 func TestR255_B19_TheMOfAnotherLeadsToSuchAFolder(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
@@ -571,9 +559,7 @@ func TestR255_B19_TheMOfAnotherLeadsToSuchAFolder(t *testing.T) {
 	}
 }
 
-// B19: it needed no TURBO_DIR. With Turbo started from its sites folder, setM to a copy of it was refused, as one that leads
-// back to the one in use; and with another one in use, it went back to the folder that had been copied and answered "Sites
-// directory set". The copy is set now.
+// With Turbo started from its sites folder, setM to a copy of it sets the copy.
 func TestR255_B19_SetMToACopyWithAnotherInUse(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
@@ -585,7 +571,7 @@ func TestR255_B19_SetMToACopyWithAnotherInUse(t *testing.T) {
 		folder := chainDir(t, "b.test", strings.Replace(string(config), `"CII":"55"`, `"CII":"57"`, 1))
 		logs := captureLog(t)
 		r255Start(t, original)
-		sitesDirValue.Set("{TURBO_CURRENT_DIR}") // As it is without TURBO_DIR
+		sitesDirValue.Set("{TURBO_CURRENT_DIR}")
 		if strings.Contains(logs.String(), "it is taken for the directory of that file") {
 			t.Errorf("started from the directory of that file, the log says that it isn't: %s", logs.String())
 		}
@@ -601,21 +587,20 @@ func TestR255_B19_SetMToACopyWithAnotherInUse(t *testing.T) {
 	}
 }
 
-// B19: when the turbo.config of the directory asked for does lead to another one, setM names the one in use: it answered
-// only "Sites directory set".
+// When the turbo.config of the directory asked for leads to another one, setM names the one in use.
 func TestR255_B19_SetMNamesTheDirectoryItLedTo(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
 	t.Chdir(t.TempDir())
 	os.Mkdir("sub", 0755)
-	working, _ := resolveSitesDir(".") // As Turbo writes it
+	working, _ := resolveSitesDir(".")
 	other := chainDir(t, "d.test", `{"^":{"v":"2"},".":{"CII":"50"},"d.test":{"":{}}}`)
 	restricted := chainDir(t, "d.test", `{"^":{"v":"2"},".":{"PA":"panel.example.com"},"d.test":{"":{}}}`)
 	empty := chainDir(t, "d.test", "")
 	led := func(from, to string) string {
 		return "Sites directory set: " + to + ", where the \"M\" of the turbo.config of " + from + " leads"
 	}
-	const itself = "" // The directory asked for
+	const itself = ""
 	for _, c := range []struct{ what, m, pointer, end string }{
 		{"its own path", "{itself}", "", itself},
 		{"another directory", other, "", other},
@@ -648,13 +633,13 @@ func TestR255_B19_SetMNamesTheDirectoryItLedTo(t *testing.T) {
 	}
 }
 
-// B19: what counts as the working directory itself is what resolveSitesDir takes for it, however it is written; not its
-// path, nor another folder.
+// Only what resolveSitesDir takes for the working directory counts as it, however it is written: not its path, nor
+// another folder.
 func TestR255_B19_WhatNamesTheWorkingDirectory(t *testing.T) {
 	dir := filepath.ToSlash(t.TempDir()) + "/named/"
 	os.Mkdir(dir, 0755)
 	t.Chdir(dir)
-	working, _ := resolveSitesDir(".") // As Turbo writes it
+	working, _ := resolveSitesDir(".")
 	for _, value := range append(r255CurrentDirs(), "sub/..", "{TURBO_CURRENT_DIR}sub/..") {
 		if resolved, err := resolveSitesDir(value); !namesWorkingDir(value) || err != nil || resolved != working || !sameDir(resolved, dir) {
 			t.Errorf("%q: %v, and it is %s (%v); expected the working directory", value, namesWorkingDir(value), resolved, err)
@@ -665,7 +650,8 @@ func TestR255_B19_WhatNamesTheWorkingDirectory(t *testing.T) {
 			t.Errorf("%q is taken for the working directory itself", value)
 		}
 	}
-	// Every value of up to five of these pieces: the two agree (without names of only dots, which Windows takes for ".")
+	// Every value of up to five of these pieces: the two agree. Names of only dots are left out, as Windows takes them
+	// for "."
 	pieces, total, named := []string{"{TURBO_CURRENT_DIR}", ".", "/", "..", "sub", `\`}, 0, 0
 	var check func(value string, left int)
 	check = func(value string, left int) {
@@ -694,9 +680,8 @@ func r255ConfigInUse() (config string) {
 	return config
 }
 
-// B20: the response 0, the template of every code without one of its own, goes back to its built-in text when
-// turbo.config no longer has one that can be used, as at a start. A reload kept the one in use, and the next save wrote
-// it back in the file.
+// The response 0, the template of the codes without one, goes back to its built-in text when turbo.config no longer has
+// a usable one, as at a start.
 func TestR255_B20_TheDefaultResponseGoesBackToItsText(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -743,8 +728,8 @@ func TestR255_B20_TheDefaultResponseGoesBackToItsText(t *testing.T) {
 	}
 }
 
-// B20: with setM too, a turbo.config there applies whole. Without one there, the lists in use stay, the response 0
-// included, and are written there with the next save.
+// With setM, a turbo.config there applies whole. Without one, the lists in use stay, and the next save writes them
+// there.
 func TestR255_B20_TheDefaultResponseAfterSetM(t *testing.T) {
 	r255QuickPasswords(t)
 	for _, c := range []struct{ what, config, zero string }{
@@ -763,7 +748,7 @@ func TestR255_B20_TheDefaultResponseAfterSetM(t *testing.T) {
 	}
 }
 
-// B20: a start has the built-in response 0 too, also without a turbo.config.
+// A start has the built-in response 0, also without a turbo.config.
 func TestR255_B20_AStartHasTheDefaultResponse(t *testing.T) {
 	p := startTurbo(t, t.TempDir())
 	if code, page, err := get(p.base, "/none", nil); err != nil || code != 404 || page != "OKZGN Turbo\n404\n" {
@@ -771,9 +756,7 @@ func TestR255_B20_AStartHasTheDefaultResponse(t *testing.T) {
 	}
 }
 
-// B20: while a turbo.config is applied, the responses in use stay published, and the file's replace them once, whole:
-// an error page sent meanwhile had the template 0 instead of its code's, and would have the built-in one now, whatever
-// the file says. What the file has as it was in use isn't taken for unchanged and lost.
+// While a turbo.config is applied, the responses in use stay published, and those of the file replace them at once.
 func TestR255_B20_ResponsesReplacedAtOnce(t *testing.T) {
 	initForTest(t)
 	inUse := map[int]string{0: "Mine", 404: "Not here", 500: "Broken"}
@@ -781,7 +764,7 @@ func TestR255_B20_ResponsesReplacedAtOnce(t *testing.T) {
 		for code, response := range inUse {
 			adminAddHandlers["#"](strconv.Itoa(code), response)
 		}
-		clearFileSettings() // As applySiteConfig does first
+		clearFileSettings()
 		for _, ofFile := range [][2]string{{"0", "New"}, {"403", "No"}, {"404", "Not here"}} {
 			if applied, problem := adminAddHandlers["#"](ofFile[0], ofFile[1]); !applied {
 				t.Errorf("the response %s of the file isn't applied: %s", ofFile[0], problem)
@@ -806,9 +789,8 @@ func TestR255_B20_ResponsesReplacedAtOnce(t *testing.T) {
 	}
 }
 
-// B20: whatever is taken out of turbo.config, a reload leaves what a start with that file has: each site, list, entry
-// and setting, one by one, over a configuration with all of them. The credentials are the exception (see below). The
-// domain c.test has no @ of its own (I25).
+// Whatever is taken out of turbo.config, one key at a time, a reload leaves what a start with that file has, except for
+// the credentials. The domain c.test has no @ of its own.
 func TestR255_B20_AReloadLeavesWhatAStartHas(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -833,7 +815,7 @@ func TestR255_B20_AReloadLeavesWhatAStartHas(t *testing.T) {
 		}
 		return decoded
 	}
-	var places [][]string // The path of every key
+	var places [][]string
 	var walk func(path []string, node object)
 	walk = func(path []string, node object) {
 		for _, key := range sortedKeys(node) {
@@ -899,9 +881,8 @@ func TestR255_B20_AReloadLeavesWhatAStartHas(t *testing.T) {
 	}
 }
 
-// r255CheckNextStart checks that the credentials in use are user and password and what the log says of the ones that the
-// next start won't have (missing: "U", "PH", both or none), and starts from startDir to see that it is so. The log has
-// nothing of what they are.
+// r255CheckNextStart checks that the credentials in use are user and password, that the log says which the next start
+// won't have (missing: "U", "PH", both or none) without showing any, and that a start from startDir agrees.
 func r255CheckNextStart(t *testing.T, what string, logs *syncBuffer, user string, password string, missing string) {
 	t.Helper()
 	if panelUser.Get() != user || !passwordMatches(password) {
@@ -920,7 +901,7 @@ func r255CheckNextStart(t *testing.T, what string, logs *syncBuffer, user string
 		t.Errorf("%s: the log has the credentials:\n%s", what, text)
 	}
 	if userFromEnv || passwordFromEnv {
-		return // Those of the environment, which a start of the test doesn't read
+		return // A start of the test doesn't read those of the environment
 	}
 	r255Start(t, startDir)
 	var changed []string
@@ -935,8 +916,8 @@ func r255CheckNextStart(t *testing.T, what string, logs *syncBuffer, user string
 	}
 }
 
-// B20: a reload of a turbo.config without the panel's username or password keeps the ones in use, and says that the next
-// start won't have them, naming what is missing, only when it is so. Nothing said it, and the default ones came back.
+// A reload of a turbo.config without the panel's username or password keeps those in use, and warns of it only if the
+// next start won't have them.
 func TestR255_B20_CredentialsThatTheNextStartWontHave(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -982,15 +963,15 @@ func TestR255_B20_CredentialsThatTheNextStartWontHave(t *testing.T) {
 	loadConfig(t, dir, `{"^":{"v":"2"},".":{"U":"boss","PH":"`+hash+`"}}`)
 	r255EditConfig(t, dir, `{"^":{"v":"2"}}`)
 	updateSettings(true)
-	if !saveDefaultConfig() { // As the warning says
+	if !saveDefaultConfig() {
 		t.Fatal("the configuration isn't saved")
 	}
 	logs.Reset()
 	r255CheckNextStart(t, "saved after the warning", logs, "boss", own, "")
 }
 
-// B20: the next start reads from the start directory on: the credentials of a whole turbo.config that leads to another
-// directory are there too, also when only the one of that directory changes later.
+// The next start reads from the start directory on: the credentials of a turbo.config that leads to another directory
+// count too.
 func TestR255_B20_CredentialsOfTheFilesOnTheWay(t *testing.T) {
 	r255QuickPasswords(t)
 	const own = "a-password-of-its-own"
@@ -1015,7 +996,7 @@ func TestR255_B20_CredentialsOfTheFilesOnTheWay(t *testing.T) {
 	}
 	for _, c := range []struct {
 		what    string
-		run     func(dir, other string) // From dir, with the credentials in its turbo.config, to other, without a turbo.config
+		run     func(dir, other string) // From dir, with the credentials in its turbo.config, to other, without one
 		missing string
 	}{
 		{"followed from a whole one that has them", func(dir, other string) {
@@ -1076,7 +1057,7 @@ func TestR255_B20_CredentialsOfTheFilesOnTheWay(t *testing.T) {
 		r255CheckNextStart(t, c.what, logs, "boss", own, c.missing)
 	}
 
-	// Back in the start directory with setM, its "M" isn't followed; the next start follows it, to where they are
+	// In the start directory again, setM doesn't follow its "M"; the next start does
 	dir, other := initForTest(t), chainDir(t, "b.test", config(both))
 	loadConfig(t, dir, config(leads(other)))
 	logs.Reset()
@@ -1085,7 +1066,7 @@ func TestR255_B20_CredentialsOfTheFilesOnTheWay(t *testing.T) {
 	}
 	r255CheckNextStart(t, "back in the start directory", logs, "boss", own, "")
 
-	// A start directory whose turbo.config can't be used now: Turbo doesn't start with it, and says why
+	// A start directory whose turbo.config can't be used: Turbo doesn't start, and says why
 	dir, other = initForTest(t), chainDir(t, "b.test", config(both))
 	loadConfig(t, dir, pointer(other))
 	os.WriteFile(dir+configFileName, []byte(`{"^"`), 0600)

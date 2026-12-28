@@ -1,17 +1,13 @@
 package server
 
-// The tests of the findings about the expressions of the review of v2.5 (_revision/INFORME_REVISION_4cb626c.md,
-// block 5).
-
 import (
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// V2.5 review R-1: the expression of a rewrite is compiled once for each generation of the state, also with more of
-// them than the cache of compileExpression keeps (1024): beyond, that cache was emptied whole, and every request
-// compiled its expression again, under a mutex that every request took.
+// The expression of a rewrite is compiled once for each generation of the state, also with more of them than the cache
+// of compileExpression keeps (1024).
 func TestV25R_R1_RewriteExpressionsCompiledOncePerGeneration(t *testing.T) {
 	initForTest(t)
 	const count = maxCompiledExpressions + 100
@@ -20,7 +16,7 @@ func TestV25R_R1_RewriteExpressionsCompiledOncePerGeneration(t *testing.T) {
 		rewrites["/r"+strconv.Itoa(i)+"/"] = "='/t" + strconv.Itoa(i) + "/' + REWRITE_COMPLEMENT"
 	}
 	addSiteRewrites(t, rewrites)
-	serverRequestLimits.CII.Store(1 << 40) // Not the limiter of requests per client
+	serverRequestLimits.CII.Store(1 << 40) // So as not to measure the limiter
 	base := startServer(t)
 	request := func(i int) {
 		if code, _, err := get(base, "/r"+strconv.Itoa(i)+"/x", nil); err != nil || code != 404 {
@@ -39,19 +35,19 @@ func TestV25R_R1_RewriteExpressionsCompiledOncePerGeneration(t *testing.T) {
 	}
 }
 
-// V2.5 review R-3 (decision D6): a redirection whose host is {SUBDOMAIN} or {FIRST_SUBDOMAIN} and one label only is
-// accepted, with a warning: under a wildcard subdomain, the visitor chooses the whole domain.
+// A redirection whose host is {SUBDOMAIN} or {FIRST_SUBDOMAIN} and one label only is accepted, with a warning: under a
+// wildcard subdomain, the visitor chooses the whole domain.
 func TestV25R_R3_SubdomainBeforeOneLabelIsWarnedOf(t *testing.T) {
 	for target, warned := range map[string]bool{
 		"S{SUBDOMAIN}.com/":            true,
 		"H{FIRST_SUBDOMAIN}.net":       true,
 		"S{SUBDOMAIN}.example.com/":    false,
 		"S{SUBDOMAIN}.{DOMAIN}/":       false,
-		"Sexample.com/{SUBDOMAIN}.com": false, // In the path
+		"Sexample.com/{SUBDOMAIN}.com": false,
 		"N/{SUBDOMAIN}.com":            false,
-		"S{SUBDOMAIN}.com:8443/":       true, // With a port
+		"S{SUBDOMAIN}.com:8443/":       true,
 		"S{SUBDOMAIN}.co.uk/":          false,
-		"S{SUBDOMAIN}.com./":           true, // A final dot is no label more
+		"S{SUBDOMAIN}.com./":           true,
 	} {
 		if labelsBeforeOneLabel(target) != warned {
 			t.Errorf("labelsBeforeOneLabel(%q) = %v; expected %v", target, !warned, warned)

@@ -1,13 +1,11 @@
 #!/bin/bash
-# Runs a command of the CI that checks something and, if it fails, says what failed in an annotation of the run too:
-# the job and the tests (or what else failed) in its title, and why under it. Anyone can read it, in the page of the run
-# or through GitHub's API, and the log of a job can only be read with a session of GitHub. The output and the exit code
-# are the command's.
+# Runs a command and, if it fails, says what failed and why in an annotation of the run, which anyone can read: the log
+# needs a session of GitHub. The output and the exit code are the command's.
 #
-# Usage: bash .github/annotate.sh <command...>   (for example: bash .github/annotate.sh go test ./...)
+# Usage: bash .github/annotate.sh <command...>
 #
-# It knows how go test, cargo, the scripts of deploy/, govulncheck and gosec say that something fails; of anything else,
-# it gives the last lines. It has to work with the bash (3.2) and the awk of macOS too, which aren't those of Linux.
+# It knows the output of go test, cargo, the scripts of deploy/, govulncheck and gosec; of anything else, it gives the
+# last lines. It has to work with the bash 3.2 and the awk of macOS.
 set -u
 
 [ "$#" -gt 0 ] || { echo "Usage: $0 <command...>" >&2; exit 2; } # Without a command, the step would pass

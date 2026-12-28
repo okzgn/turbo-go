@@ -1,9 +1,7 @@
 package server
 
-// T05, point 2 (N5, D17 (a)): a PA, U or PH (or P without PH) that can't be
-// used makes turbo.config invalid, like broken JSON: at startup, Turbo doesn't
-// start and gives the key and the reason; on a reload, the configuration in use
-// is kept. Their default values would open the panel or bring back Turbo/Admin.
+// A PA, U or PH (or P without PH) that can't be used makes turbo.config invalid, like broken JSON: their default values
+// would open the panel or bring back Turbo/Admin.
 
 import (
 	"os"
@@ -27,7 +25,7 @@ var invalidPanelSettings = map[string]string{
 	"PH-not-text":  `"PH":{}`,
 }
 
-// At startup: code 1 and a message with the key.
+// At startup: code 1 and a message with the key and the reason.
 func TestN05_InvalidPanelSettingStopsStart(t *testing.T) {
 	for name, setting := range invalidPanelSettings {
 		t.Run(name, func(t *testing.T) {

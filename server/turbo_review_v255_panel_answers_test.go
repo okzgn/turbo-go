@@ -1,11 +1,8 @@
 package server
 
-// The tests of B21 of the review of v2.5.5: with a slow connection, the panel noted the answer of an action in the site
-// that was open when it came, and not in the one it was asked for: an alias, a rewrite, a MIME type, a header, a
-// preprocessor or an index added to a site was shown in another one, and one deleted took away the one of its name there.
-// Worse, what was asked in several steps, or while a site was being read, could be sent to the other site.
-//
-// The page has no other tests than its text here: these look at the rules that every action of a site keeps.
+// With a slow connection, an action of the panel must be sent to, and noted in, the site it was asked for, not the one
+// open when its answer comes. The page has no other tests than its text here: these look at the rules that every action
+// of a site keeps.
 
 import (
 	"io/fs"
@@ -14,7 +11,6 @@ import (
 	"testing"
 )
 
-// r255PageScript is the script of the page of the panel.
 func r255PageScript(t *testing.T) string {
 	t.Helper()
 	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
@@ -28,8 +24,8 @@ func r255PageScript(t *testing.T) string {
 	return script
 }
 
-// What isn't code in a script, as its parentheses and braces don't count: a string or a comment, and a regular expression,
-// which comes after an operator or something that opens.
+// What isn't code in a script, as its parentheses and braces don't count: a string or a comment, and a regular
+// expression, which comes after an operator or something that opens.
 var (
 	r255ScriptText    = regexp.MustCompile(`^(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*(?s:.*?)\*/)`)
 	r255ScriptPattern = regexp.MustCompile(`^/(?:[^/\\\n\[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/`)
@@ -66,7 +62,6 @@ func r255Balanced(t *testing.T, script string, start int) string {
 	return ""
 }
 
-// r255After is each text that opens at the end of what is found.
 func r255After(t *testing.T, script string, what string) (found []string) {
 	t.Helper()
 	for _, place := range regexp.MustCompile(what).FindAllStringIndex(script, -1) {
@@ -75,8 +70,8 @@ func r255After(t *testing.T, script string, what string) (found []string) {
 	return found
 }
 
-// B21: an action of a site is sent to the one that was open when it was asked, and not when its dialogs are answered nor
-// when the first of its two requests is; and its answer is noted there, whatever is open by then.
+// An action of a site is sent to the one that was open when it was asked, not when its dialogs are answered nor when
+// the first of its two requests is; and its answer is noted there.
 func TestR255_B21_AnActionIsOfTheSiteItWasAskedFor(t *testing.T) {
 	script, sent := r255PageScript(t), 0
 	open := regexp.MustCompile(`getCurrentContext\(|subdomainPanel\.|mainPanel\.site\b|siteSettingsDefs|statusMessageEl`)
@@ -86,7 +81,7 @@ func TestR255_B21_AnActionIsOfTheSiteItWasAskedFor(t *testing.T) {
 			if strings.Contains(request, "activeSite") || strings.Contains(request, "getCurrentContext(") {
 				t.Errorf("sent to the site that is open by then: %.300s", request)
 			}
-			continue // Not of a site
+			continue
 		}
 		sent++
 		if found := open.FindString(request); found != "" || strings.Contains(compared.ReplaceAllString(request, ""), "activeSite") {
@@ -96,8 +91,8 @@ func TestR255_B21_AnActionIsOfTheSiteItWasAskedFor(t *testing.T) {
 			t.Errorf("its answer doesn't say which site it is of, with another one open: %.300s", request)
 		}
 	}
-	// The entries that are added and deleted (12), a setting and the one that is emptied before it, the certificate that
-	// is being issued, the e-mail, the subdomain added, what is uploaded, and the deletion
+	// The entries that are added and deleted (12), a setting and the one that is emptied before it, the certificate
+	// that is being issued, the e-mail, the subdomain added, what is uploaded, and the deletion
 	if sent != 19 {
 		t.Errorf("%d requests of a site; expected 19", sent)
 	}
@@ -119,15 +114,15 @@ func TestR255_B21_AnActionIsOfTheSiteItWasAskedFor(t *testing.T) {
 	if strings.Contains(script, "tmpValue") || strings.Count(script, "typed[extraFieldDef.param] = ") != 3 {
 		t.Error("the e-mail and the adapter typed for a site aren't kept with its request: those of another one could be noted in it")
 	}
-	// The files are in the request, so the answer of an upload doesn't take away those chosen for the next one
+	// The files are in the request: the answer of an upload doesn't take away those chosen for the next one
 	upload := script[strings.Index(script, "data = new FormData()"):]
 	if reset, request := strings.Index(upload, "uploadFileInput.parentNode.reset();"), strings.Index(upload, "apiRequest("); reset == -1 || reset > request {
 		t.Error("the files chosen are let go when the answer of the upload comes, and not when it is sent")
 	}
 }
 
-// B21: what the panel has read of a site changes only by the functions that take the site from the action, and a list
-// on the screen is always drawn from it, if that site is the one open.
+// What the panel has read of a site changes only by the functions that take the site from the action, and a list on the
+// screen is always drawn from it, if that site is the one open.
 func TestR255_B21_AnAnswerIsNotedInItsSite(t *testing.T) {
 	script := r255PageScript(t)
 	body := func(name string) string {
@@ -160,7 +155,7 @@ func TestR255_B21_AnAnswerIsNotedInItsSite(t *testing.T) {
 	// Each list: added or changed, and deleted
 	for _, kind := range []string{"alias", "rewrite", "mime", "header", "preprocessor", "index"} {
 		added, deleted := `noteEntry\(context, '`+kind+`', \w+, (?:c|''), edited\)`, `noteEntry\(context, '`+kind+`', \w+\)`
-		if kind == "alias" { // It isn't changed: only added
+		if kind == "alias" { // It is only added
 			added = `noteEntry\(context, 'alias', \w+, ''\)`
 		}
 		for _, expected := range []string{added, deleted, `(?m)^\s+` + kind + `: \{ addLink: \w+, key: CONFIG_KEYS\.\w+, render: \w+`} {
@@ -188,8 +183,8 @@ func TestR255_B21_AnAnswerIsNotedInItsSite(t *testing.T) {
 	}
 }
 
-// B21: what is read slowly opens if nothing else has been opened, closed or asked since it was clicked. It opened over
-// another site, also under its dialog, and what was accepted there went to the one that had just opened.
+// What is read slowly opens only if nothing else has been opened, closed or asked since it was clicked: otherwise what
+// is accepted there would go to another site.
 func TestR255_B21_WhatIsReadSlowlyDoesNotOpenOverAnotherSite(t *testing.T) {
 	script := r255PageScript(t)
 	for _, name := range []string{"loadSiteSubdomains", "loadSubdomainData"} {

@@ -1,9 +1,5 @@
 package server
 
-// The tests of the findings about the expressions, the headers and the targets of the rewrites of the review of
-// v2.5.1: each failed before its fix. The two fuzz targets check the rule of the host of a redirection, which no change
-// of these may break: they passed before and after each.
-
 import (
 	"net/http"
 	"os"
@@ -15,8 +11,8 @@ import (
 	"turbo/internal/expr"
 )
 
-// clientLabelsAreTheHost reports whether host, the host of a redirection as a browser takes it from what Turbo placed
-// (up to "/", "\", "?" or "#", after a userinfo, without its port nor a final dot), is the labels that the client
+// clientLabelsAreTheHost returns the host of a redirection as a browser takes it from what Turbo placed (up to "/",
+// "\", "?" or "#", after a userinfo, without its port nor a final dot), and whether it is the labels that the client
 // chose ("zz.evil") alone, or ends with them.
 func clientLabelsAreTheHost(placed string) (string, bool) {
 	host := placed
@@ -47,8 +43,8 @@ var clientLabelSites = []siteMatch{
 	{siteDomain: "example.com", siteSubdomain: "*", domain: "example.com", subdomain: "zz.evil", firstDomain: "alias.test", firstSubdomain: "zz.evil"},
 }
 
-// V2.5.1 review (EX-5 and XP-1 in the CI): the host that expressionTarget leaves for a redirection is never the labels
-// that the client chose alone, whatever the expression that compiles.
+// The host that expressionTarget leaves for a redirection is never the labels that the client chose alone, whatever the
+// expression that compiles.
 func FuzzExpressionTargetHost(f *testing.F) {
 	for _, seed := range []string{
 		`'https://' + SUBDOMAIN + '.example.org'`, `'https://' + SUBDOMAIN + '.' + FIRST_DOMAIN + '/home'`,
@@ -80,7 +76,7 @@ func FuzzExpressionTargetHost(f *testing.F) {
 	})
 }
 
-// V2.5.1 review (EX-1 in the CI): the same for the targets written as a text, as they are kept ("S" and the host).
+// The same for the targets written as a text, as they are kept ("S" and the host).
 func FuzzTextTargetHost(f *testing.F) {
 	for _, seed := range []string{"{SUBDOMAIN}.{FIRST_DOMAIN}/home", "{SUBDOMAIN}.{FIRST_SITE}", "{SUBDOMAIN}.example.org", "{SUBDOMAIN}{FIRST_SUBDOMAIN}.x", "{SUBDOMAIN}.{FIRST_SUBDOMAIN}.{FIRST_DOMAIN}:1/", `{SUBDOMAIN}.com\.example.com/`, "a.example{REWRITE}"} {
 		f.Add(seed)
@@ -103,11 +99,9 @@ func FuzzTextTargetHost(f *testing.F) {
 	})
 }
 
-// V2.5.1 review XP-1: Refresh, Location and Content-Location, whose value a browser follows, can't carry SUBDOMAIN nor
-// FIRST_SUBDOMAIN, which a wildcard subdomain lets the client choose: through what changes a text (token, urlencode,
-// quoted, lower, upper) and either branch of ? : as well. "'0; url=https://' + SUBDOMAIN + '.' + FIRST_DOMAIN" sent the
-// visitors of a request without an alias to the host that the client chose. oneOf, a condition, and another header
-// still take them.
+// Refresh, Location and Content-Location, whose value a browser follows, can't carry SUBDOMAIN nor FIRST_SUBDOMAIN,
+// which a wildcard subdomain lets the client choose, also through what changes a text (token, urlencode, quoted, lower,
+// upper) and either branch of ? :. oneOf, a condition, and another header take them.
 func TestR251_XP1_NavigationHeadersDontTakeTheClientsLabels(t *testing.T) {
 	const refused = "SUBDOMAIN and FIRST_SUBDOMAIN can't be used in this header"
 	for _, header := range []string{"Refresh", "refresh", "LOCATION", "Location", "content-location", "Content-Location"} {
@@ -171,9 +165,9 @@ func TestR251_XP1_NavigationHeadersDontTakeTheClientsLabels(t *testing.T) {
 	}
 }
 
-// V2.5.1 review XP-2: what urlencode gives is placed in the path and the query of a target as it is: it has only the
-// characters that need no encoding and %XX. It was encoded again ("a%20b" as "a%2520b"). In the path, a "/" that it
-// encodes leaves the target where it was without it: a %2F of a path isn't served.
+// What urlencode gives is placed in the path and the query of a target as it is: it has only the characters that need
+// no encoding and %XX. In the path, a "/" that it encodes leaves the target as without it: a %2F of a path isn't
+// served.
 func TestR251_XP2_URLEncodeIsPlacedAsItIs(t *testing.T) {
 	request := &customNetHttp.Request{RequestURI: "/s?q=a%20b%2Fc", Header: customNetHttp.Header{}}
 	site := siteMatch{siteDomain: "localhost", domain: "localhost"}
@@ -224,10 +218,9 @@ func TestR251_XP2_URLEncodeIsPlacedAsItIs(t *testing.T) {
 	}
 }
 
-// V2.5.1 review XP-3: {REWRITE} and REWRITE, which always start with "/", are refused in the host of a redirection:
-// "https://new.example.com{REWRITE}" encoded it there, and the Location was no URL. From turbo.config, the text is
-// discarded with its warning, and the expression kept, whose requests answer 500. An IPv6 address, the {DOMAIN} of the
-// site * served by one, goes in the host between brackets.
+// {REWRITE} and REWRITE, which always start with "/", are refused in the host of a redirection. From turbo.config, the
+// text is discarded with a warning, and the expression kept, whose requests answer 500. An IPv6 address, the {DOMAIN}
+// of the site * served by one, goes in the host between brackets.
 func TestR251_XP3_TheRewriteKeyIsNoHost(t *testing.T) {
 	const refused = `starts with "/": it can't be in the host of a redirection`
 	if problem := textTargetProblem("Snew.example.com{REWRITE}"); !strings.Contains(problem, "{REWRITE} "+refused) {
@@ -276,9 +269,8 @@ func TestR251_XP3_TheRewriteKeyIsNoHost(t *testing.T) {
 	}
 }
 
-// V2.5.1 review XP-4: a "\" in the host of a redirection is refused, in a text and in an expression (also in a list of
-// oneOf): a browser ends the host there, and "https://{SUBDOMAIN}.com\.example.com/" went to the domain of the
-// client's labels and ".com", with no warning.
+// A "\" in the host of a redirection is refused, in a text and in an expression (also in a list of oneOf): a browser
+// ends the host there, and "https://{SUBDOMAIN}.com\.example.com/" would go to the client's labels and ".com".
 func TestR251_XP4_ABackslashInTheHostIsRefused(t *testing.T) {
 	initForTest(t)
 	const refused = `the host of a redirection can't have a \`
@@ -305,9 +297,9 @@ func TestR251_XP4_ABackslashInTheHostIsRefused(t *testing.T) {
 	}
 }
 
-// V2.5.1 review XP-5: the warnings of a rewrite's host are the same for a text and an expression: the one of the
-// labels and one label also with a final dot or a port after it, and the one of the labels before FIRST_DOMAIN or
-// FIRST_SITE (EX-1) for an expression too. Neither is written again for a rewrite sent again unchanged.
+// The warnings of a rewrite's host are the same for a text and an expression: the one of the labels and one label, also
+// with a final dot or a port after it, and the one of the labels before FIRST_DOMAIN or FIRST_SITE. Neither is written
+// again for a rewrite sent again unchanged.
 func TestR251_XP5_TheWarningsOfTheHostAgree(t *testing.T) {
 	for _, host := range []string{".com/", ".com./", ".com:8443/", ".com.:8443/", ".example.com/", ".com.example./"} {
 		program, err := expr.Compile(`'https://' + SUBDOMAIN + '`+host+`'`, expressionOptions(expr.RewriteTarget, ""))

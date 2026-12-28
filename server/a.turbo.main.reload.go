@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,8 +22,7 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// Reading turbo.config and the sites directory: at the start, every 30 seconds and when the panel asks for it, with
-// what is looked at on disk before taking the lock, and how what was read is applied.
+// Reading turbo.config and the sites directory, and applying them.
 
 import (
 	"crypto/sha256"
@@ -40,78 +39,55 @@ import (
 	"sync"
 )
 
-// resetSettings leaves Turbo without the sites of a sites directory, their certificates published and its logs, as
-// at the start (for the tests: a reload that moves to another directory does this with resetSitesLocked, in the same
-// section that applies the new one).
-func resetSettings() {
-	globalMutex.Lock()
-	defer globalMutex.Unlock()
-	resetSitesLocked()
-	certificatesByName.Store(&map[string]*tls.Certificate{})
-	logMutex.Lock()
-	for _, logFile := range []*os.File{visitsLogFile, denialsLogFile} {
-		if logFile != nil {
-			closeLog(logFile)
-		}
-	}
-	visitsLogFile = nil
-	denialsLogFile = nil
-	logsOpenLocked()
-	logMutex.Unlock()
-}
-
-// resetSitesLocked empties what belongs to a sites directory when another one is put in use: its sites, with their
-// settings and certificates, those kept without their folder, its aliases and the panel's certificate. The global
-// settings, the credentials and the lists stay: the configuration of the new directory replaces them, or setM keeps
-// them for one without turbo.config. The certificates published stay in use until the new ones are published.
-// Callers hold the global lock.
+// resetSitesLocked empties what belongs to a sites directory when another one is put in use. The global settings, the
+// credentials and the lists stay, until the new directory's configuration replaces them; the published certificates,
+// until the new ones are. Callers hold the global lock.
 func resetSitesLocked() {
-	sitesMap = make(map[string]map[string]map[string]string) // Sites map & rewrites
-	siteSSLConfig = make(map[string]*siteSettings)           // Settings of the sites
-	mimeTypes = make(map[string]map[string]string)           // MIME types
-	customHeaders = make(map[string]map[string]string)       // Headers
-	preprocessors = make(map[string]map[string]string)       // Preprocessors
-	indexFiles = make(map[string]map[string]int)             // Indexes
-	domainAliases = make(map[string]string)                  // Domain aliases
-	dormantSites = make(map[string]map[string]string)        // Those of the new sites directory come with its configuration
+	sitesMap = make(map[string]map[string]map[string]string)
+	siteSSLConfig = make(map[string]*siteSettings)
+	mimeTypes = make(map[string]map[string]string)
+	customHeaders = make(map[string]map[string]string)
+	preprocessors = make(map[string]map[string]string)
+	indexFiles = make(map[string]map[string]int)
+	domainAliases = make(map[string]string)
+	dormantSites = make(map[string]map[string]string)
 	siteCertificates = make(map[string]*tls.Certificate)
 	siteCertificateStamps = make(map[string]string)
-	panelCertificate, panelCertificateStamp = nil, "" // Read again from the new sites directory
+	panelCertificate, panelCertificateStamp = nil, ""
 	warnedDiskSites = make(map[string]bool)
 	configFileLoaded, configFileSeen, sitesDirSeen = false, false, nil
-	// The attempts of Certbot and their retries have the folders of the directory left: none applies here (a site of
-	// the same name of the new one got the certificate of the old one, and the retry its files there)
+	// The attempts of Certbot and their retries have the folders of the directory left: none applies here
 	certSitesEpoch++
 	clear(certPending)
 }
 
-// configFileLoaded is set when the configuration in use came from a turbo.config of the sites directory (or setM
-// kept it for a directory without one), so that the file missing later keeps it instead of bringing back the
-// defaults. Guarded by globalMutex.
+// configFileLoaded is set when the configuration in use came from a turbo.config, or setM kept it for a directory
+// without one: it stays if the file goes missing, instead of the defaults. Guarded by globalMutex.
 var configFileLoaded bool
 
-// configFileSeen is set once there has been a turbo.config, also one that couldn't be read, in the sites directory in
-// use. Without it there later, that directory may be the empty one where a disk is mounted, which says nothing about the
-// sites (deleteSiteFromPanel). Guarded by globalMutex.
+// configFileSeen is set once the sites directory in use has had a turbo.config, even an unreadable one. If it isn't
+// there later, that directory may be the empty one where a disk is mounted, which says nothing about the sites
+// (deleteSiteFromPanel). Guarded by globalMutex.
 var configFileSeen bool
 
-// sitesDirSeen is the sites directory in use, as it was the last time that its turbo.config or one of its sites was seen in
-// it, or nil: another directory in its place, without any of them, may be the empty one where its disk is mounted
-// (sitesDirProblem). Guarded by globalMutex.
+// sitesDirSeen is the sites directory when its turbo.config or one of its sites was last seen in it, or nil: another
+// one in its place, without any, may be the empty one where its disk is mounted (sitesDirProblem). Guarded by
+// globalMutex.
 var sitesDirSeen os.FileInfo
 
-// noteDir looks at a directory, to know later whether another one is in its place (sameFileInfo). It gives nil if it can't.
+// noteDir looks at a directory, to know later whether another one is in its place (sameFileInfo). It gives nil if it
+// can't.
 func noteDir(path string) os.FileInfo {
 	info, err := siteDirStat(path)
 	if err != nil {
 		return nil
 	}
-	_ = os.SameFile(info, info) // Windows is asked which one it is when it is first compared: now, not later
+	_ = os.SameFile(info, info) // Windows is asked which one it is at the first comparison: now, not later
 	return info
 }
 
-// sitesDirError is a sites directory that can't be read. Turbo doesn't start with it (its sites and their settings
-// would be missing), and a reload keeps the configuration in use.
+// sitesDirError is a sites directory that can't be read: Turbo doesn't start with it, and a reload keeps the
+// configuration in use.
 type sitesDirError struct {
 	dir string
 	err error
@@ -125,64 +101,54 @@ func (e *sitesDirError) Error() string {
 	return "Can't read the sites directory " + e.dir + permissions + ": " + e.err.Error() + "\n  Check that it exists and that the user running Turbo can read it."
 }
 
-// updateSettings reads turbo.config if it changed and activates the site folders found on disk. If turbo.config
-// can't be read or isn't valid JSON, the configuration in use is kept and the error (a *configFileError) is
-// returned. One that isn't valid isn't read again until the file changes; one that can't be read, or whose "M" can't be
-// followed, is read again by every reload, as it may be put right without changing it.
+// updateSettings reads turbo.config if it changed and activates the site folders found on disk. If turbo.config can't
+// be used, the configuration in use stays and the error (a *configFileError) is returned. An invalid one isn't read
+// again until it changes; one that can't be read, or whose "M" can't be followed, is read by every reload.
 func updateSettings(checkSitesFlag bool) error {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
 	return updateSettingsFollowing(checkSitesFlag, sitesDirHops, reloadOptions{})
 }
 
-// settingsUpdateMutex keeps reloads of the configuration from overlapping: the periodic one and setM's, which
-// changes the sites directory in between. It is taken before globalMutex.
+// settingsUpdateMutex keeps reloads from overlapping: the periodic one and setM's. It is taken before globalMutex.
 var settingsUpdateMutex sync.Mutex
 
-// beforeConfigRead runs when a reload has looked at the turbo.config at path and is about to read it (a hook for tests).
+// beforeConfigRead is a hook for tests, run before a reload reads the turbo.config at path.
 var beforeConfigRead = func(path string) {}
 
-// beforeSitesScan runs when a reload has read turbo.config and is about to activate the sites it finds on disk
-// (a hook for tests).
+// beforeSitesScan is a hook for tests, run before a reload activates the sites found on disk.
 var beforeSitesScan = func() {}
 
-// beforeFollowing runs when a reload has checked where "M" leads and is about to read the sites directory target
-// (a hook for tests).
+// beforeFollowing is a hook for tests, run before a reload reads the sites directory that "M" leads to.
 var beforeFollowing = func(target string) {}
 
-// reloadOptions are how the reload of setM reads the turbo.config of the sites directory it chose, and how a reload
-// reads the one that "M" names.
+// reloadOptions are how a reload reads the turbo.config of the directory that setM chose or "M" names.
 type reloadOptions struct {
 	keepWithoutConfig bool          // Without a turbo.config there, the settings in use stay instead of the defaults
-	ignorePointer     bool          // The start directory chosen with setM: its turbo.config's "M" isn't followed, and a pointer counts as none
-	action            *panelAction  // The setM: it applies only while its session is open, and if the credentials change its client gets a new one
-	carried           *parsedConfig // A whole turbo.config whose "M" names that directory, without turbo.config: applied there
-	// The sites directory to read instead of the one in use, as "M" (or setM) writes it: it becomes the one in use only
-	// when its configuration applies, all at once, and nothing changes otherwise.
+	ignorePointer     bool          // The start directory chosen with setM: the "M" of its turbo.config isn't followed, and a pointer counts as none
+	action            *panelAction  // The setM: it applies only while its session is open, which goes on if the credentials change
+	carried           *parsedConfig // A whole turbo.config whose "M" names this directory, which has none: it applies here
+	// The sites directory to read instead of the one in use, and how "M" (or setM) writes it. It is put in use only
+	// together with its configuration.
 	target, targetValue string
 	inherited           []inheritedSettings // The global settings of the whole turbo.config files followed on the way
 }
 
-// inheritedSettings are the global settings (".") of a whole turbo.config that was followed like a pointer, its "M"
-// naming a directory with a turbo.config of its own, with the hash of its plain "P": its credentials apply before
-// that one's, which keeps them where it has none of its own (as when the first was applied and the second after).
+// inheritedSettings are the global settings (".") of a whole turbo.config followed to a directory with its own, and the
+// hash of its plain "P": its credentials apply first, and stay where that one has none.
 type inheritedSettings struct {
 	settings map[string]interface{}
 	password preparedPassword
 }
 
-// sitesDirHops is how many times "M" was followed from the start directory to the sites directory in use: a reload
-// counts from there, as the next start will, so that a chain that a reload accepts is one that the start accepts too.
-// Guarded by settingsUpdateMutex.
+// sitesDirHops is how many times "M" was followed to the sites directory in use. A reload counts from there, as the
+// next start will, so that it accepts the same chains. Guarded by settingsUpdateMutex.
 var sitesDirHops int
 
-// maxSitesDirHops is how many times Turbo follows "M" from the start directory.
 const maxSitesDirHops = 2
 
-// configStamp is what a turbo.config was when it was read: missing, impossible to look at, or a file with its
-// modification time and size. The zero value is "unknown", and the file is read whatever it is: with a date as the
-// marker, a file dated at the Unix epoch (as some reproducible builds and image layers leave them) was taken for
-// one already read, and never applied at start.
+// configStamp is what a turbo.config was when it was read. The zero value is "unknown", and not a date, as a file may
+// be dated at the Unix epoch (reproducible builds, image layers).
 type configStamp struct {
 	kind    configStampKind
 	modTime int64
@@ -198,8 +164,8 @@ const (
 	stampFile                              // A file (or a broken link, or a folder) with its date and size
 )
 
-// configStampOf looks at the turbo.config at path. Anything there counts as turbo.config, also a broken link or a
-// folder: only a missing one means none. The size also tells a rewrite within the same tick of the clock.
+// configStampOf looks at the turbo.config at path. A broken link or a folder counts as one: only a missing one means
+// none. The size tells a rewrite within the same tick of the clock.
 func configStampOf(path string) configStamp {
 	if info, err := os.Stat(path); err == nil {
 		return configStamp{kind: stampFile, modTime: info.ModTime().UnixNano(), size: info.Size()}
@@ -216,13 +182,9 @@ func (stamp configStamp) changedSince(last configStamp) bool {
 	return last.kind == stampUnknown || stamp != last
 }
 
-// updateSettingsFollowing is updateSettings counting how many times "M" was followed from the start directory
-// (redirects). A turbo.config whose "M" leads to another sites directory (a pointer, or a whole one whose "M" names
-// another directory) changes nothing where it is: the directory it leads to is read (options.target), and its
-// configuration applies there together with the move, in a single section, or nothing changes. Before, the
-// configuration in use was emptied first and the target read again: a change of its turbo.config in between (an
-// editor that truncates and then writes) left the defaults in use, and requests saw no sites meanwhile. Callers
-// hold settingsUpdateMutex.
+// updateSettingsFollowing is updateSettings, with how many times "M" was followed (redirects). A turbo.config whose "M"
+// leads to another directory changes nothing where it is: that directory is read (options.target) and put in use with
+// its configuration in a single section, or nothing changes. Callers hold settingsUpdateMutex.
 func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadOptions) error {
 	following := options.target != "" // A directory that "M" (or setM) leads to: read, and in use only if it applies
 	baseDir := sitesDir.Get()
@@ -235,10 +197,10 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	}
 
 	dirEntries, err := os.ReadDir(baseDir)
-	if err != nil { // Without the sites, the defaults would leave every site and its settings out
+	if err != nil {
 		return &sitesDirError{dir: baseDir, err: err}
 	}
-	// Which site served each host of the panel before those whose folder is gone were deactivated, if any was
+	// Which site served each host of the panel, if any site was deactivated as its folder is gone
 	var panelHosts map[string]string
 	if checkSitesFlag && !following { // Only with the sites directory readable: a disk that doesn't answer deactivates no site
 		panelHosts = checkSites()
@@ -246,7 +208,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 
 	dir := noteDir(baseDir) // Before its turbo.config and its sites: if the disk goes in between, they aren't found
 	stamp := configStampOf(baseDir + configFileName)
-	if !following && stamp.kind == stampMissing && configFileLoaded && lastStamp.kind != stampMissing { // It was there: keep what it said
+	if !following && stamp.kind == stampMissing && configFileLoaded && lastStamp.kind != stampMissing {
 		withGlobalLock(func() { configFileStamp = stamp })
 		slog.Warn("turbo.config has disappeared: the configuration in use stays until it exists again", "file", baseDir+configFileName)
 		lastStamp = stamp
@@ -262,16 +224,16 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 
 	var configErr error
 	configRead := false
-	sitesActivated := false // Sites found on disk, also checked against PA
-	// Without a turbo.config here, setM keeps the settings in use, and the whole turbo.config that named this directory
-	// (carried) applies here: its sites are these. Applied in the section below, with the rest.
+	sitesActivated := false
+	// Without a turbo.config here, setM keeps the settings in use, and a whole one that named this directory (carried)
+	// applies
 	keptInUse := changed && withoutConfig && options.keepWithoutConfig
 	carried := keptInUse && options.carried != nil
 	readConfig := changed && !keptInUse
 	var config parsedConfig
 	// What keeps this turbo.config from being used may go without it changing: the next reload reads it again
 	tryAgain := false
-	if readConfig { // Read and checked before taking the lock
+	if readConfig {
 		beforeConfigRead(baseDir + configFileName)
 		config, configErr = parseSiteConfig(baseDir + configFileName)
 		if configErr == nil && config.raw == nil && (following || stamp.kind != stampMissing) {
@@ -280,10 +242,9 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		}
 		tryAgain = configUnread(configErr)
 	}
-	// Every sites directory that this turbo.config leads to, through a pointer or the "M" of a whole one, must be
-	// usable before anything is applied (sitesDirChainProblem). Outside setM, a pointer must lead to a configuration:
-	// applied on its own, it would leave the defaults, the default credentials and an open panel included. One without
-	// "M" ({}, or only "^") points nowhere: it is an empty configuration, loaded as such.
+	// Every directory that this turbo.config leads to must be usable before anything is applied. Outside setM, a
+	// pointer must lead to a configuration: alone, it would leave the defaults, an open panel with the default
+	// credentials. One without "M" ({}, or only "^") is an empty configuration.
 	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer {
 		if problem := sitesDirChainProblem(config.raw, baseDir, redirects, options.keepWithoutConfig); problem != nil {
 			data, _ := os.ReadFile(baseDir + configFileName) // #nosec G304 -- turbo.config of the sites directory in use, for the message
@@ -291,9 +252,9 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			tryAgain = true // What it waits for (a disk) may come
 		}
 	}
-	// A turbo.config whose "M" names another sites directory is followed without applying it here. A pointer has no
-	// settings. A whole one without a turbo.config there applies there, where its sites are (carried); with one there,
-	// that one applies, after the credentials of this one (inherited), as when this one was applied first.
+	// A turbo.config whose "M" names another directory doesn't apply here. A pointer has no settings. A whole one
+	// applies there if there is no turbo.config (carried); if there is, that one does, after the credentials of this
+	// one (inherited).
 	if readConfig && configErr == nil && config.raw != nil && !options.ignorePointer {
 		if value := configLeadsTo(config.raw); value != "" {
 			resolved, err := resolveSitesDir(value)
@@ -303,9 +264,8 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 				pointer, without := isSitesDirPointerMap(config.raw), os.IsNotExist(statErr)
 				next := reloadOptions{
 					target: resolved, targetValue: value, action: options.action, inherited: options.inherited,
-					// Without a turbo.config there, the settings just read stay, as setM keeps them, to be written there
-					// with the next save; the defaults would open the panel. A pointer has none: the turbo.config that
-					// its chain was checked with has gone since (errConfigGone).
+					// Without a turbo.config there, the settings just read stay: the defaults would open the panel. A
+					// pointer has none: the turbo.config it led to when it was checked has gone (errConfigGone).
 					keepWithoutConfig: options.keepWithoutConfig || without && !pointer,
 				}
 				if !pointer {
@@ -320,9 +280,8 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 				}
 			}
 			if err != nil {
-				// It changed since it was checked (that directory may be gone: applied here, a pointer left the defaults):
-				// the configuration in use stays, as with a chain that can't be followed, and this turbo.config is read
-				// again in the next reload
+				// It changed since it was checked: the configuration in use stays, and the next reload reads this file
+				// again
 				configErr = err
 				tryAgain = true
 			}
@@ -336,7 +295,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		return configErr
 	}
 
-	var known map[diskSite]bool // For scanDiskSites
+	var known map[diskSite]bool
 	switch {
 	case readConfig && configErr == nil && config.raw != nil:
 		known = sitesOfConfig(config.raw)
@@ -352,7 +311,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		restoring = dormantSectionsFound(diskSites)
 	}
 	var look *diskLook
-	switch { // The configuration that applies: what its validators look at, and the hash of a plain "P", without the lock
+	switch {
 	case readConfig && configErr == nil:
 		config.password = preparePlainPassword(config.raw["."])
 		look = lookAheadSettings(config, baseDir, diskSites, restoring)
@@ -361,27 +320,24 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		look = lookAheadSettings(*options.carried, baseDir, diskSites, restoring)
 	case following:
 		look = lookAheadSettings(parsedConfig{}, baseDir, diskSites, restoring)
-	default: // The sites active already stay as they are: every 30 s, their files said nothing to anyone
+	default: // There is nothing to look at of the active sites, which stay as they are
 		look = lookAheadSettings(parsedConfig{}, baseDir, inactiveSites(diskSites), restoring)
 	}
 	var panelLook panelCertificateLook
 	if following {
-		panelLook = lookAtPanelCertificate(baseDir, "") // The panel's certificate of the new directory, read without the lock
+		panelLook = lookAtPanelCertificate(baseDir, "")
 	}
 
-	// In a single section: what came from the file is replaced and the sites found on disk are activated, so no
-	// request sees a half-loaded configuration; the certificates are published once, at the end, so TLS keeps
-	// answering meanwhile. What the validators look at on the disk was looked at before taking the lock. Moving to
-	// another directory empties what belonged to the one left in the same section.
+	// In a single section, so that no request sees a half-loaded configuration. The certificates are published once, at
+	// the end: until then TLS answers with the previous ones.
 	beforeSitesScan()
 	sessionEnded := false
 	withDiskLook(look, func() {
 		if sessionEnded = options.action != nil && !sessionOpenLocked(options.action.session); sessionEnded {
 			return // As every action of the panel (panelAction)
 		}
-		// A panic while the file is applied (a bug of a validator) is recovered by whoever runs the reload, with what
-		// came from the file already emptied: the file isn't noted as read, so the next reload applies it again, whole.
-		// Noted, the sites stayed with the defaults, without their preprocessors, until the file changed.
+		// A panic (a bug of a validator) is recovered by whoever runs the reload, with what came from the file already
+		// emptied: the file isn't noted as read, so the next reload applies it whole
 		defer func() {
 			if failure := recover(); failure != nil {
 				configFileStamp = configStamp{}
@@ -396,7 +352,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			sitesDir.Set(baseDir)
 			sitesDirValue.Set(options.targetValue)
 			sitesDirHops = redirects
-			if sameDir(baseDir, startDir) { // Back in the start directory, however it got there: the next start counts from it
+			if sameDir(baseDir, startDir) { // The next start counts from it
 				sitesDirHops = 0
 			}
 			for _, inherited := range options.inherited {
@@ -405,10 +361,8 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		}
 		switch {
 		case readConfig && tryAgain:
-			// Not noted as read: the directory that its "M" waits for may appear without this file changing (a disk
-			// mounted later), and it was followed only at the next start; and so may what keeps it from being read go (its
-			// permissions, another program that has it open), and what was written in it never applied. The error is
-			// logged when it changes (logConfigError).
+			// Not noted as read: what keeps it from being used may go without the file changing (a disk not mounted
+			// yet, its permissions). The error is logged when it changes (logConfigError).
 			configFileSeen = true
 		case readConfig:
 			configFileStamp = stamp // Not read again until it changes, also if it is invalid
@@ -417,7 +371,6 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 				certificatePublishPaused = true
 				inUse := siteCertificates // applySiteConfig makes the map anew
 				if !following {
-					// What keepCertificatesInUseLocked keeps, as the validator S applies the file
 					certificatesBeforeApply = inUse
 					defer func() { certificatesBeforeApply = nil }() // Also after a panic, with the lock still held
 				}
@@ -447,9 +400,8 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 			if dir != nil && (stamp.kind != stampMissing || len(diskSites) != 0) {
 				sitesDirSeen = dir
 			}
-			// Where it couldn't be looked at (no site with letters in its name was found: a share that didn't answer),
-			// what was known of this directory stays: taken as false, the rewrites that close a folder and the names
-			// of Windows stopped applying until the next reload.
+			// If it couldn't be looked at (a share that didn't answer), what was known stays: taken as false, the
+			// rewrites that close a folder and the names of Windows would stop applying
 			if !foldsKnown && !following {
 				folds = sitesDirFolds.Load()
 			}
@@ -498,10 +450,10 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 
 	var knownStamp string
 	withReadLock(func() { knownStamp = panelCertificateStamp })
-	panelLook = lookAtPanelCertificate(baseDir, knownStamp) // Read without the lock
+	panelLook = lookAtPanelCertificate(baseDir, knownStamp)
 	withGlobalLock(func() { applyPanelCertificate(baseDir, panelLook) })
-	loadPendingCertificates() // Sites with HTTPS on whose certificate couldn't be loaded yet
-	refreshSiteCertificates() // And those whose files changed on disk
+	loadPendingCertificates()
+	refreshSiteCertificates()
 
 	if configRead || sitesActivated { // After the sites on disk are activated, which PA is checked against
 		withReadLock(warnPanelOrigin)
@@ -512,8 +464,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	return configErr
 }
 
-// inactiveSites are the sites of found, the folders of the disk, that aren't active: those that a reload which applies no
-// turbo.config activates.
+// inactiveSites are the sites of found that aren't active.
 func inactiveSites(found []diskSite) (inactive []diskSite) {
 	withReadLock(func() {
 		for _, site := range found {
@@ -525,11 +476,9 @@ func inactiveSites(found []diskSite) (inactive []diskSite) {
 	return inactive
 }
 
-// lookAheadSettings looks at the disk, before the reload takes the global lock, for what the validators will look
-// at under it: the sites directory of M, the folders of each site of config, the certificate of each site of config
-// (also of a site without a "" section, which gets the state of its certificate as a new site), of disk (the sites
-// found there that it activates) and of restoring (the settings kept for the sites of the disk that come back) and
-// the executables of their preprocessors.
+// lookAheadSettings looks at the disk, before the reload takes the global lock, for what the validators need: the sites
+// directory of M, and the folders, certificates and preprocessors of the sites of config, of those found on disk and of
+// restoring (the kept settings of sites that come back).
 func lookAheadSettings(config parsedConfig, baseDir string, disk []diskSite, restoring map[diskSite]map[string]interface{}) *diskLook {
 	look := newDiskLook()
 	if value, present := configSitesDir(config.raw); present {
@@ -542,7 +491,7 @@ func lookAheadSettings(config parsedConfig, baseDir string, disk []diskSite, res
 	}
 	for domain, subdomains := range config.raw {
 		switch domain {
-		case "_", "@", "#", ".", "^": // Not sites
+		case "_", "@", "#", ".", "^":
 			continue
 		}
 		look.siteFolders(baseDir, domain, "")
@@ -587,9 +536,8 @@ type parsedConfig struct {
 	password preparedPassword  // The hash of its plain "P", made before the global lock (preparePlainPassword)
 }
 
-// parseSiteConfig reads and checks the turbo.config at configPath without changing anything in use, so it runs
-// without the global lock. A file that can't be read or isn't valid gives a *configFileError; a missing
-// one, a parsedConfig without content (the defaults).
+// parseSiteConfig reads and checks the turbo.config at configPath, without the global lock. One that can't be used
+// gives a *configFileError; a missing one, a parsedConfig without content (the defaults).
 func parseSiteConfig(configPath string) (parsedConfig, error) {
 	if _, statErr := os.Lstat(configPath); statErr != nil && os.IsNotExist(statErr) {
 		return parsedConfig{}, nil
@@ -619,10 +567,9 @@ func parseSiteConfig(configPath string) (parsedConfig, error) {
 	return parsedConfig{raw: raw, schema: schemaRead, digest: sha256.Sum256(configBytes)}, nil
 }
 
-// applySiteConfig puts in use a turbo.config from parseSiteConfig, or the defaults without one. The file is the
-// source of truth: all that came from it before is emptied first, and what isn't in it stops applying;
-// sites, keys and entries are applied in a fixed order, so the result never depends on the order of a map.
-// Callers hold the global lock.
+// applySiteConfig puts in use a turbo.config from parseSiteConfig, or the defaults without one. What isn't in the file
+// stops applying, and what is applies in a fixed order, so the result doesn't depend on the order of a map. Callers
+// hold the global lock.
 func applySiteConfig(config parsedConfig) {
 	if config.raw == nil {
 		configSchemaRead = configSchema
@@ -630,7 +577,7 @@ func applySiteConfig(config parsedConfig) {
 		return
 	}
 	clearFileSettings()
-	defer publishLoadedDeniedIPs() // The file's denied IPs replace the ones in use at once, when all is applied
+	defer publishLoadedDeniedIPs() // They replace the ones in use at once
 	defer publishLoadedHTTPResponses()
 	rawConfigMap = config.raw
 	configSchemaRead = config.schema
@@ -645,10 +592,10 @@ func applySiteConfig(config parsedConfig) {
 	var stringValue string
 	var configKey string
 	for _, configKey = range []string{"_", "@", "#"} { // Replacements first: they don't depend on the rest
-		if _, keyExists = rawConfigMap[configKey]; keyExists { // This is for another kind of lists in config file
+		if _, keyExists = rawConfigMap[configKey]; keyExists {
 			for _, subKey := range sortedKeys(rawConfigMap[configKey]) {
 				subValue := rawConfigMap[configKey][subKey]
-				stringValue, keyExists = configNumberOrString(subValue) // A string, or a JSON integer (the date of a denied IP)
+				stringValue, keyExists = configNumberOrString(subValue)
 				if !keyExists {
 					slog.Warn("turbo.config entry discarded: wrong type (a string or an integer is expected)", "list", configKey, "key", subKey)
 					continue
@@ -666,21 +613,18 @@ func applySiteConfig(config parsedConfig) {
 					slog.Warn("turbo.config response discarded", "code", subKey, "reason", problem)
 				}
 			}
-			continue
 		}
 	}
 	if _, keyExists = rawConfigMap["@"]; keyExists {
 		slog.Info("Denied IPs active", "total", len(deniedIPsInUse()))
 	}
-	// The conditions between settings are checked once all of them are in
 	loadingConfig = true
-	for configKey = range defaultSettingValidators { // Default settings check
+	for configKey = range defaultSettingValidators {
 		if _, keyExists = rawConfigMap[configKey]; keyExists {
-			if _, keyExists = rawConfigMap[configKey]["C"]; keyExists { // "Save" is an action, not a setting: never run while loading
+			if _, keyExists = rawConfigMap[configKey]["C"]; keyExists {
 				slog.Warn("turbo.config key ignored: saving is a panel action (setC), not a setting", "key", "C")
 			}
-			// A setting written with another name ("pa" for "PA") was lost without a word, and its default applied. Only
-			// its name is logged: what was meant may be a password.
+			// Only the name is logged: what was meant may be a password
 			for _, key := range sortedKeys(rawConfigMap[configKey]) {
 				if !slices.Contains(defaultSettingKeysGroup[configKey], key) && !otherGlobalSettingKeys[key] {
 					slog.Warn("turbo.config setting ignored: no setting has that name", "key", key)
@@ -711,23 +655,22 @@ func applySiteConfig(config parsedConfig) {
 		} else {
 			for subMap := range defaultSettingsResetFallbacks[configKey] {
 				defaultSettingsResetFallbacks[configKey][subMap]()
-			} // Reset specific defaults if doesn't exists
+			}
 		}
 	}
 	loadingConfig = false
 	enforceSettingInvariants()
-	for _, domain := range sortedKeys(rawConfigMap) { // Site & subdomains existence check, in a fixed order
+	for _, domain := range sortedKeys(rawConfigMap) {
 		if _, keyExists = defaultSettingValidators[domain]; keyExists {
 			continue
 		}
-		// The root and each subdomain on their own: a root without its @ (a deploy that replaces it) left its subdomains
-		// out, with their folders there
+		// Each on its own: a root without its @ (a deploy that replaces it) doesn't leave out its subdomains
 		rootActive := siteExistenceCheck(domain, "")
 		if !rootActive {
 			keepDormantFromFile(domain, "") // Its folder or its @ may appear later
 		} else if _, described := rawConfigMap[domain][""]; !described {
-			// Built just now, empty (the file's sites were emptied first). Without a "" section the file doesn't describe
-			// it: it is a site whose folder is there, as one found on disk. A "" section says all it has, no index included.
+			// Without a "" section the file doesn't describe it: it is as a site found on disk. A "" section says all
+			// it has, the lack of an index included.
 			newSiteContentLocked(domain, "")
 		}
 		for _, subKey := range sortedKeys(rawConfigMap[domain]) {
@@ -742,7 +685,7 @@ func applySiteConfig(config parsedConfig) {
 			if !keyExists {
 				continue
 			}
-			for _, settingKey := range subdomainContentOrder { // Subdomains content check
+			for _, settingKey := range subdomainContentOrder {
 				if _, keyExists = subdomainData[settingKey]; keyExists {
 					subdomainContentCheckers[settingKey](false, subdomainData[settingKey], true, domain, subKey)
 				}
@@ -753,16 +696,12 @@ func applySiteConfig(config parsedConfig) {
 }
 
 // keepCertificatesInUseLocked puts back, after a turbo.config was applied over the same sites directory, the
-// certificate that each site with HTTPS had in use (inUse) and that its files didn't give again: a pair that can't
-// be loaded now (a chain renewed whose key hasn't come yet, a key that can't be read), or files that "Delete SSL"
-// removed while the certificate stayed in use. Applying the file emptied every certificate and read them from the
-// disk, so an edit of turbo.config left such a site with HTTPS on and without a certificate: its handshakes failed. Its
-// stamp says that its files couldn't be loaded, so the look of every 30 s reads them again (refreshSiteCertificates).
-// Callers hold the global lock.
+// certificates in use (inUse) of the sites with HTTPS whose files can't be loaded now or are gone: their handshakes
+// would fail. Their stamp makes every look read the files again (refreshSiteCertificates). Callers hold the global
+// lock.
 func keepCertificatesInUseLocked(inUse map[string]*tls.Certificate) {
-	// It warns of each, and nothing else does: the validator S doesn't say that HTTPS waits for the pair
-	// (certificatesBeforeApply), nor does the look that follows (refreshSiteCertificates). Three warnings were written,
-	// and the first said that HTTPS waited, while the certificate in use went on.
+	// The only warning of each: neither the validator S (certificatesBeforeApply) nor refreshSiteCertificates repeats
+	// it
 	for siteKey, cert := range inUse {
 		if _, loaded := siteCertificates[siteKey]; loaded || cert == nil || !httpsEnabled(siteKey) {
 			continue
@@ -773,20 +712,15 @@ func keepCertificatesInUseLocked(inUse map[string]*tls.Certificate) {
 	}
 }
 
-// certificatesBeforeApply are the certificates that the sites had in use while a turbo.config is applied over the
-// same sites directory, nil otherwise: keepCertificatesInUseLocked keeps those whose pair the validator S can't load,
-// so S doesn't say then that HTTPS waits for it. Guarded by the global lock.
+// certificatesBeforeApply are the certificates in use while a turbo.config is applied over the same sites directory,
+// else nil: the validator S doesn't warn of those, which keepCertificatesInUseLocked keeps. Guarded by the global lock.
 var certificatesBeforeApply map[string]*tls.Certificate
 
-// subdomainContentOrder is the order in which the content of a site of turbo.config is applied.
 var subdomainContentOrder = []string{"!", "=", "$", ".", "?", "-", "&"}
 
-// clearFileSettings empties, before a turbo.config is applied, everything that comes from it: the sites with
-// their settings and certificates (also those kept for sites without their folder), the denied IPs, the character
-// replacements that aren't fixed, and the responses, of which the fixed ones go back to their built-in text (the one
-// in use stayed: taken out of the file, it was served until a restart, and the next save wrote it back). The denied IPs
-// and the responses in use stay published until the file is applied. Callers hold the global lock, and pause the
-// publication of certificates (certificatePublishPaused) until the new ones are loaded.
+// clearFileSettings empties what comes from turbo.config before one is applied. The fixed responses go back to their
+// built-in text. The denied IPs and responses in use stay published meanwhile. Callers hold the global lock, and pause
+// the publication of certificates (certificatePublishPaused) until the new ones are loaded.
 func clearFileSettings() {
 	sitesMap = make(map[string]map[string]map[string]string)
 	dormantSites = make(map[string]map[string]string)
@@ -798,7 +732,7 @@ func clearFileSettings() {
 	domainAliases = make(map[string]string)
 	siteCertificates = make(map[string]*tls.Certificate)
 	siteCertificateStamps = make(map[string]string)
-	deniedIPsLoading = make(map[string]int64) // Published whole when applySiteConfig ends: the list in use stays meanwhile
+	deniedIPsLoading = make(map[string]int64) // Published when applySiteConfig ends
 	httpResponsesLoading = maps.Clone(fixedHTTPResponses)
 	for char := range charReplacements {
 		if !fixedCharReplacements[char] {
@@ -807,8 +741,8 @@ func clearFileSettings() {
 	}
 }
 
-// certificatePublishPaused, while a turbo.config is applied, keeps setSiteCertificate from publishing each
-// certificate: the ones in use stay published until all are loaded. Guarded by globalMutex.
+// certificatePublishPaused keeps setSiteCertificate from publishing each certificate while a turbo.config is applied.
+// Guarded by globalMutex.
 var certificatePublishPaused bool
 
 // diskSite is a site folder found on disk with its public folder: a site, or a subdomain of one.
@@ -817,20 +751,15 @@ type diskSite struct {
 	subdomain string
 }
 
-// scanDiskSites lists the site folders of baseDir that have a public folder (@) that can be listed, the ones a reload
-// activates. known are the sites that Turbo knows: those of the turbo.config that the reload applies (sitesOfConfig), as
-// at a start, or without one those in use (sitesInUse). Only for them:
-//   - The subdomains of a domain whose own @ isn't there, or can't be listed, are looked at. Any folder of the sites
-//     directory, a copy of one ("backup/example.com/@") among them, became a host with the defaults, its scripts served
-//     as text; and so did, until the next start, the subdomains of such a domain taken out of turbo.config, as those in
-//     use counted then too.
-//   - On a file system that ignores case (Windows, macOS), a folder is the site's whatever its capitals, and brings back
-//     the one kept without it. The other site folders with capitals, which no host has, are listed in mixedCase, to be
-//     logged once.
-//
-// It reads the disk, so it runs without the global lock.
+// scanDiskSites lists the site folders of baseDir whose public folder (@) can be listed: a reload activates them. It
+// runs without the global lock. known are the sites of the turbo.config that applies (sitesOfConfig) or, without one,
+// those in use (sitesInUse). Only for them:
+//   - A domain without a readable @ has its subdomains looked at. Otherwise a copy ("backup/example.com/@") would become
+//     a host with the defaults, its scripts served as text.
+//   - On a file system that ignores case, a folder is the site's whatever its capitals. The other site folders with
+//     capitals, which no host has, go to mixedCase, to be logged.
 func scanDiskSites(baseDir string, dirEntries []os.DirEntry, known map[diskSite]bool) (found []diskSite, mixedCase []string) {
-	for _, entry := range dirEntries { // This is used when input is like: #.domain.com
+	for _, entry := range dirEntries {
 		entryName := entry.Name()
 		if entryName == panelCertDirName { // Never a site: nothing of it is served
 			continue
@@ -838,14 +767,14 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, known map[diskSite]
 		wildcardName := putWildcards(entryName)
 		if lower := strings.ToLower(wildcardName); lower != wildcardName {
 			if !known[diskSite{lower, ""}] || !sameFolder(baseDir+entryName, baseDir+changeWildcards(lower)) {
-				if hostValid, _ := hostOk(lower, false); hostValid && publicFolderThere(baseDir+entryName) { // A site's folder
+				if hostValid, _ := hostOk(lower); hostValid && publicFolderThere(baseDir+entryName) {
 					mixedCase = append(mixedCase, entryName)
 				}
 				continue
 			}
 			wildcardName = lower
 		}
-		if hostValid, _ := hostOk(wildcardName, false); !hostValid {
+		if hostValid, _ := hostOk(wildcardName); !hostValid {
 			continue
 		}
 		rootReadable := publicFolderReadable(baseDir + entryName)
@@ -864,17 +793,17 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, known map[diskSite]
 			subWildcardName := putWildcards(subEntry.Name())
 			if lower := strings.ToLower(subWildcardName); lower != subWildcardName {
 				if !known[diskSite{wildcardName, lower}] || !sameFolder(subFolder, baseDir+entryName+"/"+changeWildcards(lower)) {
-					if hostValid, _ := hostOk(lower+"."+changeWildcards(wildcardName, "x"), false); hostValid && publicFolderThere(subFolder) {
+					if hostValid, _ := hostOk(lower + "." + changeWildcards(wildcardName, "x")); hostValid && publicFolderThere(subFolder) {
 						mixedCase = append(mixedCase, entryName+"/"+subEntry.Name())
 					}
 					continue
 				}
 				subWildcardName = lower
 			}
-			if hostValid, _ := hostOk(subWildcardName+"."+changeWildcards(wildcardName, "x"), false); !hostValid {
+			if hostValid, _ := hostOk(subWildcardName + "." + changeWildcards(wildcardName, "x")); !hostValid {
 				continue
 			}
-			if !publicFolderReadable(subFolder) { // As for the root: one that can't be listed was activated, and a root wasn't
+			if !publicFolderReadable(subFolder) {
 				continue
 			}
 			found = append(found, diskSite{wildcardName, subWildcardName})
@@ -883,8 +812,8 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, known map[diskSite]
 	return found, mixedCase
 }
 
-// publicFolderReadable reports whether the public folder (@) of folder is a folder that can be listed, asking for
-// one of its entries. Listed whole, and sorted, every site's was read every 30 s only to learn this.
+// publicFolderReadable reports whether the public folder (@) of folder can be listed, reading a single entry: it runs
+// for every site every 30 s.
 func publicFolderReadable(folder string) bool {
 	public, err := os.Open(folder + "/" + publicDirName) // #nosec G304 -- the public folder of a site folder of the sites directory
 	if err != nil {
@@ -895,14 +824,12 @@ func publicFolderReadable(folder string) bool {
 	return err == nil || err == io.EOF
 }
 
-// publicFolderThere reports whether folder has a public folder (@).
 func publicFolderThere(folder string) bool {
 	info, err := os.Stat(folder + "/" + publicDirName)
 	return err == nil && info.IsDir()
 }
 
-// sameFolder reports whether a and b are the same folder: on a file system that ignores case, two names that differ
-// only in their capitals.
+// sameFolder reports whether a and b are the same folder, as two names with other capitals may be.
 func sameFolder(a string, b string) bool {
 	infoA, errA := os.Stat(a)
 	infoB, errB := os.Stat(b)
@@ -919,15 +846,15 @@ func sitesInUse() map[diskSite]bool {
 	return known
 }
 
-// sitesOfConfig are the sites that a turbo.config names, as scanDiskSites knows them.
+// sitesOfConfig are the sites that a turbo.config names.
 func sitesOfConfig(raw map[string]map[string]interface{}) map[diskSite]bool {
 	known := make(map[diskSite]bool)
 	addKnownSites(known, raw)
 	return known
 }
 
-// addKnownSites adds to known the sites of one of the maps that have them by domain and subdomain. A domain is known
-// also when only its subdomains are there: the folder is theirs.
+// addKnownSites adds the sites of a map to known, and the domain of those that are only subdomains, as the folder is
+// theirs.
 func addKnownSites[Site any](known map[diskSite]bool, sites map[string]map[string]Site) {
 	for domain, subdomains := range sites {
 		known[diskSite{domain, ""}] = true
@@ -937,8 +864,8 @@ func addKnownSites[Site any](known map[diskSite]bool, sites map[string]map[strin
 	}
 }
 
-// warnMixedCaseLocked logs, once each, the site folders with capital letters that scanDiskSites found: no site is
-// served from them. Callers hold the global lock.
+// warnMixedCaseLocked logs, once each, the site folders with capitals that scanDiskSites found. Callers hold the global
+// lock.
 func warnMixedCaseLocked(folders []string) {
 	for _, folder := range folders {
 		if key := "capitals:" + folder; !warnedDiskSites[key] {
@@ -948,9 +875,8 @@ func warnMixedCaseLocked(folders []string) {
 	}
 }
 
-// activateDiskSites activates the sites found on disk that aren't active yet, and reports whether there was any:
-// with the settings kept for them if their folder had gone or turbo.config has them (dormantSites), or else with
-// the defaults. Callers hold the global lock.
+// activateDiskSites activates the sites found on disk that aren't active, with the settings kept for them
+// (dormantSites) or else the defaults, and reports whether there was any. Callers hold the global lock.
 func activateDiskSites(found []diskSite, logThem bool) bool {
 	activated := false
 	for _, disk := range found {
@@ -964,10 +890,7 @@ func activateDiskSites(found []diskSite, logThem bool) bool {
 			}
 			continue
 		}
-		siteKey := disk.site
-		if disk.subdomain != "" {
-			siteKey = disk.subdomain + "." + disk.site
-		}
+		siteKey := joinedSite(disk.subdomain, disk.site)
 		warnSiteNamedAsIPLocked(siteKey)
 		activated = true
 		if kept, dormant := dormantSites[disk.site][disk.subdomain]; dormant {
@@ -984,8 +907,8 @@ func activateDiskSites(found []diskSite, logThem bool) bool {
 	return activated
 }
 
-// configNumberOrString returns a value of turbo.config as the text its validator takes: a string as it is, and a
-// JSON number only if it is an integer ("MBB": 5242880 is "5242880"). ok is false for anything else.
+// configNumberOrString returns a value of turbo.config as the text its validator takes: a string, or a JSON integer
+// ("MBB": 5242880). ok is false for anything else.
 func configNumberOrString(value interface{}) (text string, ok bool) {
 	switch typed := value.(type) {
 	case string:
@@ -998,7 +921,7 @@ func configNumberOrString(value interface{}) (text string, ok bool) {
 	return "", false
 }
 
-// configValueForLog is a value of turbo.config to show in the log: the password and its hash never are.
+// configValueForLog is a value of turbo.config for the log, never the password nor its hash.
 func configValueForLog(key string, value interface{}) string {
 	if key == "P" || key == "PH" {
 		return "(hidden)"
@@ -1018,13 +941,31 @@ func setDefaultSettings() {
 	}
 }
 
+// siteExistenceCheck reports whether a site of turbo.config, or a subdomain of it, has its folders, and adds it without
+// an index if it isn't there yet. Callers hold the global lock, within applySiteConfig.
 func siteExistenceCheck(domain string, subdomain string) bool {
-	var passed bool
-	var checker string
-	for checker = range siteExistenceCheckers {
-		if passed, _ = siteExistenceCheckers[checker](true, domain, subdomain); !passed {
+	name := domain
+	if subdomain != "" {
+		name = subdomain + "." + changeWildcards(domain, "x") // hostOk doesn't take a "*" there
+	}
+	if valid, _ := hostOk(name); !valid {
+		return false
+	}
+	folder := sitesDir.Get() + strings.TrimSuffix(siteFolder(domain, subdomain), "/")
+	// From what the reload looked at before taking the lock (lookAheadSettings), if it did
+	for _, path := range []string{folder, folder + "/" + publicDirName} {
+		if info, err := diskStat(path); err != nil || !info.IsDir() {
 			return false
 		}
 	}
+	if siteExists(domain, subdomain) {
+		return true
+	}
+	if problem := siteNameProblem(domain, subdomain); problem != "" {
+		slog.Warn("turbo.config site discarded", "site", domain, "subdomain", subdomain, "reason", problem)
+		return false
+	}
+	constructSiteWithoutIndex(domain, subdomain)
+	warnSiteNamedAsIPLocked(joinedSite(subdomain, domain))
 	return true
 }

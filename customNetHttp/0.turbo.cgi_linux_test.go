@@ -2,14 +2,6 @@
 
 package customNetHttp
 
-// S14 (review of 57cbb3c): the leader of a CGI's process group was reaped as
-// soon as it ended, and its PID, which is the group's ID, could be given to
-// another process while the group could still be killed (the client went
-// away, or the CGI's time ran out, with what it left running): the kill
-// reached that process's group. On Linux the leader stays a zombie, keeping
-// its PID, until the group is released, and the group is never killed after
-// that.
-
 import (
 	"context"
 	"errors"
@@ -21,8 +13,7 @@ import (
 	"time"
 )
 
-// processState is the state of pid in /proc ("Z" for a zombie), or "" if it
-// is gone.
+// processState is the state of pid in /proc ("Z" for a zombie), or "" if it is gone.
 func processState(pid int) string {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -35,6 +26,8 @@ func processState(pid int) string {
 	return fields[0]
 }
 
+// The leader of a CGI's group stays a zombie until the group is released, so that no other process gets its PID, the
+// group's ID, while the group can be killed. After that, the group is never killed.
 func TestS14_LeaderKeptUntilGroupCannotBeKilled(t *testing.T) {
 	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", "exit 0")
 	output, writeEnd, err := turboCGIOutputPipe()

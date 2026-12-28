@@ -1,9 +1,5 @@
 package server
 
-// Review of 6046dbe (R6): the minor points of the panel and the API. The certificate dialog's e-mail and adapter, the
-// aliases of each site when saving, numbers of schema 1, what a cut left in the sites directory, and the status of a
-// folder that can't be created.
-
 import (
 	"bufio"
 	"bytes"
@@ -18,8 +14,7 @@ import (
 	"time"
 )
 
-// R6 P-05b: cfgC saves the e-mail and the adapter it is sent only when both are valid. With a valid e-mail and an
-// invalid adapter, the e-mail was saved and the answer was the adapter's error, so the panel couldn't know what was.
+// cfgC saves the e-mail and the adapter it is sent only when both are valid.
 func TestR6_P05b_CertificateEmailAndAdapterTogether(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -40,7 +35,7 @@ func TestR6_P05b_CertificateEmailAndAdapterTogether(t *testing.T) {
 	}
 }
 
-// siteAliasListBefore is createSiteAliasList as it was: every alias sorted, for each site.
+// siteAliasListBefore is the simple way of doing what createSiteAliasList does: it sorts every alias for each site.
 func siteAliasListBefore(siteKey string) string {
 	var jsonBuilder strings.Builder
 	jsonBuilder.WriteString("{")
@@ -55,8 +50,7 @@ func siteAliasListBefore(siteKey string) string {
 	return "\"&\":" + jsonBuilder.String()
 }
 
-// R6 P-15: the aliases of each site, when saving, are the same as before, without sorting every alias of every site
-// for each of them.
+// The aliases of each site, when saving, are those that siteAliasListBefore gives.
 func TestR6_P15_AliasesOfEachSite(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -91,8 +85,7 @@ func BenchmarkR6_P15_AliasesWhenSaving(b *testing.B) {
 	}
 }
 
-// R6 P-17a: CIL and CIS of a turbo.config of schema 1 are migrated (from units of 10 ms) also when they are JSON
-// numbers. Only text was: 500 was read as 500 ms, below the minimum, and CIL went back to its default.
+// CIL and CIS of a turbo.config of schema 1 are migrated (from units of 10 ms) also when they are JSON numbers.
 func TestR6_P17a_SchemaOneNumbers(t *testing.T) {
 	dir := initForTest(t)
 	loadConfig(t, dir, `{".":{"CIL":500,"CIS":10},"localhost":{"":{}}}`)
@@ -101,10 +94,9 @@ func TestR6_P17a_SchemaOneNumbers(t *testing.T) {
 	}
 }
 
-// R6 P-17b: what an upload, a deletion or a save cut by a stop of Turbo left in the sites directory is dealt with
-// at start: a site without @, with the @ it had aside, gets it back; an upload's folder, a deleted site's folder
-// and a save's temporary file, older than an hour, are deleted; the rest is only warned about. Nothing was done: a
-// site cut halfway through an upload stayed without its @, so without a site, until it was put back by hand.
+// What an upload, a deletion or a save cut by a stop of Turbo left in the sites directory is dealt with at start: a
+// site without @, with the @ it had aside, gets it back; an upload's folder, a deleted site's folder and a save's
+// temporary file, older than an hour, are deleted; the rest is only warned about.
 func TestR6_P17b_WhatACutLeft(t *testing.T) {
 	dir := initForTest(t)
 	other := t.TempDir() + "/"
@@ -168,7 +160,7 @@ func TestR6_P17b_WhatACutLeft(t *testing.T) {
 	}
 }
 
-// R6 P-17b: Turbo deals with it when it starts, before it serves: a site cut halfway through an upload is served.
+// Turbo deals with it before it serves: a site cut halfway through an upload is served.
 func TestR6_P17b_AtStart(t *testing.T) {
 	dir := t.TempDir() + "/"
 	if err := os.MkdirAll(dir+"localhost/@.previous-abcd", 0755); err != nil {
@@ -193,8 +185,7 @@ func TestR6_P17b_AtStart(t *testing.T) {
 	}
 }
 
-// R6 P-18a: a site whose folder can't take the upload is a failure of the server: 500, logged. It answered 400, as
-// if the request were wrong.
+// A site whose folder can't take the upload is a failure of the server: 500, logged.
 func TestR6_P18a_FolderThatCantBeWrittenIs500(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)

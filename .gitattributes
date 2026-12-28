@@ -1,10 +1,9 @@
-# Auto detect text files and perform LF normalization
+# LF in the repository
 * text=auto
 
-# Shell scripts always with LF, also in a Windows copy
+# Also in a Windows copy
 *.sh text eol=lf
 
-# The GUI is embedded as it is in the binary (//go:embed): with LF, the binary is
-# the same wherever it is built.
+# Embedded in the binary: the same wherever it is built
 server/turbo.dev/**/*.html text eol=lf
 server/turbo.dev/**/*.css text eol=lf

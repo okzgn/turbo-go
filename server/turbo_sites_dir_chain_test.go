@@ -1,14 +1,9 @@
 package server
 
-// V8, V9, R1-09 and R1-10 (production reviews of 2026-11-04): following "M" to another sites directory.
-// - V8: the chain was checked, the configuration in use emptied, and the directory it leads to read again: a change
-//   of its turbo.config in between left the defaults in use, and requests saw no sites meanwhile. Now nothing changes
-//   until the configuration of that directory applies, with the move, at once.
-// - V9: a reload counted the directories it followed from the one in use, and the start from the start directory: a
-//   chain that a reload accepted was refused at the next start. Both count from the start directory now.
-// - R1-09: two whole turbo.config files that name each other with "M" are refused.
-// - R1-10: a whole turbo.config whose "M" names a directory with a turbo.config of its own was applied first, looking
-//   at the disk under the lock, for nothing: it is followed like a pointer now, its credentials kept.
+// Following "M" to another sites directory: nothing changes until the configuration of the directory it leads to
+// applies, with the move, at once. The directories followed count from the start directory, also in a reload, so that
+// the next start doesn't refuse the chain. A whole turbo.config whose "M" names a directory with a turbo.config of its
+// own is followed like a pointer; two that name each other are refused.
 
 import (
 	"os"
@@ -115,7 +110,7 @@ func TestRP3_V9_HopsCountedFromTheStart(t *testing.T) {
 	if err := updateSettings(false); err != nil || !sameDir(sitesDir.Get(), dirB) {
 		t.Fatalf("start: %v, sites directory %s", err, sitesDir.Get())
 	}
-	// B now leads to C, and C to D: three directories from the start, which the next start refuses.
+	// B leads to C, and C to D: three directories from the start, which the next start would refuse.
 	os.WriteFile(dirB+configFileName, []byte(`{"^":{"v":"2"},".":{"M":"`+dirC+`"}}`), 0600)
 	os.WriteFile(dirC+configFileName, []byte(`{"^":{"v":"2"},".":{"M":"`+dirD+`"},"c.test":{"":{}}}`), 0600)
 	if err := reloadChanged(); err == nil || !strings.Contains(err.Error(), "counted from the start directory") {
@@ -128,7 +123,7 @@ func TestRP3_V9_HopsCountedFromTheStart(t *testing.T) {
 	if err := updateSettings(false); err == nil || !strings.Contains(err.Error(), "counted from the start directory") {
 		t.Errorf("the start with the same chain: %v; expected the same refusal", err)
 	}
-	// Only to C: two directories from the start, which the reload and the start both follow.
+	// Only to C: two directories from the start, which both follow.
 	os.WriteFile(dirC+configFileName, []byte(`{"^":{"v":"2"},"c.test":{"":{"-":{"index.html":"1"}}}}`), 0600)
 	resetTestState(start)
 	if err := updateSettings(false); err != nil || !sameDir(sitesDir.Get(), dirC) {

@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about HTTP/1 of the review of v2.5.5: each failed before its fix.
-
 import (
 	"bufio"
 	"crypto/tls"
@@ -17,12 +15,12 @@ import (
 	"turbo/customNetHttp"
 )
 
-// r255Wrong are requests that can't be read, each with the error that it has to get, which is the one of Go's own server.
+// r255Wrong are requests that can't be read, with the error of each one, that of Go's own server.
 var r255Wrong = []struct {
 	what   string
 	line   string // Its first line, if that is what is wrong
 	field  string // The field that is wrong, or that can't go with the others
-	inLine bool   // It is seen when that line is read, whatever comes behind it; the others need all the headers
+	inLine bool   // Seen when that line is read; the others need all the headers
 	code   int
 }{
 	{"no version", "POST /", "", true, 400},
@@ -62,8 +60,8 @@ func r255Head(line, field string, size int, fieldLast bool) string {
 	return head + end
 }
 
-// r255AskRaw sends a request in pieces, behind some others that are right (before), and gives the answer to it, and what
-// went wrong while it was read: also at the end of the connection, if it is the last answer.
+// r255AskRaw sends a request in pieces, behind some that are right (before), and gives its answer, and what went wrong
+// while it was read, also at the end of the connection if it is the last answer.
 func r255AskRaw(c net.Conn, before int, pieces ...string) (*http.Response, string, error) {
 	c.SetDeadline(time.Now().Add(clientTimeout()))
 	var sending sync.WaitGroup
@@ -96,9 +94,8 @@ func r255AskRaw(c net.Conn, before int, pieces ...string) (*http.Response, strin
 	}
 }
 
-// r255AskAgain is r255AskRaw over a new connection, 5 times at most until all goes right: the connection of a request that
-// can't be read lasts half a second, and a client that isn't given its turn in that time, on a machine that is very busy,
-// loses it.
+// r255AskAgain is r255AskRaw over a new connection, up to 5 times until all goes right: the connection of a request
+// that can't be read lasts half a second, which a client on a very busy machine may lose.
 func r255AskAgain(dial func() (net.Conn, error), before int, pieces ...string) (response *http.Response, body string, err error) {
 	for range 5 {
 		var c net.Conn
@@ -147,9 +144,8 @@ func r255CheckError(t *testing.T, what string, response *http.Response, body str
 	checkError(t, what, response, body, code, detail)
 }
 
-// B5: a request that is wrong gets the error of what is wrong in it, whatever comes behind its headers and wherever it is
-// cut on its way. It got a 431 when what had been read with it, its body for one, reached MHB: with the default settings,
-// one whose headers came in two segments did, and the same one in a single segment didn't.
+// A wrong request gets the error of what is wrong in it, whatever comes behind its headers and wherever it is cut on
+// its way: what is read with it, its body for one, doesn't count for MHB.
 func TestR255_B5_AWrongRequestGetsItsOwnError(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 5000)
@@ -174,8 +170,8 @@ func TestR255_B5_AWrongRequestGetsItsOwnError(t *testing.T) {
 	}
 }
 
-// B5: a request whose headers don't fit in MHB gets its 431, also when the limit cuts a line that then looks wrong; one
-// that is wrong before that gets the error of what is wrong.
+// A request whose headers don't fit in MHB gets a 431, also when the limit cuts a line that then looks wrong; one that
+// is wrong before that gets its own error.
 func TestR255_B5_WhatDoesNotFitIsStillA431(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 5000)
@@ -208,16 +204,15 @@ func TestR255_B5_WhatDoesNotFitIsStillA431(t *testing.T) {
 		each.tasks.Wait()
 	}
 
-	line := "GET /" + strings.Repeat("u", 1000) + " HTTP/1.1" // Over MUB, and it ends where MHB does: still its 414
+	line := "GET /" + strings.Repeat("u", 1000) + " HTTP/1.1" // Over MUB, and it ends where MHB does: its 414
 	customNetHttp.TurboMaxHeaderBytes.Store(int64(len(line)))
 	each := &r255CheckEach{t: t, addr: addr, slots: make(chan bool, 1)}
 	each.ask("an address over MUB whose line is all that fits", 414, 0, line+"\r\nHost: x\r\n\r\n")
 	each.tasks.Wait()
 }
 
-// B5: the error of a request that can't be read reaches a client that hasn't finished sending it, also over HTTPS: the
-// connection is closed as after a 431. It was closed at once, which resets it when there is something unread, and a client
-// on Windows loses the answer then if it hadn't read it yet.
+// The error of a request that can't be read reaches a client that hasn't finished sending it, also over HTTPS: closing
+// at once would reset the connection, and a client on Windows could lose the answer.
 func TestR255_B5_TheErrorReachesAClientThatIsSending(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 5000)

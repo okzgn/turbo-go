@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the panel of the review of v2.5.1: each failed before its fix.
-
 import (
 	"io/fs"
 	"net/url"
@@ -13,9 +11,8 @@ import (
 	"time"
 )
 
-// V2.5.1 review PN-1: setM over HTTPS to a directory whose turbo.config takes the panel's host out of PA (here PA
-// "", any host) and that has no turbo.panel leaves the host without a certificate, and its answer says so to the
-// browser (max-age=0). The host was no longer of PA, and the answer kept the year of HSTS set as it came in.
+// setM over HTTPS to a directory whose turbo.config takes the panel's host out of PA (here PA "", any host) and that
+// has no turbo.panel leaves the host without a certificate, and its answer clears HSTS (max-age=0).
 func TestR251_PN1_SetMThatTakesTheHostOutOfPAClearsHSTS(t *testing.T) {
 	_, base := panelHTTPSSetup(t)
 	send := r250PanelTLS(t, base)
@@ -38,9 +35,8 @@ func TestR251_PN1_SetMThatTakesTheHostOutOfPAClearsHSTS(t *testing.T) {
 	}
 }
 
-// V2.5.1 review PN-1: setM over HTTPS to a directory whose turbo.panel has a certificate of the host, and whose
-// turbo.config takes the host out of PA: the answer doesn't keep the year set as it came in, as the panel sends HSTS
-// only on the hosts of PA.
+// With a certificate of the host in its turbo.panel, but the host out of PA, the answer doesn't carry the year of HSTS:
+// the panel sends it only on the hosts of PA.
 func TestR251_PN1_SetMThatTakesTheHostOutOfPAWithItsCertificate(t *testing.T) {
 	_, base := panelHTTPSSetup(t)
 	send := r250PanelTLS(t, base)
@@ -65,10 +61,8 @@ func TestR251_PN1_SetMThatTakesTheHostOutOfPAWithItsCertificate(t *testing.T) {
 	}
 }
 
-// V2.5.1 review PN-2: the server reads the extension of addPreprocessor and delPreprocessor as it is sent
-// (literalActions), and the page sends it so. With a replacement whose token is in the extension ("!" -> "hp" and
-// php), the page took it for one the server would read as another, didn't send it, and the preprocessor of php
-// could no longer be added nor deleted from the panel.
+// The server reads the extension of addPreprocessor and delPreprocessor as it is sent (literalActions), and the page
+// sends it so, also when it contains the token of a replacement ("!" -> "hp" and php).
 func TestR251_PN2_APreprocessorExtensionIsSentAsTyped(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -108,16 +102,15 @@ func TestR251_PN2_APreprocessorExtensionIsSentAsTyped(t *testing.T) {
 			t.Errorf("the page builds the extension of %s as %q; expected it as typed, without nameAsSent", action, match)
 		}
 	}
-	for _, action := range []string{"addMimeLink", "addHeaderLink"} { // These the server reads with its replacements undone
+	for _, action := range []string{"addMimeLink", "addHeaderLink"} { // The server reads these with the replacements undone
 		if !regexp.MustCompile(action + `\.href[^\n]*'&a=' \+ encodeURIComponent\(nameAsSent\(b\)\)`).Match(page) {
 			t.Errorf("the page no longer checks the name of %s with nameAsSent", action)
 		}
 	}
 }
 
-// V2.5.1 review PN-5: a setM while hardUpload writes the files of a site leaves the upload without a place: the
-// sites directory in use is another, and nothing of either is replaced. The @ of the directory left was replaced,
-// and the answer said "Data uploaded".
+// A setM while hardUpload writes the files of a site leaves the upload without a place: the sites directory in use is
+// another, and nothing of either is replaced.
 func TestR251_PN5_AnUploadDuringASetMReplacesNothing(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -153,9 +146,8 @@ func TestR251_PN5_AnUploadDuringASetMReplacesNothing(t *testing.T) {
 	}
 }
 
-// V2.5.1 review SR-3: the line "login denial" of turbo.denials is written once loginFailuresMutex is released. Written
-// with it held, a disk that took long to write it held the logins of every client and the checks of the current
-// password with it (the pattern of SV-1).
+// The line "login denial" of turbo.denials is written once loginFailuresMutex is released: a slow disk would hold the
+// logins of every client and the checks of the current password.
 func TestR251_SR3_ALoginDenialLineDoesNotHoldTheLogins(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.denials", nil, 0644)
@@ -185,7 +177,7 @@ func TestR251_SR3_ALoginDenialLineDoesNotHoldTheLogins(t *testing.T) {
 	}
 	defer release()
 	finished := make(chan struct{})
-	go func() { finishLoginAttempt(last, true); close(finished) }() // Blocks the client: its line waits for the log
+	go func() { finishLoginAttempt(last, true); close(finished) }() // Its line waits for the log
 	time.Sleep(200 * time.Millisecond)
 	other := make(chan int64, 1)
 	go func() {

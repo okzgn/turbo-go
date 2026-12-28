@@ -7,9 +7,8 @@ import (
 	"testing"
 )
 
-// R6 P-08: hardUpload leaves the new public folder with the permissions of the one it replaces. It was the folder
-// MkdirTemp made, 0700: whoever could read the site besides Turbo (a backup, a deployment by its group) no longer
-// could.
+// hardUpload leaves the new public folder with the permissions of the one it replaces, not the 0700 of MkdirTemp: a
+// backup or a deployment by its group may read it.
 func TestR6_P08_HardUploadKeepsTheFolderPermissions(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)

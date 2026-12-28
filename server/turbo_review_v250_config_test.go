@@ -1,17 +1,14 @@
 package server
 
-// The tests of the findings about turbo.config and the sites directory of the review of v2.5.0: each failed before
-// its fix.
-
 import (
 	"os"
 	"strings"
 	"testing"
 )
 
-// V2.5.0 review CF-1: a key of the section of a site that is no list of a site ("? " for "?", "Preprocessors") makes
-// the file invalid, as a list written outside its section: skipped, as it was, the site lost its preprocessors
-// without a word in the log, and its scripts were served as text. A reload keeps the configuration in use.
+// A key of the section of a site that is no list of a site ("? " for "?", "Preprocessors") makes the file invalid:
+// skipped, the site would lose its preprocessors, and its scripts would be served as text. A reload keeps the
+// configuration in use.
 func TestR250_CF1_AnUnknownListMakesTheFileInvalid(t *testing.T) {
 	dir := v25ReviewCGI(t)
 	base := startServer(t)
@@ -38,13 +35,12 @@ func TestR250_CF1_AnUnknownListMakesTheFileInvalid(t *testing.T) {
 			t.Errorf("after reading the list %q: %d, source served %v; expected the configuration in use kept", key, code, strings.Contains(body, "<?php"))
 		}
 	}
-	// The same key in a subdomain's section
 	subdomain := `{"^":{"v":"2"},"localhost":{"":{},"www":{"Rewrites":{}}}}`
 	os.WriteFile(dir+"turbo.config", []byte(subdomain), 0600)
 	if _, err := parseSiteConfig(dir + "turbo.config"); err == nil {
 		t.Error("an unknown list in a subdomain's section was accepted")
 	}
-	// A file of a later schema may have lists this version doesn't know: they are ignored, with a warning
+	// A file of a later schema may have lists this version doesn't know: ignored, with a warning
 	logs := captureLog(t)
 	later := `{"^":{"v":"3"},"localhost":{"":{"+":{"x":"y"},"?":{"cgi":"` + echo + `"}}}}`
 	os.WriteFile(dir+"turbo.config", []byte(later), 0600)
@@ -54,7 +50,7 @@ func TestR250_CF1_AnUnknownListMakesTheFileInvalid(t *testing.T) {
 	if !strings.Contains(logs.String(), "a list of a site that this version doesn't know is ignored") {
 		t.Errorf("no warning for the list of a later schema: %s", logs.String())
 	}
-	// What Turbo writes, and its examples, are still valid
+	// What Turbo writes, and its examples, are valid
 	for _, example := range []string{"testdata/config/v2-example.json", "testdata/config/v1-example.json"} {
 		if _, statErr := os.Stat(example); statErr != nil {
 			continue
@@ -65,8 +61,8 @@ func TestR250_CF1_AnUnknownListMakesTheFileInvalid(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CF-1: a setting of a site, or a global one, written with a name that no setting has ("s" for "S",
-// "pa" for "PA") is reported in the log, by its name alone: it was lost without a word, and its default applied.
+// A setting of a site, or a global one, written with a name that no setting has ("s" for "S", "pa" for "PA") is
+// reported in the log, by its name alone.
 func TestR250_CF1_ASettingWithAnUnknownNameIsReported(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)

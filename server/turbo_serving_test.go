@@ -1,8 +1,5 @@
 package server
 
-// File serving, rewrites, CGI and redirects (#12, #27, #32, #41,
-// #46, #47, #48, #51).
-
 import (
 	"bytes"
 	"io"
@@ -15,7 +12,7 @@ import (
 	"time"
 )
 
-// #12: a preprocessor without an executable must not serve the source code.
+// A preprocessor without an executable must not serve the source code.
 func TestP12_PreprocessorFailOpen(t *testing.T) {
 	dir := initForTest(t)
 	exe := dir + "fake-cgi.exe"
@@ -32,7 +29,7 @@ func TestP12_PreprocessorFailOpen(t *testing.T) {
 	}
 }
 
-// #27: a failure to start the CGI answers 500 without the system error.
+// A failure to start the CGI answers 500 without the system error.
 func TestP27_CGIErrorDisclosure(t *testing.T) {
 	dir := initForTest(t)
 	exe := dir + "not-executable.txt" // It exists, but it isn't executable
@@ -48,7 +45,7 @@ func TestP27_CGIErrorDisclosure(t *testing.T) {
 	}
 }
 
-// #48: the body sent to a CGI is limited to MBB, and the CGI doesn't get Turbo's environment (TURBO_PASSWORD).
+// The body sent to a CGI is limited to MBB, and the CGI doesn't get Turbo's environment (TURBO_PASSWORD).
 func TestW_CGIBodyAndEnv(t *testing.T) {
 	t.Setenv("TURBO_PASSWORD", "test-secret")
 	cgiSite(t)
@@ -65,7 +62,6 @@ func TestW_CGIBodyAndEnv(t *testing.T) {
 	if res.StatusCode != 413 || strings.Contains(string(b), "BODY_BYTES=3145728") {
 		t.Fatalf("POST of %d bytes with MBB=%d: code=%d; expected 413 without passing the body to the CGI\n%s", len(body), maxBodySize.Load(), res.StatusCode, b)
 	}
-	// The CGI gets the variables of the CGI specification and of the temporary folder, never Turbo's own environment
 	code, output, err := get(base, "/x.cgi?a=1", nil)
 	if err != nil || code != 200 {
 		t.Fatalf("GET /x.cgi: %d %v", code, err)
@@ -75,7 +71,7 @@ func TestW_CGIBodyAndEnv(t *testing.T) {
 	}
 }
 
-// #32: QUERY_STRING without a stray "&" when the rewrite adds no query.
+// QUERY_STRING without a stray "&" when the rewrite adds no query.
 func TestW_CGIQueryString(t *testing.T) {
 	cgiSite(t)
 	base := startServer(t)
@@ -85,7 +81,7 @@ func TestW_CGIQueryString(t *testing.T) {
 	}
 }
 
-// #27: a CGI that takes longer than the timeout (WT) is cut off and doesn't keep running.
+// A CGI that takes longer than the timeout (WT) is cut off and doesn't keep running.
 func TestW_CGITimeout(t *testing.T) {
 	dir := cgiSite(t)
 	if ok, msg := defaultSettingValidators["."]["WT"]("500ms", "Admin"); !ok {
@@ -109,7 +105,7 @@ func TestW_CGITimeout(t *testing.T) {
 	}
 }
 
-// #47: with several indexes, the one served is always the same (the first one added).
+// With several indexes, the one served is always the first one added.
 func TestW_IndexPriority(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/index.cgi", []byte("x"), 0644)
@@ -138,8 +134,7 @@ func TestW_IndexPriority(t *testing.T) {
 	}
 }
 
-// #41: a wildcard subdomain is served over HTTP only once, without a redirect
-// or "superfluous WriteHeader".
+// A wildcard subdomain is served over HTTP only once, without a redirect or "superfluous WriteHeader".
 func TestW_Placeholders(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"example.com/@", 0755)
@@ -180,8 +175,8 @@ func TestW_Placeholders(t *testing.T) {
 	}
 }
 
-// #46: rewrite redirects (DP8): the exact target if it has a path or a query;
-// if it is just a domain, the original URI is appended.
+// Rewrite redirects: the exact target if it has a path or a query; if it is just a domain, the original URI is
+// appended.
 func TestW_RewriteRedirect(t *testing.T) {
 	initForTest(t)
 	for k, v := range map[string]string{"/go/": "https://dest.example", "/gp/": "https://dest.example/target", "/gq/": "https://dest.example/target?x=1"} {
@@ -206,9 +201,8 @@ func TestW_RewriteRedirect(t *testing.T) {
 	}
 }
 
-// #41: an unconfigured subdomain of an existing site is not redirected to
-// HTTPS: it answers 404. "/" is requested because "/index.html" always
-// redirects to "./" (stdlib behavior, #39).
+// An unconfigured subdomain of an existing site is not redirected to HTTPS: it answers 404. "/index.html" would
+// redirect to "./".
 func TestW_UnknownSubdomain(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -224,8 +218,7 @@ func TestW_UnknownSubdomain(t *testing.T) {
 	}
 }
 
-// Character replacements apply to the values sent to the panel, not to the
-// URIs received (the documentation says the opposite).
+// Character replacements apply to the values sent to the panel, not to the URIs received.
 func TestW_CharReplaceIncoming(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/a;b.txt", []byte("file-with-semicolon"), 0644)
@@ -239,7 +232,7 @@ func TestW_CharReplaceIncoming(t *testing.T) {
 	}
 }
 
-// #51: error responses carry nosniff.
+// Error responses carry nosniff.
 func TestW_ErrorHeaders(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -256,8 +249,7 @@ func TestW_ErrorHeaders(t *testing.T) {
 	}
 }
 
-// #12: a mode that this binary doesn't have (dx> was one, until it was implemented) is rejected when a
-// preprocessor is added.
+// A mode that this binary doesn't have is rejected when a preprocessor is added.
 func TestP12_PreprocessorDxRejected(t *testing.T) {
 	initForTest(t)
 	ok, msg := subdomainContentCheckers["?"](true, map[string]interface{}{"php": "xx>" + toolPath("cgiecho")}, false, "localhost", "")
@@ -270,8 +262,7 @@ func TestP12_PreprocessorDxRejected(t *testing.T) {
 	}
 }
 
-// #69: on a new installation, a site found in the directory has index.html
-// as its index, and "/" answers 200.
+// On a new installation, a site found in the directory has index.html as its index, and "/" answers 200.
 func TestW_NewInstallIndex(t *testing.T) {
 	dir := filepath.ToSlash(t.TempDir()) + "/"
 	resetTestState(dir)
@@ -288,9 +279,8 @@ func TestW_NewInstallIndex(t *testing.T) {
 	}
 }
 
-// #15: a rewrite whose placeholders produce ".." doesn't leave the content
-// directory: {FILE} of "/r/.." is "..", and "/{FILE}/{FILE}/x.cgi" pointed
-// to a CGI two folders above @.
+// A rewrite whose placeholders produce ".." doesn't leave the content directory: {FILE} of "/r/.." is "..", and
+// "/{FILE}/{FILE}/x.cgi" would point to a CGI two folders above @.
 func TestW_PlaceholderTraversal(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"x.cgi", []byte("x"), 0644) // Outside @
@@ -311,13 +301,13 @@ func TestW_PlaceholderTraversal(t *testing.T) {
 	}
 }
 
-// §5.2 (DP10): the indexes of a turbo.config in schema 1 take the order of the
-// file; they are saved with their position, and a reload keeps the order.
+// The indexes of a turbo.config in schema 1 take the order of the file; they are saved with their position, and a
+// reload keeps the order (§5.2).
 func TestC_IndexOrderMigration(t *testing.T) {
 	dir := initForTest(t)
 	names := []string{"z.html", "a.html", "m.html", "b.html", "y.html"}
 	cfg := `{"localhost":{"":{"-":{"z.html":"","a.html":"","m.html":"","b.html":"","y.html":""}}}}`
-	resetSettings() // As at startup: the site doesn't exist yet when turbo.config is read
+	resetSettings() // The site doesn't exist yet when turbo.config is read
 	loadConfig(t, dir, cfg)
 	check := func(when string) {
 		t.Helper()
@@ -329,7 +319,7 @@ func TestC_IndexOrderMigration(t *testing.T) {
 		}
 	}
 	check("after migrating")
-	saveDefaultConfig() // It takes the locks itself (T20)
+	saveDefaultConfig()
 	raw := savedConfig(t, dir)
 	indexes := raw["localhost"][""].(map[string]interface{})["-"].(map[string]interface{})
 	for i, n := range names {
@@ -342,9 +332,8 @@ func TestC_IndexOrderMigration(t *testing.T) {
 	check("after reloading")
 }
 
-// #12: read from turbo.config, a preprocessor without an executable or with a mode it doesn't have (xx>)
-// doesn't let the source code be served, doesn't keep the others from loading
-// and isn't lost when saving.
+// Read from turbo.config, a preprocessor without an executable or with a mode it doesn't have (xx>) doesn't let the
+// source code be served, doesn't keep the others from loading and isn't lost when saving.
 func TestP12_PreprocessorFailClosedFromConfig(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/a.php", []byte("<?php $secret = 'key'; ?>"), 0644)
@@ -362,15 +351,14 @@ func TestP12_PreprocessorFailClosedFromConfig(t *testing.T) {
 	if code, body, _ := get(base, "/x.cgi", nil); code != 200 || !strings.Contains(body, "QUERY_STRING") {
 		t.Errorf("the valid preprocessor was not loaded: %d %q", code, body)
 	}
-	saveDefaultConfig() // It takes the locks itself (T20)
+	saveDefaultConfig()
 	pre := savedConfig(t, dir)["localhost"][""].(map[string]interface{})["?"].(map[string]interface{})
 	if pre["php"] == nil || pre["dx"] == nil {
 		t.Errorf("saved preprocessors: %v; expected php and dx", pre)
 	}
 }
 
-// T1.3 review: the site's headers go on the files served, not on the 404s
-// (a long Cache-Control would make a cache keep the 404).
+// The site's headers go on the files served, not on the 404s (a long Cache-Control would make a cache keep the 404).
 func TestW_SiteHeadersNotOn404(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()

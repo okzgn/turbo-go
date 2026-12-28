@@ -1,6 +1,6 @@
 package server
 
-// Review of v2.5.5: the seconds that a 429 tells in Retry-After are the ones that there are to wait (I27).
+// The Retry-After of a 429 is the time that there is to wait.
 
 import (
 	"fmt"
@@ -10,10 +10,8 @@ import (
 	"time"
 )
 
-// I27: with a window (CIS) longer than the 5 s of a block, an IP that has used up its CII is told to wait until the next
-// window. It was told those 5 s: the request after them was refused again and blocked it for 5 s more, which could go
-// into the new window. The block is still of 5 s, so an IP that comes back before its time gets an answer, not its
-// connection closed. With the default limits nothing changes.
+// With a window (CIS) longer than the 5 s of a block, an IP that has used up its CII is told to wait until the next
+// window. The block is still of 5 s: an IP that comes back before its time gets an answer, not its connection closed.
 func TestR255_I27_AWindowLongerThanTheBlock(t *testing.T) {
 	type moment struct {
 		after  time.Duration // Since its first request
@@ -77,8 +75,8 @@ func TestR255_I27_AWindowLongerThanTheBlock(t *testing.T) {
 	}
 }
 
-// I27: whatever the limits are, also changed from the panel halfway through a count, an IP that waits what Retry-After
-// says gets through, and one that waits a second less doesn't.
+// Whatever the limits are, also changed from the panel halfway through a count, an IP that waits what Retry-After says
+// gets through, and one that waits a second less doesn't.
 func TestR255_I27_WhoWaitsWhatItSaysGetsThrough(t *testing.T) {
 	initForTest(t)
 	r250KeepLimits(t)
@@ -97,7 +95,7 @@ func TestR255_I27_WhoWaitsWhatItSaysGetsThrough(t *testing.T) {
 		client, changed := clientOf(fmt.Sprintf("198.51.%d.%d", i>>8, i&255)), false
 		for range 8 {
 			for range random.Int64N(2*serverRequestLimits.CII.Load() + 2) {
-				refused, wait := perIPRejected(client, true)
+				refused, wait := perIPRejected(client)
 				if !refused {
 					continue
 				}
@@ -105,7 +103,7 @@ func TestR255_I27_WhoWaitsWhatItSaysGetsThrough(t *testing.T) {
 				passes := func(seconds int64) bool { // That many seconds later, without touching what it has counted
 					now, blockedUntil, windowStart, requestCount := *clock, entry.blockedUntil, entry.windowStart, entry.requestCount
 					*clock += seconds * int64(time.Second)
-					refused, _ := perIPRejected(client, true)
+					refused, _ := perIPRejected(client)
 					*clock, entry.blockedUntil, entry.windowStart, entry.requestCount = now, blockedUntil, windowStart, requestCount
 					return !refused
 				}
@@ -132,7 +130,7 @@ func TestR255_I27_WhoWaitsWhatItSaysGetsThrough(t *testing.T) {
 	}
 }
 
-// I27: a block under way when its limits are taken off (0, which counts as none) has only its own end to wait for.
+// A block under way when its limits are taken off (0) has only its own end to wait for.
 func TestR255_I27_ABlockWithoutLimits(t *testing.T) {
 	initForTest(t)
 	r250KeepLimits(t)
@@ -140,27 +138,27 @@ func TestR255_I27_ABlockWithoutLimits(t *testing.T) {
 	serverRequestLimits.CIS.Store(int64(50 * time.Second))
 	serverRequestLimits.CII.Store(1000)
 	for range 1000 {
-		perIPRejected(client, true)
+		perIPRejected(client)
 	}
-	if refused, wait := perIPRejected(client, true); !refused || wait != 50 {
+	if refused, wait := perIPRejected(client); !refused || wait != 50 {
 		t.Fatalf("one over the limit: refused %v, %d s to wait; expected true and 50", refused, wait)
 	}
 	*clock += int64(2 * time.Second)
 	for _, limits := range [][2]int64{{0, 1000}, {int64(50 * time.Second), 0}, {0, 0}} {
 		serverRequestLimits.CIS.Store(limits[0])
 		serverRequestLimits.CII.Store(limits[1])
-		if refused, wait := perIPRejected(client, true); !refused || wait != 3 {
+		if refused, wait := perIPRejected(client); !refused || wait != 3 {
 			t.Errorf("CIS %v and CII %d, 2 s after the block began: refused %v, %d s to wait; expected true and 3", time.Duration(limits[0]), limits[1], refused, wait)
 		}
 	}
 	*clock += int64(3 * time.Second)
-	if refused, wait := perIPRejected(client, true); refused {
+	if refused, wait := perIPRejected(client); refused {
 		t.Errorf("without limits, once the block has ended: refused, %d s to wait", wait)
 	}
 }
 
-// I27: the logins of an IPv6 address may be blocked twice, for the failures of its /64 and for those of its /48. It was
-// told what was left of the block of its /64, and once it ended the one of its /48 refused its login; now, the longer one.
+// The logins of an IPv6 address may be blocked for the failures of its /64 and for those of its /48: Retry-After is the
+// longer one.
 func TestR255_I27_BothBlocksOfALogin(t *testing.T) {
 	initForTest(t)
 	password := useTestPassword(t)

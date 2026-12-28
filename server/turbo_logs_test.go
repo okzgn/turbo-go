@@ -1,9 +1,5 @@
 package server
 
-// T34 (N41, I6, I7): a log rotated by renaming is opened again, fields with
-// spaces don't break the lines, and a missing preprocessor doesn't fill the
-// log.
-
 import (
 	"os"
 	"strings"
@@ -33,8 +29,7 @@ func TestN41_LogRotationDetected(t *testing.T) {
 	}
 }
 
-// N41: with the file open, a rename (on Unix) is detected in the next check
-// and the new file is opened.
+// With the file open, a rename (on Unix) is detected in the next check and the new file is opened.
 func TestN41_RenamedWhileOpen(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
@@ -53,7 +48,7 @@ func TestN41_RenamedWhileOpen(t *testing.T) {
 	}
 }
 
-// I6: a field with spaces or control characters goes in quotes.
+// A field with spaces or control characters goes in quotes.
 func TestI06_LogFieldsQuoted(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
@@ -71,8 +66,7 @@ func TestI06_LogFieldsQuoted(t *testing.T) {
 	}
 }
 
-// I7: 100 requests to an extension whose preprocessor does not exist leave a
-// single line in the log.
+// 100 requests to an extension whose preprocessor does not exist leave a single line in the log.
 func TestI07_MissingPreprocessorLoggedOnce(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.php", []byte("<?php"), 0644)
@@ -91,13 +85,12 @@ func TestI07_MissingPreprocessorLoggedOnce(t *testing.T) {
 	}
 }
 
-// N110: a log that is there but can't be opened (another owner after a rotation, permissions, a folder with its
-// name) is warned about, once while the error is the same, instead of failing without a word; once it can be
-// opened, it is used.
+// A log that is there but can't be opened (another owner after a rotation, permissions, a folder with its name) is
+// warned about, once while the error is the same; once it can be opened, it is used.
 func TestN110_LogThatCannotBeOpenedIsWarned(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
-	if err := os.Mkdir(dir+"turbo.visits", 0755); err != nil { // There, but not a file it can open
+	if err := os.Mkdir(dir+"turbo.visits", 0755); err != nil {
 		t.Fatal(err)
 	}
 	refreshLogFiles(dir)
@@ -113,8 +106,8 @@ func TestN110_LogThatCannotBeOpenedIsWarned(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S5: a field with a C1 control character, a Unicode line separator or invalid UTF-8 is written
-// quoted and escaped, as one with an ASCII control character; other characters go as they are.
+// A field with a C1 control character, a Unicode line separator or invalid UTF-8 is written quoted and escaped, as one
+// with an ASCII control character; other characters go as they are.
 func TestRL_S5_LogFieldQuotesWhatDoesNotPrint(t *testing.T) {
 	for field, quoted := range map[string]bool{
 		"/a\u0085b": true, "/a b": true, "/a\x9bb": true, "/a\xffb": true, "/a b": true, "/a\tb": true,
@@ -126,8 +119,7 @@ func TestRL_S5_LogFieldQuotesWhatDoesNotPrint(t *testing.T) {
 	}
 }
 
-// R6 O-1: a request writes no line, and waits for no lock, for a log that isn't open; once it is open, every line
-// reaches it, and once closed, none.
+// A request writes no line, and waits for no lock, for a log that isn't open.
 func TestR6_O1_NoLogLineWithoutALog(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)

@@ -1,5 +1,5 @@
 /dist/
-# What Turbo creates when it runs in the repository root
+# What Turbo creates when it runs here
 /turbo.config
 /turbo.config.*
 turbo.certificates/
@@ -7,7 +7,7 @@ turbo.panel/
 *.pem
 turbo.visits*
 turbo.denials*
-# The binary built in the root: go build . leaves turbo or turbo.exe, and the examples of the README turbo-<os>-<arch>
+# The binary
 /turbo
 /turbo.exe
 /turbo-*

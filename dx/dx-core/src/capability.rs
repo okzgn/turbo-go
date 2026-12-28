@@ -1,11 +1,8 @@
-//! Capabilities: the accesses a script may get (files, a database, the network...), which Turbo grants for each
-//! request.
+//! Capabilities: the accesses that a script may get (files, a database, the network...).
 //!
-//! A capability deals only in [`Value`]: it doesn't know the engine that exposes it, so one written once serves every
-//! engine. An engine only converts between `Value` and the types of its language, and exposes what [`Granted`] holds: it
-//! doesn't know any capability. A worker is built with the capabilities it can offer ([`Capabilities`]); each request
-//! gets only those Turbo named in its pair `DX_GRANTS`, none when it names none. A client can't name them: its headers
-//! reach a worker as `HTTP_*` pairs.
+//! One deals only in [`Value`], so it serves every engine, and an engine exposes what [`Granted`] holds without knowing
+//! it. A worker offers its [`Capabilities`], and each request gets only those that Turbo names in its pair `DX_GRANTS`,
+//! which a client can't send: its headers arrive as `HTTP_*`.
 
 use crate::protocol::Request;
 use std::cell::RefCell;
@@ -13,7 +10,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Instant;
 
-/// A value that crosses between a script and a capability: what every language has.
+/// A value that crosses between a script and a capability.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Nil,
@@ -23,7 +20,7 @@ pub enum Value {
     /// A text, or any bytes.
     Bytes(Vec<u8>),
     List(Vec<Value>),
-    /// Pairs in the order they were made; a key is not repeated.
+    /// Pairs in their order, without repeated keys.
     Map(Vec<(Value, Value)>),
 }
 
@@ -60,10 +57,10 @@ impl Value {
     }
 }
 
-/// Why a call to a capability failed: the engine raises it as an error of the script.
+/// Why a call failed: the engine raises it as an error of the script.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CapError {
-    /// The capability, or the function, isn't granted to this request (or doesn't exist).
+    /// The capability or the function doesn't exist, or isn't granted to this request.
     Denied(String),
     /// The arguments aren't what the function takes.
     Arguments(String),
@@ -86,7 +83,7 @@ impl fmt::Display for CapError {
 
 impl std::error::Error for CapError {}
 
-/// What a call knows of the request that makes it: what a capability needs to limit itself to it.
+/// What a call knows of its request.
 pub struct Call<'a> {
     request: &'a Request,
 }
@@ -96,18 +93,18 @@ impl<'a> Call<'a> {
         self.request
     }
 
-    /// The folder of the site (`DOCUMENT_ROOT`): a capability with files keeps to it.
+    /// The folder of the site: a capability with files keeps to it.
     pub fn document_root(&self) -> Option<&'a Path> {
         let root = std::str::from_utf8(self.request.get("DOCUMENT_ROOT")?).ok()?;
         (!root.is_empty()).then(|| Path::new(root))
     }
 
-    /// When Turbo gives up the request: a capability that waits gives up before.
+    /// When Turbo gives up the request: a capability that waits must give up before.
     pub fn deadline(&self) -> Option<Instant> {
         self.request.deadline()
     }
 
-    /// `CapError::Timeout` if the time of the request is over.
+    /// `CapError::Timeout` if the time is over.
     pub fn check_time(&self) -> Result<(), CapError> {
         match self.deadline() {
             Some(deadline) if Instant::now() >= deadline => Err(CapError::Timeout),
@@ -118,28 +115,27 @@ impl<'a> Call<'a> {
 
 /// An access that a script may get: "kv", "fs", "http"...
 pub trait Capability {
-    /// Its name: what Turbo grants, and what a script sees (in Lua, `turbox.<name>.<function>`). Lower-case letters,
-    /// digits and `_`, starting with a letter.
+    /// What Turbo grants and a script sees (in Lua, `turbox.<name>.<function>`): lower-case letters, digits and `_`,
+    /// starting with a letter.
     fn name(&self) -> &'static str;
 
-    /// Its functions, by name; a call names one by its index in this list.
+    /// Its functions: a call names one by its index in this list.
     fn functions(&self) -> &'static [&'static str];
 
     /// Runs a function for a script.
     fn call(&mut self, function: usize, call: &Call, args: &[Value]) -> Result<Value, CapError>;
 
-    /// After each request it was granted to, whatever happened: it drops what is for one request only (a worker may
-    /// serve another site next).
+    /// After each request, whatever happened: it drops what is for that request only.
     fn end_request(&mut self) {}
 }
 
-/// The capabilities a worker can offer, of which Turbo grants some to each request.
+/// The capabilities that a worker can offer.
 #[derive(Default)]
 pub struct Capabilities {
     list: Vec<Entry>,
 }
 
-/// A capability with its name and functions, read once: finding one never borrows it.
+/// A capability with its name and functions, read once.
 struct Entry {
     name: &'static str,
     functions: &'static [&'static str],
@@ -147,13 +143,12 @@ struct Entry {
 }
 
 impl Capabilities {
-    /// No capability: a script gets nothing but its language.
+    /// None.
     pub fn none() -> Capabilities {
         Capabilities::default()
     }
 
-    /// Adds a capability. Panics on a name that isn't valid or that is already there: that is a mistake of whoever
-    /// builds the worker, found when it starts.
+    /// Adds a capability. Panics on a name that isn't valid or is repeated.
     pub fn with<C: Capability + 'static>(mut self, capability: C) -> Capabilities {
         let name = capability.name();
         let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -169,7 +164,7 @@ impl Capabilities {
         self.list.iter().map(|e| e.name).collect()
     }
 
-    /// The capabilities granted to a request: those of its pair `DX_GRANTS` that the worker has.
+    /// Those of the pair `DX_GRANTS` that the worker has.
     pub fn grant<'a>(&'a self, request: &'a Request) -> Granted<'a> {
         let names = request.grants();
         let list = self.list.iter().filter(|e| names.contains(&e.name)).collect();
@@ -177,15 +172,15 @@ impl Capabilities {
     }
 }
 
-/// The capabilities granted to one request: the only ones an engine may expose to its script. When it is dropped,
-/// each one ends the request.
+/// The capabilities granted to a request: the only ones that an engine may expose. When it is dropped, each one ends
+/// the request.
 pub struct Granted<'a> {
     request: &'a Request,
     list: Vec<&'a Entry>,
 }
 
 impl<'a> Granted<'a> {
-    /// Nothing granted.
+    /// None.
     pub fn none(request: &'a Request) -> Granted<'a> {
         Granted { request, list: Vec::new() }
     }
@@ -225,7 +220,7 @@ mod tests {
     use super::*;
     use std::rc::Rc;
 
-    /// A capability for the tests: it counts calls and remembers until the request ends.
+    /// It counts calls and remembers until the request ends.
     struct Probe {
         calls: Rc<RefCell<Vec<String>>>,
         kept: Option<Value>,

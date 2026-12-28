@@ -1,8 +1,6 @@
 package server
 
-// Review of v2.5.5: the answer of a script and what it says of itself. Its Content-Length (M4), the body of a status
-// that has none (B26), an answer, or the body of a request, that can't be read back from its temporary file (B25), when
-// its headers reach its client (B27), and what is cut of the answers when Turbo has no temporary files (B28).
+// The answer of a script and what it says of itself.
 
 import (
 	"bufio"
@@ -30,11 +28,10 @@ import (
 	"turbo/customNetHttp"
 )
 
-// r255Written is an answer as its script writes it.
 type r255Written struct {
-	status int    // 0: it says none, which is a 200
-	length string // The Content-Length that it declares; "", none
-	body   int    // The bytes of body that it writes
+	status int    // 0: none, which is a 200
+	length string // Declared Content-Length, or ""
+	body   int
 }
 
 // r255ScriptsSite makes localhost run its .cgi with cgiecho and its .dx with dxecho, and starts the servers of Turbo.
@@ -58,7 +55,7 @@ func r255ScriptsSite(t *testing.T) (string, map[string]r255Server) {
 	return dir, r255Servers(t)
 }
 
-// r255Script writes a script of a mode (cgi or dx) that answers as written says, and returns what to ask for.
+// r255Script writes a script of a mode (cgi or dx) that answers as written says, and returns its path.
 func r255Script(t *testing.T, dir string, mode string, name string, written r255Written) string {
 	t.Helper()
 	text, path := "the script", "/"+name+"."+mode
@@ -91,7 +88,7 @@ func r255Script(t *testing.T, dir string, mode string, name string, written r255
 	return path
 }
 
-// r255ErrorLines is where the lines of the errors of the CGIs go until the test ends.
+// r255ErrorLines collects the errors of the CGIs until the test ends.
 func r255ErrorLines(t *testing.T) *syncBuffer {
 	t.Helper()
 	lines := &syncBuffer{}
@@ -114,9 +111,8 @@ func r255Get(server r255Server, method string, path string) (response *http.Resp
 	return response, string(text), opened, err
 }
 
-// M4: an answer has the bytes that its Content-Length declares, however many more its script writes, and its connection
-// goes on. Over HTTP/1 the write that went beyond was refused whole, with what did fit of it: a short answer came empty,
-// and a long one without its last piece. Over HTTP/2 the first ones went out, beyond what was declared.
+// An answer has the bytes that its Content-Length declares, however many more its script writes, and its connection
+// goes on.
 func TestR255_M4_WhatIsDeclaredIsWhatIsSent(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	lines := r255ErrorLines(t)
@@ -168,7 +164,6 @@ func TestR255_M4_WhatIsDeclaredIsWhatIsSent(t *testing.T) {
 	}
 }
 
-// r255Client is a client of an output that takes everything.
 type r255Client struct {
 	header customNetHttp.Header
 	status int
@@ -184,7 +179,7 @@ func (client *r255Client) Write(p []byte) (int, error) {
 	return client.body.Write(p)
 }
 
-// M4: whatever the pieces that a script writes its answer in, what goes out is its beginning, and every write is taken.
+// Whatever the pieces that a script writes its answer in, what goes out is its beginning, and every write is taken.
 func TestR255_M4_InWhateverPieces(t *testing.T) {
 	const text = "0123456789ab"
 	for _, status := range []int{200, 204, 304, 404} {
@@ -222,11 +217,11 @@ func TestR255_M4_InWhateverPieces(t *testing.T) {
 // r255Stream is an answer as it came over HTTP/2.
 type r255Stream struct {
 	fields map[string]string
-	data   int    // Its bytes of body
+	data   int
 	end    string // "whole", or how it was cut
 }
 
-// r255Streams asks for some paths of localhost over one HTTP/2 connection, all at once, and returns their answers.
+// r255Streams asks for paths of localhost over one HTTP/2 connection, all at once.
 func r255Streams(t *testing.T, server r255Server, paths ...string) []*r255Stream {
 	t.Helper()
 	h := dialH2(t, strings.TrimPrefix(server.base, "https://"))
@@ -283,9 +278,8 @@ func r255Streams(t *testing.T, server r255Server, paths ...string) []*r255Stream
 	return answers
 }
 
-// M4: over HTTP/2, no answer that ends well has another length than the one it declares: a client that counts (nghttp2:
-// curl, and what is made with it) takes it for a broken server, and closes the connection with every other request that
-// it had there. One that is shorter is cut alone.
+// Over HTTP/2, an answer that ends well has the length that it declares, and a shorter one is cut alone: clients that
+// count (curl) close the connection otherwise, with its other requests.
 func TestR255_M4_OneAnswerDoesNotEndTheOthers(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	tests := []struct {
@@ -328,7 +322,7 @@ func TestR255_M4_OneAnswerDoesNotEndTheOthers(t *testing.T) {
 	}
 }
 
-// M4: an answer shorter than what it declares reaches its client as far as it goes, and is seen cut.
+// An answer shorter than what it declares reaches its client as far as it goes, and is seen cut.
 func TestR255_M4_AShorterAnswerIsSeenCut(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	for protocol, server := range servers {
@@ -348,9 +342,7 @@ func TestR255_M4_AShorterAnswerIsSeenCut(t *testing.T) {
 	}
 }
 
-// M4: the log says which script writes another length than the one it declares, once a minute for each one. It said nothing
-// of it, or spoke of a copy error without a name, neither when its answer came cut nor when it broke the connection of its
-// client.
+// The log says which script writes another length than the one it declares, once a minute for each.
 func TestR255_M4_TheScriptIsInTheLog(t *testing.T) {
 	logs := captureLog(t)
 	dir, servers := r255ScriptsSite(t)
@@ -376,7 +368,7 @@ func TestR255_M4_TheScriptIsInTheLog(t *testing.T) {
 			for range 2 {
 				for _, server := range servers {
 					r255Get(server, test.method, path)
-					if runtime.GOOS == "windows" { // The same script
+					if runtime.GOOS == "windows" {
 						r255Get(server, test.method, strings.Replace(path, test.name, strings.ToUpper(test.name), 1))
 					}
 				}
@@ -400,8 +392,7 @@ func TestR255_M4_TheScriptIsInTheLog(t *testing.T) {
 	}
 }
 
-// B26, and M4: a CGI whose answer takes no more of what it writes goes on to its end. It was killed at its next write: one
-// that answered 204 at once, and went on with its work, left it halfway, and who called it saw a good answer.
+// A CGI whose answer takes no more of what it writes goes on to its end.
 func TestR255_B26_TheScriptGoesOnToItsEnd(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	lines := r255ErrorLines(t)
@@ -443,8 +434,7 @@ func TestR255_B26_TheScriptGoesOnToItsEnd(t *testing.T) {
 	}
 }
 
-// B26: with a status that has no body, what a script writes of one is read and dropped, in both modes, and nothing says
-// that there was one; the worker of the mode dx is kept.
+// What a script writes after a status without a body is dropped without an error; the worker of the mode dx is kept.
 func TestR255_B26_AStatusWithoutABody(t *testing.T) {
 	_, servers := r255ScriptsSite(t)
 	lines := r255ErrorLines(t)
@@ -492,10 +482,10 @@ func r255Unreadable(folder string) func(string) (*os.File, error) {
 	}
 }
 
-// B25: an answer whose temporary file can't be read back is cut there, and the log says why. The rest of it was dropped,
-// and it ended as if it were whole, with a 200 that a cache could keep; with a file cut short, it never ended.
+// An answer whose temporary file can't be read back is cut there, so that no cache takes it for whole, and the log says
+// why.
 func TestR255_B25_AnAnswerThatCantBeReadBackIsCut(t *testing.T) {
-	const size = 16 << 20 // More than what a client that doesn't read takes meanwhile
+	const size = 16 << 20 // More than what a client that doesn't read takes
 	_, servers := r255ScriptsSite(t)
 	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 64 << 10, budget: 64 << 20, fileMax: 256 << 20, fileBudget: 1 << 30})
 	var mutex sync.Mutex
@@ -531,7 +521,7 @@ func TestR255_B25_AnAnswerThatCantBeReadBackIsCut(t *testing.T) {
 			t.Errorf("%s: the scripts go on", what)
 		}
 		mutex.Lock()
-		for _, file := range files { // The answers are written, and most of each one waits there
+		for _, file := range files {
 			if info, err := file.Stat(); err == nil {
 				_ = file.Truncate(info.Size() / 3)
 			}
@@ -557,9 +547,8 @@ func TestR255_B25_AnAnswerThatCantBeReadBackIsCut(t *testing.T) {
 	checkCGIOutputsEnded(t)
 }
 
-// B25: a script never takes a part of the body of its request for the whole of it, when the temporary file of that body
-// can't be read to its end: it is ended, and its client gets a 500, or sees the answer that had started cut. A CGI saw its
-// input end, with the CONTENT_LENGTH of the whole, and answered as if it had it.
+// If the temporary file of a request's body can't be read to its end, its script is ended, so that it doesn't take a
+// part for the whole: the client gets a 500, or sees the answer cut if it had started.
 func TestR255_B25_AScriptDoesNotTakeAPartOfABodyForAllOfIt(t *testing.T) {
 	const size = 2 << 20 // More than what is kept in memory
 	_, servers := r255ScriptsSite(t)
@@ -584,7 +573,7 @@ func TestR255_B25_AScriptDoesNotTakeAPartOfABodyForAllOfIt(t *testing.T) {
 			{what: "a CGI", path: "/x.cgi?sleep=500&" + mark(what), body: r255Pieces(size/len(r255Piece), 0), length: true},
 			{what: "a CGI whose answer has started", path: "/x.cgi?early=1&sleep=500&" + mark(what+" early"), body: r255Pieces(size/len(r255Piece), 0), length: true},
 		}
-		if what == "unreadable" { // A worker gets a body at once: it would be before the file was cut
+		if what == "unreadable" { // A worker gets the body before the file is cut
 			requests = append(requests, r255Request{what: "a worker", path: "/x.dx?echo=body", body: r255Pieces(size/len(r255Piece), 0), length: true})
 		}
 		for _, answer := range r255Ask(servers, requests...) {
@@ -605,7 +594,7 @@ func TestR255_B25_AScriptDoesNotTakeAPartOfABodyForAllOfIt(t *testing.T) {
 	}
 }
 
-// B25: a CGI that doesn't read the body of its request, or not all of it, goes on as it was.
+// A CGI that reads its request's body in part, or not at all, answers as usual.
 func TestR255_B25_ABodyThatIsNotRead(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	lines := r255ErrorLines(t)
@@ -624,7 +613,7 @@ func TestR255_B25_ABodyThatIsNotRead(t *testing.T) {
 	}
 }
 
-// r255ManyScripts lets the scripts of a test run at the same time, however few processors there are.
+// r255ManyScripts lets the scripts run at the same time, however few processors there are.
 func r255ManyScripts(t *testing.T) {
 	t.Helper()
 	previous := cgiProcesses.Load()
@@ -632,11 +621,10 @@ func r255ManyScripts(t *testing.T) {
 	t.Cleanup(func() { cgiProcesses.Store(previous) })
 }
 
-// B27: the headers of a script that goes on, and has nothing of its body yet, reach its client, which waits for it. They
-// went out with the first byte of the body: the open event of an EventSource, or the answer of a fetch(), waited for the
-// first data, and a client that gives an answer some time to start could give up.
+// The headers of a script that goes on reach its client before there is a body: the open event of an EventSource
+// doesn't wait for data.
 func TestR255_B27_TheHeadersGoAheadOfTheBody(t *testing.T) {
-	const silence = 1500 * time.Millisecond // Of the script, between its headers and its body
+	const silence = 1500 * time.Millisecond
 	r255ManyScripts(t)
 	dir, servers := r255ScriptsSite(t)
 	then := fmt.Sprintf("&again=1&every=%d", silence.Milliseconds())
@@ -685,9 +673,8 @@ func TestR255_B27_TheHeadersGoAheadOfTheBody(t *testing.T) {
 	group.Wait()
 }
 
-// B27: an answer that is its headers alone, or that sends its client elsewhere, goes out when its script ends, as it did.
-// Its client leaves with them, and a script ends when its client goes away: one that answers at once and goes on with its
-// work would be ended halfway.
+// An answer that is its headers alone, or a redirection, goes out when its script ends: the client leaves with them,
+// which would end a script that still works.
 func TestR255_B27_AnAnswerWithoutABodyWaitsForItsScript(t *testing.T) {
 	r255ManyScripts(t)
 	dir, servers := r255ScriptsSite(t)
@@ -726,7 +713,7 @@ func TestR255_B27_AnAnswerWithoutABodyWaitsForItsScript(t *testing.T) {
 					t.Errorf("%s: %v", what, err)
 					return
 				}
-				response.Body.Close() // It has what it asked for, and leaves
+				response.Body.Close()
 				transport.CloseIdleConnections()
 				if response.StatusCode != test.status {
 					t.Errorf("%s: %d; expected %d", what, response.StatusCode, test.status)
@@ -743,8 +730,7 @@ func TestR255_B27_AnAnswerWithoutABodyWaitsForItsScript(t *testing.T) {
 	}
 }
 
-// B27: when a script doesn't say the type of its answer, the server does, by the first bytes of its body: the headers wait
-// for them, as they did.
+// If a script doesn't say the type of its answer, the headers wait for the first bytes of the body, which tell it.
 func TestR255_B27_TheTypeThatTheBodyTells(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	if err := os.WriteFile(dir+"localhost/@/untyped.cgi", []byte("Status: 200\r\n\r\n"), 0644); err != nil {
@@ -758,8 +744,8 @@ func TestR255_B27_TheTypeThatTheBodyTells(t *testing.T) {
 	}
 }
 
-// B27: an answer cut before its body (its script ran out of time) doesn't look whole to its client. Over HTTP/1.0 nothing
-// would tell it, with the headers there: none of it goes out, as before.
+// An answer cut before its body doesn't look whole to its client. Over HTTP/1.0 the headers alone would: none of it
+// goes out.
 func TestR255_B27_CutBeforeItsBody(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	r255ErrorLines(t)
@@ -782,8 +768,8 @@ func TestR255_B27_CutBeforeItsBody(t *testing.T) {
 	}
 }
 
-// B27: only what a script that goes on has written is flushed. One that ends soon after its headers goes out whole, with
-// its length; one that is silent after them has them flushed once, and then all that it writes at once.
+// Only a script that goes on is flushed: once if it is silent after its headers, and then all that it writes at once.
+// One that ends soon goes out whole, with its length.
 func TestR255_B27_OnlyAScriptThatGoesOnIsFlushed(t *testing.T) {
 	answer := func() (*flushRecorder, *cgiOutput) {
 		client := &flushRecorder{header: customNetHttp.Header{"Content-Type": {"text/event-stream"}}}
@@ -793,7 +779,7 @@ func TestR255_B27_OnlyAScriptThatGoesOnIsFlushed(t *testing.T) {
 		return client, output
 	}
 	client, output := answer()
-	if err := output.finish(); err != nil { // It ends at once
+	if err := output.finish(); err != nil {
 		t.Error(err)
 	}
 	time.Sleep(3 * cgiQuietFlushDelay)
@@ -817,8 +803,8 @@ func TestR255_B27_OnlyAScriptThatGoesOnIsFlushed(t *testing.T) {
 	checkCGIOutputsEnded(t)
 }
 
-// r255NoFiles are the ways in which Turbo has no temporary files: none can be made (its temporary folder isn't there), or
-// none can be written (it is full).
+// r255NoFiles are the ways to have no temporary files: none can be made (no folder), or none can be written (it is
+// full).
 func r255NoFiles(t *testing.T) map[string]func(string) (*os.File, error) {
 	t.Helper()
 	full := filepath.Join(t.TempDir(), "full")
@@ -827,12 +813,11 @@ func r255NoFiles(t *testing.T) map[string]func(string) (*os.File, error) {
 	}
 	return map[string]func(string) (*os.File, error){
 		"none can be made":    func(string) (*os.File, error) { return nil, errors.New("no temporary folder") },
-		"none can be written": func(string) (*os.File, error) { return os.Open(full) }, // To read it
+		"none can be written": func(string) (*os.File, error) { return os.Open(full) }, // Open only to read
 	}
 }
 
-// r255Slots lets n scripts run at the same time, until the test ends. After r255ScriptsSite, which sets every setting to
-// its default.
+// r255Slots lets n scripts run at the same time until the test ends. After r255ScriptsSite, which resets every setting.
 func r255Slots(t *testing.T, n int64) {
 	t.Helper()
 	previous := cgiProcesses.Load()
@@ -840,8 +825,7 @@ func r255Slots(t *testing.T, n int64) {
 	t.Cleanup(func() { cgiProcesses.Store(previous) })
 }
 
-// r255Large is what to ask a script of a mode for an answer of 16 MiB: more than what goes out to a client that doesn't
-// read it.
+// r255Large is the path of a 16 MiB answer of a mode: more than what goes out to a client that doesn't read it.
 func r255Large(mode string) string {
 	if mode == "dx" {
 		return "/x.dx?chunks=16&size=1048576"
@@ -849,9 +833,8 @@ func r255Large(mode string) string {
 	return "/x.cgi?big=16777216"
 }
 
-// B28: without temporary files (the temporary folder is full, or isn't there), a script waits for its client from the
-// first megabyte on, whatever that client does: its answers go on while there are slots for all. Those beyond a quarter of
-// the slots were cut, however fast their client read and though the other slots were free.
+// Without temporary files, a script waits for its client from the first megabyte on, and no answer is cut while there
+// are slots for all.
 func TestR255_B28_WithoutTemporaryFilesNoAnswerIsCut(t *testing.T) {
 	_, servers := r255ScriptsSite(t)
 	r255Slots(t, 16) // Four CGIs of a client may wait for it when it is over its limits
@@ -874,7 +857,7 @@ func TestR255_B28_WithoutTemporaryFilesNoAnswerIsCut(t *testing.T) {
 				}
 			}
 		}
-		if !eventually(10*time.Second, func() bool { return shareOf("127.0.0.1").waiting == 8 }) { // It has read nothing of them
+		if !eventually(10*time.Second, func() bool { return shareOf("127.0.0.1").waiting == 8 }) {
 			t.Errorf("%s: %d scripts wait for their client; expected the 8 of its answers", what, shareOf("127.0.0.1").waiting)
 		}
 		var group sync.WaitGroup
@@ -900,7 +883,6 @@ type r255Unread struct {
 	net.Conn
 }
 
-// r255AskUnread asks the server at base for path of localhost, and reads nothing.
 func r255AskUnread(t *testing.T, base string, path string) r255Unread {
 	t.Helper()
 	connection, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
@@ -912,7 +894,6 @@ func r255AskUnread(t *testing.T, base string, path string) r255Unread {
 	return r255Unread{connection}
 }
 
-// rest reads the answer to its end, and returns how many bytes of body it had.
 func (unread r255Unread) rest() (int64, error) {
 	_ = unread.SetDeadline(time.Now().Add(30 * time.Second))
 	response, err := http.ReadResponse(bufio.NewReader(unread), nil)
@@ -923,13 +904,12 @@ func (unread r255Unread) rest() (int64, error) {
 	return io.Copy(io.Discard, response.Body)
 }
 
-// B28: without temporary files, a client that doesn't read can't keep every slot: a request that waits for one gets that
-// of the answer that has waited the longest, of a client with more of them than its share, which is cut. The log says why
-// in both modes: it blamed the client, and said nothing of a worker's answer. That answer isn't always the first one: some
-// systems (the CI's Windows) take a bit more of one that no one reads, now and then, and it waits since then.
+// Without temporary files, a client that doesn't read can't keep every slot: a request that needs one gets that of the
+// longest waiting answer of a client over its share, which is cut, and the log says why in both modes. That isn't
+// always the first one: some systems take a bit more of an answer that no one reads.
 func TestR255_B28_ARequestGetsItsSlot(t *testing.T) {
 	_, servers := r255ScriptsSite(t)
-	r255Slots(t, 4) // One CGI of each client may wait for it, whoever needs its slot
+	r255Slots(t, 4)
 	withWT(t, time.Minute)
 	other, _ := startServerAs(t, func() net.IP { return net.ParseIP("127.0.0.2") })
 	base := servers["HTTP/1"].base
@@ -952,9 +932,8 @@ func TestR255_B28_ARequestGetsItsSlot(t *testing.T) {
 			}
 		}
 		var answers []r255Unread
-		// Which answer is each one, and those that were cut
 		number, cut := map[*cgiOutput]int{}, map[int]bool{}
-		// One after the other: each has waited longer than the next ones, unless its system takes more of it
+		// One after the other, so that each has waited longer than the next ones
 		large := func() {
 			t.Helper()
 			before := r255Waits()
@@ -1015,8 +994,7 @@ func TestR255_B28_ARequestGetsItsSlot(t *testing.T) {
 	}
 }
 
-// B28: a request that found nothing to cut gets a slot as soon as there is: the scripts that had them all start to wait for
-// their client while it waits.
+// A request that found nothing to cut gets a slot as soon as a script starts to wait for its client.
 func TestR255_B28_ARequestGoesOnLooking(t *testing.T) {
 	_, servers := r255ScriptsSite(t)
 	r255Slots(t, 4)
@@ -1035,8 +1013,8 @@ func TestR255_B28_ARequestGoesOnLooking(t *testing.T) {
 	}
 }
 
-// B28: with temporary files, an answer that would wait beyond the share of its client is cut at once, as it was, and the
-// log says so of a worker's too.
+// With temporary files, an answer that would wait beyond the share of its client is cut at once, and the log says so of
+// a worker's too.
 func TestR255_B28_TheLogOfAWorkersAnswerThatWasCut(t *testing.T) {
 	_, servers := r255ScriptsSite(t)
 	r255Slots(t, 4)
@@ -1062,7 +1040,7 @@ func TestR255_B28_TheLogOfAWorkersAnswerThatWasCut(t *testing.T) {
 	checkCGIOutputsEnded(t)
 }
 
-// r255Waits is since when each answer without a temporary file waits for its client to take some of it: 0, it doesn't.
+// r255Waits is since when each answer without a temporary file waits for its client: 0, it doesn't.
 func r255Waits() map[*cgiOutput]int64 {
 	cgiOutputSharesMutex.Lock()
 	defer cgiOutputSharesMutex.Unlock()
@@ -1073,8 +1051,8 @@ func r255Waits() map[*cgiOutput]int64 {
 	return waits
 }
 
-// r255Stalled waits until n CGIs without a temporary file wait for their clients, which take nothing more: the buffers of
-// their connections, which take the first part of an answer that no one reads, are full.
+// r255Stalled waits until n CGIs without a temporary file wait for their clients, with the buffers of the connections
+// full.
 func r255Stalled(n int) bool {
 	return eventually(10*time.Second, func() bool {
 		before := r255Waits()
@@ -1088,7 +1066,7 @@ func r255Stalled(n int) bool {
 	})
 }
 
-// r255Blocked is an answer without a temporary file whose CGI writes until stop, and whose client takes a piece for each
+// r255Blocked is an answer without a temporary file: its CGI writes until stop, and its client takes a piece for each
 // token of takes.
 type r255Blocked struct {
 	output *cgiOutput
@@ -1099,9 +1077,9 @@ type r255Blocked struct {
 	killed atomic.Bool // Its CGI was ended, with what it started
 }
 
-// r255BlockedAnswers returns how to start one of them for the client at ip, whose CGI writes pieces of those sizes first,
-// and of 16 KiB, which is all that waits in memory, then; how to wait until its CGI waits since later than since, and
-// how to check that the next answer cut for a request that needs a slot is the expected one, or none.
+// r255BlockedAnswers returns three functions. start starts an answer for the client at ip, whose CGI writes pieces of
+// those sizes and then of 16 KiB, all that waits in memory. waits waits until its CGI waits since later than since. cut
+// checks which answer is cut next for a request that needs a slot, or that none is.
 func r255BlockedAnswers(t *testing.T) (start func(ip string, sizes ...int) *r255Blocked, waits func(answer *r255Blocked, since int64), cut func(when string, expected *r255Blocked)) {
 	t.Helper()
 	withCGIOutputLimits(t, cgiOutputLimitSet{memory: 16 << 10, budget: 64 << 20, fileMax: 1 << 20, fileBudget: 1 << 30})
@@ -1171,8 +1149,7 @@ func r255BlockedAnswers(t *testing.T) (start func(ip string, sizes ...int) *r255
 	return start, waits, cut
 }
 
-// B28: no answer of a client that has its share of the slots, or less, is cut for a request that needs one, however long
-// it has waited.
+// No answer of a client within its share of the slots is cut for a request that needs one, however long it has waited.
 func TestR255_B28_NoAnswerWithinItsShareIsCut(t *testing.T) {
 	r255Slots(t, 8) // Two CGIs may wait per client, and four per /48
 	start, _, cut := r255BlockedAnswers(t)
@@ -1193,8 +1170,8 @@ func TestR255_B28_NoAnswerWithinItsShareIsCut(t *testing.T) {
 	cut("a /48 with one more", first)
 }
 
-// B28: of the answers that may be cut for a request that needs a slot, it is the one whose client has taken nothing for
-// the longest, not the first that had to wait, nor one whose CGI doesn't wait at that moment.
+// The answer cut for a request that needs a slot is the one whose client has taken nothing for the longest: not the
+// first that had to wait, nor one whose CGI doesn't wait then.
 func TestR255_B28_TheAnswerCutIsTheOneThatNoOneReads(t *testing.T) {
 	r255Slots(t, 4) // One CGI may wait per client
 	start, waits, cut := r255BlockedAnswers(t)
@@ -1204,7 +1181,7 @@ func TestR255_B28_TheAnswerCutIsTheOneThatNoOneReads(t *testing.T) {
 	reads.takes <- struct{}{} // Its CGI writes another piece, and waits again
 	waits(reads, since)
 	since = piece.output.waitsSince.Load()
-	piece.takes <- struct{}{} // Its CGI waits in the same write: it has no room for its next piece yet
+	piece.takes <- struct{}{} // It has no room for its next piece yet
 	waits(piece, since)
 	cut("the client of the two first ones reads", unread)
 	runs.stop.Store(true) // Its CGI writes no more, and goes on
@@ -1222,10 +1199,9 @@ func TestR255_B28_TheAnswerCutIsTheOneThatNoOneReads(t *testing.T) {
 	cut("the CGI of the first one doesn't wait any more", last)
 }
 
-// B28: a request counts on the slot of an answer whose CGI is being ended already (its client went away, or its time ran
-// out), and the next one on another.
+// A request counts on the slot of an answer whose CGI is already being ended, and the next one on another.
 func TestR255_B28_AnAnswerThatIsEndingGivesItsSlot(t *testing.T) {
-	r255Slots(t, 4) // One CGI may wait per client
+	r255Slots(t, 4)
 	start, _, cut := r255BlockedAnswers(t)
 	ending, second := start("192.0.2.54"), start("192.0.2.54")
 	start("192.0.2.54")
@@ -1235,9 +1211,9 @@ func TestR255_B28_AnAnswerThatIsEndingGivesItsSlot(t *testing.T) {
 	cut("one more", nil)
 }
 
-// B28: requests that need a slot at the same time cut an answer each, and no more than those beyond the share.
+// Requests that need a slot at the same time cut an answer each, and no more than those beyond the share.
 func TestR255_B28_RequestsAtTheSameTimeCutOneEach(t *testing.T) {
-	r255Slots(t, 4) // One CGI may wait per client
+	r255Slots(t, 4)
 	start, _, _ := r255BlockedAnswers(t)
 	for round := range 4 {
 		for range 6 {
@@ -1265,10 +1241,10 @@ func TestR255_B28_RequestsAtTheSameTimeCutOneEach(t *testing.T) {
 	}
 }
 
-// B28: a request that waits for a slot cuts one answer, however long its CGI takes to end; and another if the slot that
-// it left went to someone else.
+// A request that waits for a slot cuts one answer, however long its CGI takes to end; and another if that slot went to
+// someone else.
 func TestR255_B28_ARequestCutsNoMoreThanItNeeds(t *testing.T) {
-	r255Slots(t, 4) // One CGI may wait per client
+	r255Slots(t, 4)
 	start, _, _ := r255BlockedAnswers(t)
 	var slots [][]string
 	take := func(ip string) {

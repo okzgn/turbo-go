@@ -1,9 +1,8 @@
 package server
 
-// T01 (N1, duplicate of N17): the sites directory is always resolved the same
-// way (TURBO_DIR, "M" and setM), it is compared as a folder and not as a
-// string, and saving never leaves in the start directory a turbo.config that
-// only points to itself. With D13 (a), "M" is saved as it was written.
+// The sites directory is always resolved the same way (TURBO_DIR, "M" and setM) and compared as a folder, not as a
+// string. "M" is saved as it was written, and saving never leaves in the start directory a turbo.config that only
+// points to itself.
 
 import (
 	"encoding/json"
@@ -68,8 +67,8 @@ type turboProcess struct {
 	done chan error
 }
 
-// startTurbo starts Turbo in workDir (without TURBO_DIR, unless env gives it)
-// and waits for it to answer; if it ends before, it returns the ended process.
+// startTurbo starts Turbo in workDir (without TURBO_DIR, unless env gives it) and waits for it to answer; if it ends
+// before, it returns the ended process.
 func startTurbo(t *testing.T, workDir string, env ...string) *turboProcess {
 	t.Helper()
 	addr := "127.0.0.1:" + freePort(t)
@@ -98,8 +97,7 @@ func startTurbo(t *testing.T, workDir string, env ...string) *turboProcess {
 	return nil
 }
 
-// exited returns the error the process ended with, or nil and false if it is
-// still running.
+// exited returns the error the process ended with, or nil and false if it is still running.
 func (p *turboProcess) exited() (error, bool) {
 	select {
 	case err := <-p.done:
@@ -140,9 +138,8 @@ func writeTree(t *testing.T, dir, m string) {
 	}
 }
 
-// N1: with "M" = {TURBO_CURRENT_DIR} (and its variants), signing in, changing
-// PA and saving leaves the whole file; after a restart, the configuration is
-// the same.
+// With "M" = {TURBO_CURRENT_DIR} (and its variants), signing in, changing PA and saving leaves the whole file; after a
+// restart, the configuration is the same.
 func TestN01_SaveKeepsConfigWithCurrentDirMarker(t *testing.T) {
 	variants := map[string]string{
 		"marker":       "{TURBO_CURRENT_DIR}",
@@ -194,8 +191,7 @@ func TestN01_SaveKeepsConfigWithCurrentDirMarker(t *testing.T) {
 	}
 }
 
-// N1 through a symbolic link (on Windows they can't be created without
-// privileges).
+// The same through a symbolic link (on Windows they can't be created without privileges).
 func TestN01_SaveThroughSymlink(t *testing.T) {
 	root := t.TempDir()
 	real := filepath.Join(root, "real")
@@ -235,7 +231,6 @@ func TestN01_ResolveSitesDir(t *testing.T) {
 	}
 }
 
-// sameDir compares folders, not strings.
 func TestN01_SameDir(t *testing.T) {
 	dir := filepath.ToSlash(t.TempDir())
 	os.Mkdir(dir+"/a", 0755)
@@ -276,8 +271,8 @@ func FuzzSitesDir(f *testing.F) {
 	})
 }
 
-// Starting in A with a whole file, setM to B and saving: A's file is copied to
-// turbo.config.<date>.bak before the pointer is left.
+// Starting in A with a whole file, setM to B and saving: A's file is copied to turbo.config.<date>.bak before the
+// pointer is left.
 func TestN01_PointerBacksUpStartConfig(t *testing.T) {
 	dir := initForTest(t)
 	loadConfig(t, dir, `{"^":{"v":"2"},".":{"CII":"77"}}`)
@@ -286,7 +281,7 @@ func TestN01_PointerBacksUpStartConfig(t *testing.T) {
 	if ok, msg := setSitesDir(other, ""); !ok {
 		t.Fatalf("M: %s", msg)
 	}
-	if !saveDefaultConfig() { // It takes the locks itself (T20)
+	if !saveDefaultConfig() {
 		t.Fatal("saveDefaultConfig failed")
 	}
 	if raw := savedConfig(t, dir); !isSitesDirPointerMap(raw) {
@@ -304,8 +299,8 @@ func TestN01_PointerBacksUpStartConfig(t *testing.T) {
 	}
 }
 
-// A turbo.config that only has "M" and points to its own directory: at
-// startup, Turbo doesn't start; on a reload, the configuration is kept.
+// A turbo.config that only has "M" and points to its own directory: Turbo doesn't start with it, and a reload keeps the
+// configuration.
 func TestN01_SelfPointer(t *testing.T) {
 	dir := filepath.ToSlash(t.TempDir()) + "/"
 	os.MkdirAll(dir+"localhost/@", 0755)
@@ -337,9 +332,8 @@ func TestN01_SelfPointer(t *testing.T) {
 	}
 }
 
-// Production review, M-07: when the turbo.config of the start directory is the very file of the directory that "M"
-// names (a symbolic link), saving doesn't write the pointer over the whole configuration it has just saved there.
-// Before, the file was left pointing to its own directory, and Turbo didn't start again.
+// When the turbo.config of the start directory is the very file of the directory that "M" names (a symbolic link),
+// saving doesn't write the pointer over the whole configuration it has just saved there.
 func TestRP_M07_SameFileNotReducedToPointer(t *testing.T) {
 	dirA := initForTest(t)
 	dirC := filepath.ToSlash(t.TempDir()) + "/"

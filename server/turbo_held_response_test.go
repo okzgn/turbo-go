@@ -1,7 +1,7 @@
 package server
 
-// Review of 6046dbe (R6), O-9: the response held while a request is resolved copies the headers of the real one only
-// when something is written to it. Most requests get a plan and write nothing there.
+// The response held while a request is resolved copies the headers of the real one only when something is written to
+// it: most requests write nothing there.
 
 import (
 	"os"
@@ -21,8 +21,8 @@ func (c *headerCounter) Header() customNetHttp.Header {
 	return c.responseRecorder.Header()
 }
 
-// R6 O-9: a held response that nothing was written to neither reads nor touches the headers of the real one; one
-// that got a header, or lost one, leaves them as the copy made at that moment says.
+// A held response that nothing was written to doesn't touch the headers of the real one; one that got a header, or lost
+// one, leaves them as its copy says.
 func TestR6_O9_HeldResponseCopiesHeadersOnlyWhenUsed(t *testing.T) {
 	untouched := &headerCounter{}
 	untouched.responseRecorder.Header().Set("X-Before", "kept")
@@ -59,9 +59,9 @@ func TestR6_O9_HeldResponseCopiesHeadersOnlyWhenUsed(t *testing.T) {
 	}
 }
 
-// R6 O-9: through the handler, a file of a site is served without copying the headers of its response; and what the
-// response had before resolving the request (the panel's CSP on its host, for one) is in the redirection and in the
-// 404 that resolving it writes.
+// Through the handler, a file of a site is served without copying the headers of its response; and what the response
+// had before resolving the request (the panel's CSP on its host, for one) is in the redirection and in the 404 that
+// resolving it writes.
 func TestR6_O9_HandlerHeadersThroughTheHeldResponse(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/file.txt", []byte("content"), 0644)

@@ -1,9 +1,7 @@
 package server
 
-// T06 (N6, I14, DOC3): an I/O error doesn't lead to the defaults: an unreadable
-// sites folder, or a turbo.config that exists but can't be read, keeps Turbo
-// from starting; a turbo.config that disappears while Turbo runs doesn't
-// change the configuration in use, and the error message doesn't show the PH.
+// An I/O error doesn't lead to the defaults: a sites folder or a turbo.config that can't be read keeps Turbo from
+// starting, and one that disappears while Turbo runs doesn't change the configuration in use.
 
 import (
 	"os"
@@ -12,8 +10,7 @@ import (
 	"testing"
 )
 
-// N6: a directory named turbo.config, or a broken link, is a turbo.config that
-// can't be read: at startup, an error (Turbo does not start).
+// A directory named turbo.config, or a broken link, is a turbo.config that can't be read: at startup, an error.
 func TestN06_UnreadableConfigFile(t *testing.T) {
 	dir := initForTest(t)
 	os.Mkdir(dir+"turbo.config", 0755)
@@ -31,7 +28,7 @@ func TestN06_UnreadableConfigFile(t *testing.T) {
 	}
 }
 
-// N6: a sites folder that can't be read keeps Turbo from starting.
+// A sites folder that can't be read keeps Turbo from starting.
 func TestN06_UnreadableSitesDir(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("folder permissions: checked on Linux without root")
@@ -46,8 +43,7 @@ func TestN06_UnreadableSitesDir(t *testing.T) {
 	}
 }
 
-// N6: if turbo.config disappears while Turbo runs, the configuration in use
-// stays (PA and the limits).
+// If turbo.config disappears while Turbo runs, the configuration in use stays (PA and the limits).
 func TestN06_ConfigFileRemovedWhileRunning(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -66,7 +62,7 @@ func TestN06_ConfigFileRemovedWhileRunning(t *testing.T) {
 	}
 }
 
-// I14: the fragment of a turbo.config error hides the value of PH and of P.
+// The fragment that a turbo.config error shows hides the value of PH and of P.
 func TestI14_ConfigErrorHidesHash(t *testing.T) {
 	data := []byte(`{".":{"PH":"pbkdf2-sha256$600000$c2FsdA==$Y2xhdmU=","P":"secret" x}}`)
 	err := parseConfig(data, &map[string]map[string]interface{}{})

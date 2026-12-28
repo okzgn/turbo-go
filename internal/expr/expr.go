@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -20,15 +20,14 @@ For commercial licensing, please visit one of the following:
 - https://okzgn.github.io/#contact
 */
 
-// Package expr is the language of the expressions that compute, for each request, the value of a site's header or
-// the target of a rewrite: a subset of CEL (Common Expression Language) without loops, variables or functions of its
-// own, so that every expression ends and its cost follows its size. It knows nothing of HTTP or of Turbo's state: it
-// reads a request only through Request, and it has no access to the disk, the network or the clock.
+// Package expr is the language of the expressions that compute, for each request, the value of a site's header or the
+// target of a rewrite: a subset of CEL (Common Expression Language) without loops, variables or functions of its own,
+// so that every expression ends and its cost follows its size. It reads a request only through Request, and has no
+// access to the disk, the network or the clock.
 //
-// Every text an expression computes is a list of parts, each with the class of where it comes from (Class). What a
-// part may become depends on its class: a header never carries a part of the request as it came, and the host of a
-// redirection is never one the client chose. Compile refuses what could break those rules, and the evaluation checks
-// them again.
+// Every text it computes is a list of parts, each with the class of where it comes from (Class), which decides where it
+// may go: a header never carries a part of the request as it came, and the client never chooses the host of a
+// redirection. Compile refuses what could break those rules, and the evaluation checks them again.
 package expr
 
 import (
@@ -50,18 +49,16 @@ const (
 type Class uint8
 
 const (
-	Const  Class = iota // Written in the expression: its texts, the one oneOf chooses among those, lower and upper of them
-	Config              // From the configuration: the wildcards of the site, and the key of the rewrite that matched
+	Const  Class = iota // Written in the expression, also through oneOf, lower and upper
+	Config              // From the configuration: the wildcards of the site, and the key of the rewrite
 	Host                // A host name that Turbo validated, or an IP address
 	Labels              // The labels of such a host before its domain, which a wildcard subdomain lets the client choose
 	Clean               // Made safe for a header: the client's IP, and what token, quoted and urlencode give
 	Raw                 // As the request sent it
 )
 
-// Part is a piece of the text an expression gives, with its class. Name is the variable it is, or that lower or upper
-// changed, as it came: a rewrite places some by their names (REWRITE_COMPLEMENT); "" otherwise. Encoded says that
-// urlencode made it (also once lower or upper changed it): it has only the characters that a URL never encodes and
-// %XX, and a rewrite places it in a path or a query as it is.
+// Part is a piece of the text an expression gives. Name is the variable it is, as a rewrite places some by their names
+// (REWRITE_COMPLEMENT), or "". Encoded says that urlencode made it: a rewrite places it as it is.
 type Part struct {
 	Text    string
 	Class   Class
@@ -94,7 +91,6 @@ const (
 	Method
 )
 
-// variableInfo is a variable's name in the expressions, its class and whether only headers have it.
 type variableInfo struct {
 	name       string
 	class      Class
@@ -123,7 +119,6 @@ var variables = [...]variableInfo{
 	Method:            {"METHOD", Raw, false},
 }
 
-// variablesByName finds a variable by its name in the expressions.
 var variablesByName = func() map[string]Variable {
 	byName := make(map[string]Variable, len(variables))
 	for v, info := range variables {
@@ -142,8 +137,8 @@ func (v Variable) Name() string {
 	return ""
 }
 
-// ClassOf is the class of the variable named name ("DOMAIN"), and whether there is one: the targets of the rewrites
-// written as a text place their keywords, which have the same names, by the same rules.
+// ClassOf is the class of the variable named name ("DOMAIN"), and whether there is one: the rewrites written as a text
+// follow the same rules.
 func ClassOf(name string) (Class, bool) {
 	v, found := variablesByName[name]
 	if !found {
@@ -164,22 +159,18 @@ type Request interface {
 // Options are what an expression is compiled for.
 type Options struct {
 	Target Target
-	// UnreadableHeaders and UnreadableCookies can't be read, in any case: the credentials of the client and those of
-	// Turbo's panel, which an expression could otherwise copy into a header or a redirection.
+	// UnreadableHeaders and UnreadableCookies can't be read, in any case: credentials, which an expression could copy
+	// into a header or a redirection.
 	UnreadableHeaders []string
 	UnreadableCookies []string
-	// NoQuoted refuses quoted in the value of a header whose grammar doesn't keep a quoted text together, where a ";"
-	// or a space inside the quotes would still end the value (Set-Cookie, Content-Security-Policy).
+	// NoQuoted refuses quoted, for a header where a ";" or a space inside the quotes still ends the value (Set-Cookie,
+	// Content-Security-Policy).
 	NoQuoted bool
-	// NoLabels refuses, in the value of a header whose URL a browser follows (Refresh, Location, Content-Location),
-	// the variables of the class Labels (SUBDOMAIN, FIRST_SUBDOMAIN), which a wildcard subdomain lets the client
-	// choose: also through token, urlencode, quoted, lower and upper, and in either branch of ? :. oneOf still takes
-	// them (it gives a text of its list), and so does a condition. The host of a redirection has its rule only in
-	// the targets of the rewrites; in such a header the client chose where its visitors went.
+	// NoLabels refuses the variables of the class Labels, which a wildcard subdomain lets the client choose, for a
+	// header whose URL a browser follows (Refresh, Location, Content-Location): the client would choose where it goes.
 	NoLabels bool
 }
 
-// The limits of an expression.
 const (
 	MaxSource      = 2048    // Bytes of an expression
 	MaxText        = 8 << 10 // Bytes of a text while it is computed
@@ -193,8 +184,7 @@ const (
 	maxName        = 128     // Bytes of the name that HEADER, QUERY or COOKIE read
 )
 
-// Error is why an expression can't be compiled: its message and where it was found (in characters, from 1), or 0
-// for the whole expression.
+// Error is why an expression can't be compiled. Position is in characters, from 1, or 0 for the whole expression.
 type Error struct {
 	Position int
 	Message  string
@@ -215,40 +205,33 @@ var (
 	ErrTarget      = errors.New("expression: evaluated for another target than the one it was compiled for")
 )
 
-// Program is a compiled expression. Nothing changes it once it is made: requests can share it. It is only data (no
-// functions inside), so that two compilations of the same expression are equal.
+// Program is a compiled expression. Nothing changes it once it is made: requests share it. It is only data, so that two
+// compilations of the same expression are equal.
 type Program struct {
 	source  string
 	target  Target
 	root    *node
 	headers []string
 	cookies bool
-	// The host of a redirection may be SUBDOMAIN or FIRST_SUBDOMAIN, a "." and one label of a text of the expression
-	labelsOneLabel bool
-	// The host of a redirection may be SUBDOMAIN or FIRST_SUBDOMAIN, a "." and FIRST_DOMAIN or FIRST_SITE
+	// What LabelsBeforeOneLabel, LabelsBeforeAnAliasName and ValueMayJoinTexts report
+	labelsOneLabel  bool
 	labelsAliasName bool
-	// A value that may give nothing may leave two texts together as "//" or ".."
 	valueJoinsTexts bool
 }
 
-// LabelsBeforeOneLabel reports whether the target of a rewrite may have, as the host of a redirection, SUBDOMAIN or
-// FIRST_SUBDOMAIN and then a text with a "." and one label only ("SUBDOMAIN + '.com'"): under a wildcard subdomain the
-// visitor chooses that label's domain whole (evil.yoursite.net to evil.com). It compiles, as a site may want it with
-// a suffix of its own; the caller may warn of it.
+// LabelsBeforeOneLabel reports whether the host of a redirection may be SUBDOMAIN or FIRST_SUBDOMAIN and one label
+// ("SUBDOMAIN + '.com'"): under a wildcard subdomain the visitor chooses the whole domain. It compiles, as the suffix
+// may be the site's own; the caller may warn of it.
 func (p *Program) LabelsBeforeOneLabel() bool { return p.labelsOneLabel }
 
-// LabelsBeforeAnAliasName reports whether the target of a rewrite may have, as the host of a redirection, SUBDOMAIN
-// or FIRST_SUBDOMAIN, a "." and FIRST_DOMAIN or FIRST_SITE, which give nothing for a request that comes through no
-// alias and no wildcard domain: such a request answers 500, as the client's labels and a "." would be the host. It
-// compiles, as through an alias it is what is meant; the caller may warn of it, as for a target written as a text.
+// LabelsBeforeAnAliasName reports whether the host of a redirection may be SUBDOMAIN or FIRST_SUBDOMAIN, a "." and
+// FIRST_DOMAIN or FIRST_SITE, which give nothing for a request without an alias or a wildcard domain: it answers 500.
+// The caller may warn of it.
 func (p *Program) LabelsBeforeAnAliasName() bool { return p.labelsAliasName }
 
-// ValueMayJoinTexts reports whether the target of a rewrite has, between a text that ends in "/" or "." and one that
-// starts with the same character, only values that may give nothing for a request (EXT, FILE, QUERY('x')…), which the
-// evaluation drops: "'/' + EXT + '/x'" gives "//x" for a request without an extension, and "'https://app.' + SUBDOMAIN
-// + '.example.com/'" a host with "..". It compiles, as the value is meant to be there: a path of the site is cleaned as
-// a request's (a ".." segment answers 404), a redirection gets its path as it is, and one whose host is left so
-// answers 500. The caller may warn of it.
+// ValueMayJoinTexts reports whether a target has, between two texts that would make "//" or "..", only values that may
+// give nothing for a request ("'/' + EXT + '/x'"). It compiles, as the value is meant to be there; the caller may warn
+// of it.
 func (p *Program) ValueMayJoinTexts() bool { return p.valueJoinsTexts }
 
 // Source is the expression as it was written.
@@ -257,16 +240,14 @@ func (p *Program) Source() string { return p.source }
 // Target is what the expression was compiled for.
 func (p *Program) Target() Target { return p.target }
 
-// ReadsHeaders are the headers of the request that the expression reads, as written in it, each once (in any
-// case): a response that depends on them says so in Vary.
+// ReadsHeaders are the headers of the request that the expression reads, as written in it, each once, for Vary.
 func (p *Program) ReadsHeaders() []string { return append([]string(nil), p.headers...) }
 
 // ReadsCookies reports whether the expression reads a cookie (Vary: Cookie).
 func (p *Program) ReadsCookies() bool { return p.cookies }
 
-// Compile reads an expression for options.Target. What could break the rules of its target is refused here, with the
-// position of the part that would: an expression that compiles can only fail when evaluated by a text too long or,
-// for a header, a value too long.
+// Compile reads an expression for options.Target, and refuses what could break the rules of its target, with its
+// position. One that compiles can only fail, when evaluated, by a text or a header's value too long.
 func Compile(source string, options Options) (*Program, error) {
 	if options.Target != HeaderValue && options.Target != RewriteTarget {
 		return nil, ErrTarget
@@ -300,8 +281,7 @@ func Compile(source string, options Options) (*Program, error) {
 	return &Program{source: source, target: options.Target, root: root, headers: c.headers, cookies: c.cookies, labelsOneLabel: c.labelsOneLabel, labelsAliasName: c.labelsAliasName, valueJoinsTexts: c.valueJoinsTexts}, nil
 }
 
-// Header evaluates a header expression for r: the value of the header, without the spaces and tabs at its ends, or
-// "" not to send it.
+// Header is the value of the header for r, without the spaces and tabs at its ends, or "" not to send it.
 func (p *Program) Header(r Request) (value string, err error) {
 	if p.target != HeaderValue {
 		return "", ErrTarget
@@ -329,10 +309,9 @@ func (p *Program) Header(r Request) (value string, err error) {
 	return value, nil
 }
 
-// Rewrite evaluates a rewrite expression for r: the parts of its target, without the empty ones. None means that
-// the rewrite doesn't apply to r. Where each part goes, and how it is encoded there, is the caller's: Compile has
-// checked that the first part is a text of the expression that starts the target, and that no part the client
-// chose can fall in the host of a redirection, which the caller checks again as it places them.
+// Rewrite gives the parts of the target for r, without the empty ones; none means that the rewrite doesn't apply to r.
+// The caller places and encodes them, and checks again that no part the client chose falls in the host of a
+// redirection.
 func (p *Program) Rewrite(r Request) ([]Part, error) {
 	if p.target != RewriteTarget {
 		return nil, ErrTarget
@@ -340,7 +319,7 @@ func (p *Program) Rewrite(r Request) ([]Part, error) {
 	return p.evaluate(r)
 }
 
-// evaluate computes the text of the expression. A panic (which no expression should cause) is an error of the
+// evaluate computes the text of the expression. A panic, which no expression should cause, is an error of the
 // evaluation: a request is answered while Turbo holds its lock.
 func (p *Program) evaluate(r Request) (parts []Part, err error) {
 	defer func() {

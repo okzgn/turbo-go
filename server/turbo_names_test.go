@@ -1,8 +1,5 @@
 package server
 
-// T47 (I4, I5) and T24 (N21): the full list of Windows reserved names, and the
-// index names with the same rules as the paths.
-
 import (
 	"net/url"
 	"runtime"
@@ -31,7 +28,7 @@ func TestI04_WindowsReservedNames(t *testing.T) {
 	}
 }
 
-// I4: on Windows, a request for a reserved name gets 404.
+// On Windows, a request for a reserved name gets 404.
 func TestI04_ReservedNamesAnswer404(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -71,7 +68,7 @@ func TestN21_IndexNames(t *testing.T) {
 	}
 }
 
-// N80: an index follows the rules of file upload, also for the characters Windows doesn't allow in a name.
+// An index follows the rules of file upload, also for the characters Windows doesn't allow in a name.
 func TestN80_IndexNamesWindowsRefuses(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)

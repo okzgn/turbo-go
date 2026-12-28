@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,13 +22,9 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// The mode dx of the preprocessors ("dx><program>"): the script of a request runs in a worker, a process of the
-// preprocessor's program that Turbo keeps running, which gets each request by its input and answers by its output,
-// one request at a time, in the protocol DX 3 (API_SPECIFICATION, §6.4). The worker reads the script
-// (SCRIPT_FILENAME) and runs it as it wants, as a CGI does. What Turbo controls of the request is dynamic's, as for a
-// CGI; here is only the protocol, the workers of each program, and when they end. Nothing here runs on its own: no
-// goroutine watches a worker, no clock is set for one while it waits; one goroutine for each worker reads its standard
-// error, and ends with it.
+// The mode dx of the preprocessors ("dx><program>"): the script of a request runs in a worker, a process of the program
+// that Turbo keeps running and gives one request at a time, in the protocol DX 3 (API_SPECIFICATION, §6.4). The worker
+// reads the script (SCRIPT_FILENAME) and runs it as it wants, as a CGI does. What bounds a request is dynamic's.
 //
 // The protocol, little-endian unsigned integers (the id of a request of 64 bits, the rest of 32):
 //
@@ -37,10 +33,8 @@ package server
 //	worker, its answer:             u64 id, u32 H, H bytes (u32 status, pairs of headers), then chunks: u32 n, n bytes … u32 0
 //	pairs:                          u32 count, then for each: u32 length, name, u32 length, value
 //
-// The worker reads the whole request before it answers, and its answer starts with the id of the request, a random
-// number: an answer that comes after another, late, carries the id of an earlier request, and never reaches a later
-// one. Its output carries only the protocol (its messages go to its standard error, which Turbo writes to its log,
-// grouped: scriptLines), and it ends when its input closes.
+// The worker reads the whole request before it answers. The id is random: a late answer to an earlier request never
+// reaches a later one. A worker writes its messages to its standard error, and ends when its input closes.
 
 import (
 	"bufio"
@@ -63,18 +57,16 @@ import (
 	"turbo/customNetHttp"
 )
 
-// dxGreeting is what a worker writes first, before any request.
 const dxGreeting = "DX3\n"
 
-// The limits of what a worker answers: the head of an answer (its status and headers) and each chunk of its body.
+// The limits of the head of an answer (its status and headers) and of each chunk of its body.
 const (
 	dxMaxHead  = 64 << 10
 	dxMaxChunk = 1 << 20
 )
 
-// How long a worker may take to greet, how long one is kept without a request, and how long no worker of a program
-// is started after one failed to (doubled with each failure in a row, up to dxStartBackoffMax). Variables, so that
-// tests can shorten them.
+// How long a worker may take to greet, how long one is kept without a request, and how long no worker of a program is
+// started after one failed to (doubled each time). Variables, so that tests can shorten them.
 var (
 	dxGreetingWait     = 5 * time.Second
 	dxIdleAfter        = 60 * time.Second
@@ -88,32 +80,29 @@ var (
 	errDXNoAnswer      = errors.New("the worker ended without a byte of an answer")
 )
 
-// dxTimeoutMargin is the most of what is left of WT that a worker isn't told of (DX_TIMEOUT_MS), a tenth below it:
-// so that it stops its script and answers before Turbo gives up the request and kills it.
+// dxTimeoutMargin is the most that DX_TIMEOUT_MS is below what is left of WT (a tenth of it, if less), so that a worker
+// stops its script and answers before Turbo kills it.
 const dxTimeoutMargin = 250 * time.Millisecond
 
 // dxMode keeps the workers of each program, by its path.
 type dxMode struct {
 	mutex sync.Mutex
 	pools map[string]*dxPool
-	// starting counts the starts of workers whose result nobody has taken yet: a request that gave up on its start
-	// leaves it to a goroutine of its own, which stop waits for
+	// starting counts the starts of workers whose result nobody has taken yet: stop waits for them
 	starting int
-	// unsettled are the workers of those starts, from their process on, until their start has a place (the request's,
-	// the idle workers', or its end): stop kills those left when its wait is over. A worker slower to greet than that
-	// wait, or that didn't end when its input closed, went on after Turbo, in a group of its own.
+	// unsettled are the workers of those starts, until each has a place (its request, the idle workers, or its end):
+	// stop kills those left when its wait is over
 	unsettled map[*dxWorker]bool
 }
 
-// dxPool is what is kept of the workers of a program.
 type dxPool struct {
 	idle        []*dxWorker // Waiting for a request, the last used last
-	busy        int         // Taken by requests now
-	failures    int         // Starts that failed in a row
-	failedUntil int64       // Before this (monotonicNow), no worker is started: the last start failed
+	busy        int         // Taken by requests, or starting
+	failures    int
+	failedUntil int64 // No worker is started before this (monotonicNow): the last start failed
 }
 
-// dxWorker is a process of a program in its own group, with the ends of its input and output that Turbo keeps.
+// dxWorker is a process of a program in its own group, with Turbo's ends of its input and output.
 type dxWorker struct {
 	process *customNetHttp.TurboProcess
 	input   *os.File
@@ -127,27 +116,22 @@ var dxWorkers = &dxMode{pools: map[string]*dxPool{}, unsettled: map[*dxWorker]bo
 
 func init() { registerPreprocessorMode("dx", dxWorkers) }
 
-// serve gives the request to a worker of the program, and writes its answer. A worker is used again only after an
-// exchange that ended as the protocol says, and nothing more was written: any other end kills it. An error before the
-// answer starts is a 500 (504 if WT ran out), and after it the connection is cut, so that a response cut short never
-// looks complete.
+// serve gives the request to a worker of the program, and writes its answer. Any end of the exchange but that of the
+// protocol kills the worker. An error before the answer starts is a 500 (504 if WT ran out); after it, the connection
+// is cut, so that the response never looks complete.
 //
-// A worker that waited may have ended meanwhile without its end being seen yet (one that ends after some requests,
-// right after its answer): the request goes to another, once, when nothing of it reached the worker, or when the
-// worker ended without a byte of an answer and the request may be made twice (idempotent, and without a body), as a
-// proxy retries a request with its next server. One that isn't idempotent (POST, PATCH), or has a body, is never
-// made twice; PUT and DELETE without a body are idempotent, and may be.
+// A worker that waited may have ended unseen: the request goes to another, once, if nothing of it reached the worker,
+// or if there was no byte of an answer and the request is idempotent and has no body.
 func (mode *dxMode) serve(job *dynamicJob) {
 	if mode.serveOnce(job, true) {
 		mode.serveOnce(job, false)
 	}
 }
 
-// serveOnce gives the request to a worker; it returns true only when that worker, one that waited, ended before it
-// answered as serve says, and retry allows another.
+// serveOnce gives the request to a worker; again is whether serve may give it to another, if retry allows it.
 func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 	ctx := job.request.Context()
-	if ctx.Err() == context.Canceled { // The client went away before a worker was taken, or started, for it
+	if ctx.Err() == context.Canceled {
 		panic(customNetHttp.ErrAbortHandler)
 	}
 	worker, waited, err := mode.take(job.executable, ctx)
@@ -157,8 +141,8 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 			dxLogFailure(job, "dx preprocessor out of time (WT) while its worker started: 504", err)
 			siteErrorMsg(job.output, 504)
 		case ctx.Err() != nil:
-			panic(customNetHttp.ErrAbortHandler) // The client went away
-		case errors.Is(err, errDXStartsFull): // As without a free slot: the server stays responsive
+			panic(customNetHttp.ErrAbortHandler)
+		case errors.Is(err, errDXStartsFull): // As without a free slot
 			dxLogFailure(job, "dx preprocessor whose workers are all in use or starting: 503", err)
 			job.output.Header().Set("Retry-After", "2")
 			siteErrorMsg(job.output, 503)
@@ -168,14 +152,14 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 		}
 		return false
 	}
-	if ctx.Err() != nil { // Before anything reached the worker: it goes on waiting for the next request
+	if ctx.Err() != nil { // Nothing has reached the worker: it waits for the next request
 		mode.give(job.executable, worker)
 		if ctx.Err() == context.DeadlineExceeded {
 			dxLogFailure(job, "dx preprocessor out of time (WT) while its worker started: 504", ctx.Err())
 			siteErrorMsg(job.output, 504)
 			return false
 		}
-		panic(customNetHttp.ErrAbortHandler) // The client went away
+		panic(customNetHttp.ErrAbortHandler)
 	}
 	stopWatching := context.AfterFunc(ctx, worker.cut) // WT ran out, or the client went away
 	var id [8]byte
@@ -189,10 +173,10 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 	go worker.release()
 	mode.lose(job.executable)
 	if waited && retry && ctx.Err() == nil && (errors.Is(err, errDXGone) || errors.Is(err, errDXNoAnswer) && job.request.ContentLength == 0 && idempotentMethod(job.request.Method)) {
-		return true // Nothing of an answer reached the client
+		return true
 	}
 	switch {
-	case err == nil: // Complete, but the worker had to end: it wrote more than its answer, or ctx ended right then
+	case err == nil: // Complete, but the worker wrote more than its answer, or ctx ended right then
 	case errors.Is(err, errCGIOutputWaitLimit) || errors.Is(err, errCGIOutputSlotNeeded): // Turbo cut it: not a client that went away
 		cgiErrorLog.Printf("dx: copy error: %v", err)
 		panic(customNetHttp.ErrAbortHandler)
@@ -203,7 +187,7 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 		dxLogFailure(job, "dx preprocessor out of time (WT) after its answer started: the connection was cut", err)
 		panic(customNetHttp.ErrAbortHandler)
 	case ctx.Err() != nil:
-		panic(customNetHttp.ErrAbortHandler) // The client went away
+		panic(customNetHttp.ErrAbortHandler)
 	case answered: // Cut, so that it doesn't look complete
 		dxLogFailure(job, "dx preprocessor whose answer broke after it started: the connection was cut", err)
 		panic(customNetHttp.ErrAbortHandler)
@@ -214,10 +198,9 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 	return false
 }
 
-// take returns a worker of the program for a request, and whether it waited for one: one that waits, the last used
-// first (those left unused end when idle runs), or a new one. One that ended while it waited is let go. A new one
-// starts apart from the request: if ctx ends first, the request gives up (take returns ctx's error), and the worker,
-// once it greets, waits for the next; a program slower to start than WT would never have one otherwise.
+// take returns a worker of the program for a request, and whether it was waiting for one: the last used of those that
+// wait, or a new one. If ctx ends while a new one starts, take returns ctx's error and the worker, once it greets,
+// waits for the next request: a program slower to start than WT would never have one otherwise.
 func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, bool, error) {
 	mode.mutex.Lock()
 	pool := mode.pools[executable]
@@ -243,8 +226,8 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 		mode.mutex.Unlock()
 		return nil, false, errDXStartDeferred
 	}
-	// A start that its request gave up on goes on, and counts, until it ends: for a program slower to start than WT,
-	// each request started one more, beyond the slots (CGP) that bound the requests.
+	// A start that its request gave up on counts until it ends: the workers of a program slow to start would go beyond
+	// the slots (CGP) otherwise.
 	if int64(pool.busy) >= cgiProcessLimit() {
 		mode.mutex.Unlock()
 		return nil, false, errDXStartsFull
@@ -252,7 +235,7 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 	pool.busy++
 	mode.starting++
 	mode.mutex.Unlock()
-	settled := func(worker *dxWorker) { // The result of the start has a place: the request's, the idle workers', or its end
+	settled := func(worker *dxWorker) { // The result of the start has a place
 		mode.mutex.Lock()
 		mode.starting--
 		delete(mode.unsettled, worker)
@@ -264,7 +247,7 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 	}
 	started := make(chan start, 1)
 	go func() {
-		var process *dxWorker // Its worker, once its process has started
+		var process *dxWorker
 		worker, err := startDXWorker(executable, func(starting *dxWorker) {
 			mode.mutex.Lock()
 			mode.unsettled[starting] = true
@@ -292,9 +275,7 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 		return result.worker, false, result.err
 	case <-ctx.Done():
 		go func() {
-			// Ready for the next request; or, if Turbo is stopping (stop let go of its program), ended here, where stop
-			// waits for it, and kills it once its wait is over: ended apart, Turbo could stop with the worker still
-			// starting, in a group of its own
+			// Ready for the next request or, if Turbo is stopping, ended here, where stop waits for it
 			result := <-started
 			if result.err == nil && !mode.keep(executable, result.worker) {
 				result.worker.end(dxGreetingWait)
@@ -305,14 +286,13 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 	}
 }
 
-// give returns a worker whose request ended well. Turbo may be stopping (stop let go of its program): then it ends.
+// give returns a worker whose request ended well; it ends if stop let go of its program.
 func (mode *dxMode) give(executable string, worker *dxWorker) {
 	if !mode.keep(executable, worker) {
 		go worker.end(dxGreetingWait)
 	}
 }
 
-// keep puts a worker with the idle ones of its program, and reports false if stop let go of the program.
 func (mode *dxMode) keep(executable string, worker *dxWorker) bool {
 	worker.lastUse = monotonicNow()
 	mode.mutex.Lock()
@@ -361,12 +341,8 @@ func (mode *dxMode) idle(inUse func(executable string) bool) {
 	}
 }
 
-// stop ends every worker that waits, within wait: its input closes, which ends a worker that keeps the protocol, and
-// what goes on after wait is killed. One still with a request ends with it: the connections that shutdown closes end
-// their requests, and their contexts kill their workers. And it waits, within the same wait, for the starts that a
-// request gave up on (starting): each worker that one brings ends, as its program has no pool any more, and those
-// still starting, or ending, when the wait is over are killed (unsettled). Only the idle workers were ended, and Turbo
-// could stop with a worker still starting.
+// stop ends every worker that waits, and the starts that a request gave up on: what goes on after wait is killed, so
+// that no worker outlives Turbo. A worker with a request ends with it, as the shutdown closes the connections.
 func (mode *dxMode) stop(wait time.Duration) {
 	deadline := time.Now().Add(wait)
 	mode.mutex.Lock()
@@ -408,10 +384,8 @@ func (mode *dxMode) stop(wait time.Duration) {
 	}
 }
 
-// startDXWorker starts a worker of the program, and waits for its greeting (dxGreetingWait at most). It runs in the
-// folder of its program, as a CGI does, with what a CGI gets of Turbo's environment: what each request has goes in its
-// pairs. began gets the worker as soon as its process has started, before the greeting: stop may cut it meanwhile,
-// and the start fails then.
+// startDXWorker starts a worker, in the folder of the program, and waits for its greeting. began gets the worker as
+// soon as its process has started: stop may cut it meanwhile, and the start fails then.
 func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) {
 	inputRead, inputWrite, err := os.Pipe()
 	if err != nil {
@@ -422,15 +396,13 @@ func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) 
 		closeAll(inputRead, inputWrite)
 		return nil, err
 	}
-	// The program as validation checked it, from Turbo's folder, once: exec.Command would look a bare name up in the
-	// PATH, and a relative path would be resolved again from Dir.
+	// exec.Command would look a bare name up in the PATH, and a relative path would be resolved again from Dir.
 	program, err := filepath.Abs(executable)
 	if err != nil {
 		closeAll(inputRead, inputWrite, outputRead, outputWrite)
 		return nil, err
 	}
-	// Its standard error, grouped (scriptLines): read by a goroutine of its own until the worker, and what it started,
-	// have closed it. A pipe made here, as the others, so that exec makes no goroutine of its own that Wait would wait for.
+	// Its standard error. With a pipe made here, exec makes no goroutine of its own, which Wait would wait for.
 	stderrRead, stderrWrite, err := os.Pipe()
 	if err != nil {
 		closeAll(inputRead, inputWrite, outputRead, outputWrite)
@@ -440,14 +412,14 @@ func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) 
 	cmd.Env = dxEnvironment()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inputRead, outputWrite, stderrWrite
 	process, err := customNetHttp.TurboStartProcess(cmd)
-	closeAll(inputRead, outputWrite, stderrWrite) // The worker's ends: its input closes when Turbo's end does, and its output when the worker ends
+	closeAll(inputRead, outputWrite, stderrWrite) // The worker's ends: its output closes when the worker ends
 	if err != nil {
 		closeAll(inputWrite, outputRead, stderrRead)
 		return nil, err
 	}
 	go func() {
 		stderr := newScriptStderr(program)
-		_, _ = io.Copy(stderr, stderrRead) // Until its writers end: the worker, and its group, which release kills
+		_, _ = io.Copy(stderr, stderrRead)
 		stderr.flush()
 		_ = stderrRead.Close()
 	}()
@@ -456,7 +428,7 @@ func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) 
 	timer := time.AfterFunc(dxGreetingWait, worker.cut)
 	greeting := make([]byte, len(dxGreeting))
 	_, err = io.ReadFull(worker.reader, greeting)
-	// Nothing may come after the greeting before a request: it would be taken for the answer of the first one.
+	// What comes after the greeting would be taken for the answer of the first request.
 	if !timer.Stop() || err != nil || string(greeting) != dxGreeting || worker.reader.Buffered() > 0 {
 		worker.kill()
 		go worker.release()
@@ -468,7 +440,7 @@ func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) 
 	return worker, nil
 }
 
-// idempotentMethod reports whether a request with method may be made twice with the same effect (RFC 9110, 9.2.2).
+// idempotentMethod reports whether a request with method may be made twice (RFC 9110, 9.2.2).
 func idempotentMethod(method string) bool {
 	switch method {
 	case "GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE":
@@ -477,23 +449,22 @@ func idempotentMethod(method string) bool {
 	return false
 }
 
-// closeAll closes the ends of pipes that Turbo lets go: a pipe has nothing to flush, so an error there changes nothing.
+// closeAll closes the ends of pipes that Turbo lets go: with nothing to flush, an error changes nothing.
 func closeAll(files ...*os.File) {
 	for _, file := range files {
 		_ = file.Close()
 	}
 }
 
-// dxEnvironment is the environment of a worker: what a CGI gets of Turbo's (the PATH, the temporary folder and what
-// the system needs to run a program); never anything of a request. Never nil either: exec would give the worker
-// Turbo's whole environment, TURBO_PASSWORD with it, when none of those is set.
+// dxEnvironment is the environment of a worker: what a CGI gets of Turbo's, and nothing of a request. Never nil: exec
+// would give the worker Turbo's whole environment, TURBO_PASSWORD with it.
 func dxEnvironment() []string {
 	path := os.Getenv("PATH")
 	if path == "" {
 		path = "/bin:/usr/bin:/usr/ucb:/usr/bsd:/usr/local/bin" // As the CGI host gives a CGI
 	}
 	environment := []string{"PATH=" + path}
-	names := append(customNetHttp.TurboInheritedEnvironment(), cgiTempVariables...) // What the CGI host gives a CGI
+	names := append(customNetHttp.TurboInheritedEnvironment(), cgiTempVariables...)
 	for _, name := range names {
 		if value := os.Getenv(name); value != "" {
 			environment = append(environment, name+"="+value)
@@ -507,15 +478,14 @@ func (worker *dxWorker) kill() {
 	worker.process.Kill()
 }
 
-// cut kills the worker and closes Turbo's ends of its pipes, so that whatever waits on them returns at once: also when
-// something that the worker started outside its group (setsid) still holds them, and would hold the request, and
-// its slot, until it ended.
+// cut kills the worker and closes Turbo's ends of its pipes, so that whatever waits on them returns at once, also when
+// something outside the worker's group (setsid) still holds them.
 func (worker *dxWorker) cut() {
 	worker.kill()
 	closeAll(worker.input, worker.output)
 }
 
-// release waits for the end of a worker (killed, or that ends by itself), lets its group go and closes Turbo's ends.
+// release waits for the end of a worker, lets its group go and closes Turbo's ends.
 func (worker *dxWorker) release() {
 	worker.process.Release()
 	closeAll(worker.input, worker.output)
@@ -533,14 +503,13 @@ func (worker *dxWorker) end(wait time.Duration) {
 }
 
 // exchange writes the request of job to the worker, with id, and its answer to job.output; an answer with another id is
-// refused before anything of it goes out. answered is whether the answer had started to go out (its status was
-// written).
+// refused. answered is whether the answer had started to go out.
 func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err error) {
 	block := dxRequestPairs(job)
 	var idBytes [8]byte
 	binary.LittleEndian.PutUint64(idBytes[:], id)
-	// The errors of the writes come back from Flush: bufio.Writer keeps the first one. The pairs go first, alone: if
-	// they can't, the worker had ended (errDXGone), and nothing of the request reached it.
+	// Flush gives the first error of the writes. If the pairs, sent alone, can't go, the worker had ended (errDXGone)
+	// and nothing of the request reached it.
 	_, _ = worker.writer.Write(idBytes[:])
 	_, _ = worker.writer.Write(binary.LittleEndian.AppendUint32(nil, uint32(len(block)))) // #nosec G115 -- the pairs of a request: its headers, within the limits of a request's head
 	_, _ = worker.writer.Write(block)
@@ -556,7 +525,7 @@ func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err
 		return false, err
 	}
 
-	readU32 := func() (uint32, error) { // Unsigned: on a system of 32 bits an int would take a large one as negative
+	readU32 := func() (uint32, error) { // Unsigned: in 32 bits an int would take a large one as negative
 		var b [4]byte
 		if _, err := io.ReadFull(worker.reader, b[:]); err != nil {
 			return 0, err
@@ -564,7 +533,7 @@ func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err
 		return binary.LittleEndian.Uint32(b[:]), nil
 	}
 	if _, err := io.ReadFull(worker.reader, idBytes[:]); err != nil {
-		if err == io.EOF { // Not a byte: the worker ended before it answered, maybe before it read the request
+		if err == io.EOF { // Not a byte: the worker ended, maybe before it read the request
 			err = errors.Join(errDXNoAnswer, err)
 		}
 		return false, err
@@ -588,11 +557,11 @@ func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err
 	if !ok || status < 200 || status > 599 {
 		return false, errDXProtocol
 	}
-	chunk, err := readU32() // Read before anything goes out: an error without a body gets the site's template
+	chunk, err := readU32() // Before anything goes out: an error without a body gets the site's template
 	if err != nil {
 		return false, err
 	}
-	if chunk > dxMaxChunk { // Checked before the answer starts too: a 500 instead of a cut connection
+	if chunk > dxMaxChunk { // Here too, for a 500 instead of a cut connection
 		return false, errDXProtocol
 	}
 	header := job.output.Header()
@@ -608,9 +577,8 @@ func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err
 		header.Add(name, pair[1]) // Filtered as a CGI's when written (cgiResponseWriter)
 	}
 	if chunk == 0 && status >= 400 {
-		// The site's template goes instead of the worker's body: the worker's headers that describe a body don't. The
-		// status is the script's, not an error of Turbo's (siteErrorMsg): its other headers stay, those about keeping
-		// the answer among them (a 404 that its script marks "no-store" would be kept by a cache otherwise).
+		// The site's template goes instead, without the headers that describe a body. The others stay, as the status is
+		// the script's: a cache could keep a 404 without its "no-store".
 		for _, name := range dxBodyHeaders {
 			if !siteSet[name] {
 				header.Del(name)
@@ -619,8 +587,8 @@ func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err
 		reqMsg(job.output, int(status))
 		return true, nil
 	}
-	// What its status, or the length that it declares, doesn't take of its body is read and dropped (cgiOutput), and the
-	// worker kept
+	// What the status or the declared length leaves out of the body is read and dropped (cgiOutput), and the worker
+	// kept
 	job.output.WriteHeader(int(status))
 	for chunk != 0 {
 		if chunk > dxMaxChunk {
@@ -636,8 +604,8 @@ func (worker *dxWorker) exchange(job *dynamicJob, id uint64) (answered bool, err
 	return true, nil
 }
 
-// dxBodyHeaders are the headers of a worker's answer that describe its body, dropped when the site's template answers
-// an error without one: a template marked as gzip, for one, couldn't be read.
+// dxBodyHeaders are the headers of a worker's answer that describe its body: the site's template, marked as gzip,
+// couldn't be read.
 var dxBodyHeaders = []string{"Content-Encoding", "Content-Range", "Content-Disposition", "Etag", "Last-Modified"}
 
 // dxReadPairs reads the pairs of a block: false if the block isn't exactly that.
@@ -645,7 +613,7 @@ func dxReadPairs(block []byte) ([][2]string, bool) {
 	if len(block) < 4 {
 		return nil, false
 	}
-	count := uint64(binary.LittleEndian.Uint32(block)) // Unsigned, as in exchange
+	count := uint64(binary.LittleEndian.Uint32(block))
 	block = block[4:]
 	if count > uint64(len(block)/8) { // #nosec G115 -- a length: never negative
 		return nil, false
@@ -669,9 +637,8 @@ func dxReadPairs(block []byte) ([][2]string, bool) {
 	return pairs, len(block) == 0
 }
 
-// dxRequestPairs is the block of pairs of a request: what a CGI gets of it in its environment, with the same names
-// and values (but those of Turbo's own environment), and DX_TIMEOUT_MS, the milliseconds the worker has: what is left
-// of WT, less a tenth of it (dxTimeoutMargin at most), so that it answers before Turbo gives up (0: no limit).
+// dxRequestPairs is the block of pairs of a request: what a CGI gets of it in its environment, and DX_TIMEOUT_MS, the
+// milliseconds that the worker has (dxTimeoutMargin; 0, no limit).
 func dxRequestPairs(job *dynamicJob) []byte {
 	request := job.request
 	port := "80"
@@ -715,7 +682,7 @@ func dxRequestPairs(job *dynamicJob) []byte {
 			}
 			return r
 		}, name)
-		if key == "PROXY" { // As a CGI: HTTP_PROXY would be taken for the proxy of the program's own requests
+		if key == "PROXY" { // As for a CGI: HTTP_PROXY would be taken for the proxy of the program's own requests
 			continue
 		}
 		separator := ", "
@@ -753,9 +720,7 @@ func dxRequestPairs(job *dynamicJob) []byte {
 	return block
 }
 
-// The failures of the workers of a program are logged at most once a minute per program, site and kind: each request
-// that meets one would add a line otherwise. The program is shared by every site that names it: the line says the
-// folder of the site whose request met it.
+// dxLogFailure logs a failure of the workers once a minute at most per program, site and kind.
 func dxLogFailure(job *dynamicJob, message string, err error) {
 	if logDueOnceAMinute("dx|" + job.executable + "|" + job.basePath + "|" + message) {
 		reason := ""

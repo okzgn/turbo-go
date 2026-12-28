@@ -1,8 +1,5 @@
 package server
 
-// Size limits, rate limiter and denied IPs (#7, #8, #9, #25, #36, #37,
-// #42).
-
 import (
 	"fmt"
 	"os"
@@ -14,7 +11,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// #25: MUB and MHB changed from the validator must reach the server.
+// MUB and MHB changed from the validator must reach the server.
 func TestP25_LimitsValueCopy(t *testing.T) {
 	initForTest(t)
 	for _, setting := range [][2]string{{"MUB", "40"}, {"MHB", "600"}, {"MBB", "10"}} {
@@ -34,7 +31,7 @@ func TestP25_LimitsValueCopy(t *testing.T) {
 	}
 }
 
-// #9: CIL and CIS in actual milliseconds.
+// CIL and CIS are in milliseconds.
 func TestP09_CILUnits(t *testing.T) {
 	initForTest(t)
 	defaultSettingValidators["."]["CIL"]("1000", "Admin")
@@ -47,13 +44,12 @@ func TestP09_CILUnits(t *testing.T) {
 	}
 }
 
-// #8, #36: with the default values (CII=100), the rejection comes near request
-// 100 and is a 429.
+// With the default values (CII=100), the rejection comes near request 100 and is a 429.
 func TestP08_RateLimitCount(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
 	for i := 1; i <= 300; i++ {
-		code, _, err := get(base, "/", nil) // /index.html redirects to ./ (#39): it would count two requests
+		code, _, err := get(base, "/", nil) // /index.html redirects to ./, which would count two requests
 		if err != nil || code == 429 {
 			t.Logf("first rejection at request %d (code=%d err=%v)", i, code, err)
 			if err != nil || code != 429 {
@@ -74,7 +70,7 @@ func TestP08_RateLimitCount(t *testing.T) {
 	t.Fatal("no rejection in 300 requests")
 }
 
-// #37: the first denial must be recorded in turbo.denials.
+// The first denial must be recorded in turbo.denials.
 func TestP08b_RateLimitDetail(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.denials", nil, 0644)
@@ -94,7 +90,7 @@ func TestP08b_RateLimitDetail(t *testing.T) {
 	if fails == 0 {
 		t.Fatal("the limiter rejected no request")
 	}
-	serverSetLogState(denialsLogName, nil) // Flushes and closes the log
+	serverSetLogState(denialsLogName, nil)
 	b, _ := os.ReadFile(dir + "turbo.denials")
 	t.Logf("denials:\n%s", b)
 	if !strings.Contains(string(b), "127.0.0.1") {
@@ -102,8 +98,7 @@ func TestP08b_RateLimitDetail(t *testing.T) {
 	}
 }
 
-// #42: an IP denied by hand is blocked from the first call and unblocked when
-// it is deleted.
+// An IP denied by hand is blocked from the first call and unblocked when it is deleted.
 func TestW_ManualDeniedIP(t *testing.T) {
 	initForTest(t)
 	ip := "203.0.113.7"
@@ -113,7 +108,7 @@ func TestW_ManualDeniedIP(t *testing.T) {
 	if !ok {
 		t.Fatalf("add: %q", msg)
 	}
-	if !perIPNotAvailable(clientOf(ip), true) {
+	if !perIPNotAvailable(clientOf(ip)) {
 		t.Fatal("the denied IP isn't blocked on the first call")
 	}
 	globalMutex.Lock()
@@ -122,13 +117,12 @@ func TestW_ManualDeniedIP(t *testing.T) {
 	if !ok {
 		t.Fatalf("delete: %q", msg)
 	}
-	if perIPNotAvailable(clientOf(ip), true) {
+	if perIPNotAvailable(clientOf(ip)) {
 		t.Fatal("the IP is still blocked after deleting it")
 	}
 }
 
-// #7: ipReferences must not grow without limit: the periodic cleanup forgets
-// the IPs idle for longer than CIL.
+// The periodic cleanup forgets the IPs idle for longer than CIL, so that ipReferences doesn't grow without limit.
 func TestP07_IPRefMemory(t *testing.T) {
 	initForTest(t)
 	if ok, msg := defaultSettingValidators["."]["CIL"]("1000", "Admin"); !ok {
@@ -139,7 +133,7 @@ func TestP07_IPRefMemory(t *testing.T) {
 	runtime.ReadMemStats(&m0)
 	n := 1_000_000
 	for i := 0; i < n; i++ {
-		perIPNotAvailable(clientOf(fmt.Sprintf("2001:db8::%x:%x", i>>16, i&0xffff)), true)
+		perIPNotAvailable(clientOf(fmt.Sprintf("2001:db8::%x:%x", i>>16, i&0xffff)))
 	}
 	time.Sleep(1100 * time.Millisecond)
 	cleanIPReferences()
@@ -153,19 +147,18 @@ func TestP07_IPRefMemory(t *testing.T) {
 	}
 }
 
-// #42, §5.2: the "@" entries of an earlier turbo.config are loaded as manual
-// denials (the expired ones are discarded), and saving writes only those, not
-// the temporary marks of the global limiter.
+// The "@" entries of an earlier turbo.config are loaded as manual denials (the expired ones are discarded), and saving
+// writes only those, not the temporary marks of the global limiter (§5.2).
 func TestC_DeniedIPsFromConfig(t *testing.T) {
 	dir := initForTest(t)
 	cfg := `{"localhost":{"":{}},"@":{"203.0.113.8":"9999999999","203.0.113.9":"1000"}}`
 	os.WriteFile(dir+"turbo.config", []byte(cfg), 0600)
 	configFileStamp = configStamp{}
 	updateSettings(false)
-	if !perIPNotAvailable(clientOf("203.0.113.8"), true) {
+	if !perIPNotAvailable(clientOf("203.0.113.8")) {
 		t.Error("the active IP of turbo.config isn't blocked")
 	}
-	if perIPNotAvailable(clientOf("203.0.113.9"), true) {
+	if perIPNotAvailable(clientOf("203.0.113.9")) {
 		t.Error("the expired IP of turbo.config is blocked")
 	}
 	if !saveDefaultConfig() {
@@ -178,9 +171,8 @@ func TestC_DeniedIPsFromConfig(t *testing.T) {
 	}
 }
 
-// An IP of fewer than 3 characters ("::" is a valid IPv6) must not panic when
-// it is added, neither from the panel nor when loading turbo.config (there it
-// would bring down the startup).
+// An IP of fewer than 3 characters ("::" is a valid IPv6) must not panic when it is added, neither from the panel nor
+// when loading turbo.config, where it would bring down the startup.
 func TestW_DeniedIPShortAddress(t *testing.T) {
 	dir := initForTest(t)
 	func() {

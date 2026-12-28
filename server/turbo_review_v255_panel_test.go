@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the panel of the review of v2.5.5: each failed before its fix.
-
 import (
 	"bytes"
 	"crypto/tls"
@@ -72,14 +70,12 @@ func (page *r255Page) send(overHTTPS bool, action string, parameters url.Values,
 	return response.StatusCode, string(answer)
 }
 
-// B18: the panel set any MBB from 1 byte. With 10, meant as megabytes in a field in bytes, it answered "Maximum body size
-// saved", and 413 from then on to every action with parameters: the one that puts it back and the one that saves among
-// them. Now it keeps the room that its own requests need, also with the longest password; a turbo.config may still have
-// less, and a limit can always be raised.
+// The panel keeps in MBB the room that its own requests need, also with the longest password: otherwise it couldn't
+// undo the change. A turbo.config may have less, and a limit can always be raised.
 func TestR255_B18_TheBodyLimitLeavesRoomForThePanel(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
-	password := strings.Repeat("ñ", maxPasswordBytes/2) // The longest one there is, and each byte takes three in the body
+	password := strings.Repeat("ñ", maxPasswordBytes/2) // The longest one, and each byte takes three in the body
 	if err := setPanelPassword(password); err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +122,8 @@ func TestR255_B18_TheBodyLimitLeavesRoomForThePanel(t *testing.T) {
 	}
 }
 
-// B18: the panel set an MHB of 600, and browsers, whose requests take more over HTTPS, got 431 there, on the panel and on
-// every site. Now it says how much the very request that sets it needs, with room for the others: with that limit, a
-// browser that set it over HTTP, where it sends fewer headers, opens the panel, also over HTTPS (HTTP/2, where they take
-// the most), and undoes it.
+// The panel keeps in MHB the room that the request that sets it needs, with some for the others: a browser that set it
+// over HTTP can still open the panel, also over HTTPS, where its headers take the most, and undo it.
 func TestR255_B18_TheHeaderLimitLeavesRoomForTheBrowser(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -220,7 +214,7 @@ func TestR255_B18_TheHeaderLimitLeavesRoomForTheBrowser(t *testing.T) {
 	}
 }
 
-// B18: headerListSize counts what MHB limits over HTTP/2, to the byte: a request is answered with a limit of its size, and
+// headerListSize counts what MHB limits over HTTP/2, to the byte: a request is answered with a limit of its size, and
 // gets 431 with one byte less.
 func TestR255_B18_TheHeadersAreCountedAsOverHTTP2(t *testing.T) {
 	initForTest(t)

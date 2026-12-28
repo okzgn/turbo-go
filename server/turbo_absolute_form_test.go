@@ -1,8 +1,5 @@
 package server
 
-// T32 (N38): a request in absolute form (GET http://host/x HTTP/1.1) is served
-// like one in origin form, and Go answers OPTIONS *.
-
 import (
 	"bufio"
 	"net"
@@ -12,7 +9,7 @@ import (
 	"time"
 )
 
-// rawFullRequest sends a whole HTTP/1.1 request as it is and returns the response.
+// rawFullRequest sends an HTTP/1.1 request as it is and returns the response.
 func rawFullRequest(t *testing.T, base, request string) (*http.Response, string) {
 	t.Helper()
 	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
@@ -68,9 +65,8 @@ func TestN38_OptionsAsterisk(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S3: a target that doesn't start with "/" (an opaque one, such as x:@evil.test, or "*" outside
-// OPTIONS) gets 400. Before, it was taken as the path and went after the host of a redirection: with W on,
-// Location: http://www.localhost@evil.test.
+// A target that doesn't start with "/" (an opaque one, such as x:@evil.test, or "*" outside OPTIONS) gets 400: taken as
+// the path, it would go after the host of a redirection (Location: http://www.localhost@evil.test).
 func TestRL_S3_TargetWithoutSlash(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()

@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -42,27 +42,21 @@ import (
 	"turbo/customNetHttp"
 )
 
-// serverErrorLog is the ErrorLog of both servers (Go's errors of the connections) and cgiErrorLog that of the CGIs
-// (a CGI that fails, or whose client goes away): both write through errorLines, as warnings.
+// serverErrorLog is the ErrorLog of both servers (Go's errors of the connections), and cgiErrorLog that of the CGIs.
 var (
 	serverErrorLog = log.New(errorLines, "", 0)
 	cgiErrorLog    = log.New(errorLines, "", 0)
 )
 
-// errorLines is where the error lines of the connections and of the CGIs are written: each kind once at once and
-// then at most once a minute, with the count and the last line.
 var errorLines = &aggregatedLog{}
 
-// scriptLines is where the standard error of the CGIs and of the workers of the mode dx goes, grouped as errorLines:
-// a PHP with log_errors on writes a line for each request that a client makes, and written one by one they filled the
-// log, and journald dropped Turbo's own messages past its rate limit.
+// scriptLines is where the standard error of the CGIs and of the dx workers goes, grouped too: a PHP with log_errors on
+// writes a line for each request.
 var scriptLines = &aggregatedLog{kindOf: scriptLineKind}
 
-// scriptLineKind is the kind of a line of a script's standard error: its first four words, the program among them
-// (scriptStderr), with their digits as "0". The lines of Turbo's own errors stop at a word with a digit (an address, a
-// port), which here is the name of a site or of a script as often as not ("[dx-lua] site2.example/x.lua: …"): with
-// every script of such a site in one kind, only the first error of any of them was written, and a minute later the
-// last. The numbers that change from a line to the next (of a line of code, of an id) still make one kind.
+// scriptLineKind is the kind of a line of a script's standard error: its first four words, the program among them, with
+// their digits as "0". Stopping at a digit, as aggregatedLogKind, all the scripts of a site with one in its name would
+// be one kind.
 func scriptLineKind(line string) string {
 	words := strings.Fields(line)
 	if len(words) > 4 {
@@ -79,13 +73,12 @@ func scriptLineKind(line string) string {
 // maxScriptLine is the most of a line of a script's standard error that is logged.
 const maxScriptLine = 4 << 10
 
-// scriptStderr is the standard error of a program (a CGI, a worker): it cuts what it gets into lines, of at most
-// maxScriptLine bytes, and writes each to scriptLines after the name of the program in brackets, one word, so that the
-// kind of a line is the program and the first words of its message.
+// scriptStderr is the standard error of a program (a CGI, a worker): it writes each line, cut at maxScriptLine bytes,
+// to scriptLines after the name of the program in brackets, one word.
 type scriptStderr struct {
 	mutex    sync.Mutex
 	prefix   string
-	ownName  string // The prefix without the ".exe" of Windows, as a program names itself ("[dx-lua] ")
+	ownName  string // The prefix without ".exe", as a program names itself
 	pending  []byte
 	dropping bool // The rest of a line longer than maxScriptLine
 }
@@ -140,14 +133,13 @@ func (w *scriptStderr) writeLocked(cut bool) {
 		line += " (cut)"
 	}
 	prefix := w.prefix
-	// The program names itself already ("[dx-lua] …"), on Windows without its ".exe": "[dx-lua.exe] [dx-lua] …" there
+	// The program names itself already
 	if strings.HasPrefix(line, prefix) || strings.HasPrefix(line, w.ownName) {
 		prefix = ""
 	}
 	_, _ = scriptLines.Write([]byte(prefix + strings.ToValidUTF8(line, "\uFFFD")))
 }
 
-// flush writes what is left without its line break, once the program has ended.
 func (w *scriptStderr) flush() {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
@@ -157,9 +149,8 @@ func (w *scriptStderr) flush() {
 	w.pending, w.dropping = w.pending[:0], false
 }
 
-// logLine is what a program wrote in several lines, as Certbot does, as one line for an attribute of the log: its line
-// breaks and runs of blanks are one space and, if it is longer than maxScriptLine, its middle is left out, as the reason
-// of a failure is at its start (what Certbot answers) or at its end (an error of Python).
+// logLine is what a program wrote in several lines as one, for an attribute of the log. Beyond maxScriptLine its middle
+// is left out: the reason of a failure is at the start (Certbot) or at the end (Python).
 func logLine(text string) string {
 	line := strings.Join(strings.Fields(strings.ToValidUTF8(text, "\uFFFD")), " ")
 	if len(line) <= maxScriptLine {
@@ -169,23 +160,21 @@ func logLine(text string) string {
 	return strings.ToValidUTF8(start, "") + " [...] " + strings.ToValidUTF8(end, "")
 }
 
-// aggregatedLog writes lines that anyone can make the server write, one per connection or per frame (a failed TLS
-// handshake, a bogus HTTP/2 preface, a GOAWAY with an error, a protocol error, a client gone from a CGI…), as
-// warnings: the first of each kind at once, and those that follow within aggregatedLogInterval counted, and written
-// when it ends with the count and the last one. One line each let anyone fill the log, and journald, past its rate
-// limit, dropped Turbo's other messages. The kinds are the first words of a line, up to one with a digit (an
-// address, a port), or what kindOf says; at most aggregatedLogKinds are kept apart, and the rest share one.
+// aggregatedLog writes, as warnings, lines that anyone can make the server write: the first of each kind at once, and
+// those that follow within aggregatedLogInterval counted, and written when it ends with the count and the last one. One
+// line each would fill the log, and journald, past its rate limit, would drop Turbo's other messages. At most
+// aggregatedLogKinds are kept apart; the rest share one.
 type aggregatedLog struct {
 	kindOf func(line string) string // The kind of a line, if not aggregatedLogKind's
 	mutex  sync.Mutex
 	kinds  map[string]*aggregatedKind
 	timer  *time.Timer // The next write of the lines counted, while there are any
-	closed bool        // Since the shutdown wrote what was counted (close): each line is written at once
+	closed bool        // Since close: each line is written at once
 }
 
 type aggregatedKind struct {
-	count  int       // Lines counted and not written yet
-	last   string    // The last of them
+	count  int // Lines counted and not written yet
+	last   string
 	logged time.Time // When a line of this kind was last written
 }
 
@@ -194,8 +183,8 @@ const (
 	aggregatedLogKinds    = 64
 )
 
-// aggregatedLogKind is the kind of a line: its first four words, up to one with a digit after the first (an address,
-// a port; the first may be "http2:"), or for a panic that of panicLogKind.
+// aggregatedLogKind is the kind of a line: its first four words, up to one with a digit (an address, a port) after the
+// first, which may be "http2:"; or that of panicLogKind.
 func aggregatedLogKind(line string) string {
 	if kind, isPanic := panicLogKind(line); isPanic {
 		return kind
@@ -212,8 +201,7 @@ func aggregatedLogKind(line string) string {
 }
 
 // panicLogKind is the kind of the line of a handler's panic, "http: panic serving <address>: <value>" with its stack:
-// the value up to its first digit and the function in which it panicked (the frame after "panic("). All the panics
-// were one kind, and within a minute only the last one's stack was written, the others' lost.
+// the value up to its first digit and the function that panicked, so that the stack of each different panic is written.
 func panicLogKind(line string) (string, bool) {
 	first, stack, _ := strings.Cut(line, "\n")
 	for _, prefix := range []string{"http: panic serving ", "http2: panic serving "} {
@@ -221,7 +209,7 @@ func panicLogKind(line string) (string, bool) {
 		if !found {
 			continue
 		}
-		_, value, _ := strings.Cut(after, ": ") // After the client's address
+		_, value, _ := strings.Cut(after, ": ")
 		if digit := strings.IndexAny(value, "0123456789"); digit != -1 {
 			value = value[:digit]
 		}
@@ -230,7 +218,7 @@ func panicLogKind(line string) (string, bool) {
 			switch {
 			case strings.HasPrefix(frame, "panic("):
 				panicked = true
-			case panicked && frame != "" && !strings.HasPrefix(frame, "\t"): // The function after it, not its file
+			case panicked && frame != "" && !strings.HasPrefix(frame, "\t"): // The function, not its file
 				function, _, _ = strings.Cut(frame, "(")
 			}
 			if function != "" {
@@ -265,8 +253,8 @@ func (l *aggregatedLog) Write(p []byte) (int, error) {
 	}
 	entry := l.kinds[kind]
 	if entry == nil && len(l.kinds) >= aggregatedLogKinds-1 {
-		// The kinds without a line counted nor written for an interval are forgotten: kept forever, the first 63
-		// that ever came (part of each is what a client sends) left every later one in "(other)".
+		// The kinds idle for an interval are forgotten: part of a line is what a client sends, which could take every
+		// place for good.
 		for known, old := range l.kinds {
 			if old.count == 0 && now.Sub(old.logged) >= aggregatedLogInterval {
 				delete(l.kinds, known)
@@ -298,24 +286,12 @@ func (l *aggregatedLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// close writes the lines counted and, from then on, each line at once: the shutdown calls it last, and what was
-// counted after its flush was lost.
+// close writes the lines counted and, from then on, each line at once: the shutdown calls it last.
 func (l *aggregatedLog) close() {
 	l.mutex.Lock()
 	l.closed = true
 	l.mutex.Unlock()
 	l.flush()
-}
-
-// reopen groups the lines again, as at the start, with nothing counted (for the tests, after a shutdown).
-func (l *aggregatedLog) reopen() {
-	l.mutex.Lock()
-	defer l.mutex.Unlock()
-	if l.timer != nil {
-		l.timer.Stop()
-		l.timer = nil
-	}
-	l.closed, l.kinds = false, nil
 }
 
 // flush writes the lines counted, one per kind, with the count and the last one.
@@ -344,11 +320,10 @@ func (l *aggregatedLog) flush() {
 	}
 }
 
-// visitsLogOpen and denialsLogOpen say, without logMutex, whether each log is open. Most servers have no turbo.visits:
-// every request built its line and took the lock, one for all of them, only to find that out.
+// visitsLogOpen and denialsLogOpen say whether each log is open without taking logMutex: most servers have no
+// turbo.visits.
 var visitsLogOpen, denialsLogOpen atomic.Bool
 
-// logsOpenLocked notes which logs are open. Callers hold logMutex.
 func logsOpenLocked() {
 	visitsLogOpen.Store(visitsLogFile != nil)
 	denialsLogOpen.Store(denialsLogFile != nil)
@@ -399,16 +374,15 @@ func serverGetLogState(logType string) *os.File {
 	return nil
 }
 
-// refreshLogFiles opens or closes each log depending on whether its file exists in baseDir, and opens it again
-// when the file at that path is no longer the one open (rotated by renaming it, as logrotate does). It runs with
-// the periodic settings check, so requests never stat the files.
+// refreshLogFiles opens or closes each log as its file exists in baseDir or not, and opens it again when the file there
+// is another one (rotated by renaming it). It runs with the periodic settings check: requests never stat the files.
 func refreshLogFiles(baseDir string) {
 	for _, logType := range []string{visitsLogName, denialsLogName} {
 		pathInfo, statErr := os.Stat(baseDir + logType)
 		openFile := serverGetLogState(logType)
 		if openFile != nil && statErr == nil {
 			if openInfo, err := openFile.Stat(); err == nil && os.SameFile(openInfo, pathInfo) {
-				continue // Still the same file
+				continue
 			}
 		}
 		if statErr == nil && !pathInfo.Mode().IsRegular() { // A FIFO would wait for a reader, with settingsUpdateMutex held
@@ -423,11 +397,10 @@ func refreshLogFiles(baseDir string) {
 		if statErr == nil {
 			logFile, openErr := os.OpenFile(baseDir+logType, os.O_APPEND|os.O_CREATE|os.O_WRONLY|logOpenFlags, 0600) // #nosec G304 -- fixed log name in the sites directory
 			if openErr == nil {
-				serverSetLogState(logType, logFile) // Closes the one that was open
+				serverSetLogState(logType, logFile)
 				logOpenProblems.Delete(baseDir + logType)
 			} else if previous, _ := logOpenProblems.Swap(baseDir+logType, openErr.Error()); previous != openErr.Error() {
-				// Once while the error is the same (this runs every 30 s); the file that was open, if any, keeps
-				// getting the lines
+				// Once while the error is the same; the file that was open, if any, keeps getting the lines
 				slog.Warn("Can't open the log", "file", baseDir+logType, "error", openErr)
 			}
 		} else if openFile != nil {
@@ -436,14 +409,11 @@ func refreshLogFiles(baseDir string) {
 	}
 }
 
-// logOpenProblems is, per log path, the error with which it last couldn't be opened, so that it is warned about
-// once while it lasts (a rotation that leaves the file with another owner, for example).
+// logOpenProblems is, per log path, the last error of opening it, to warn about it once.
 var logOpenProblems sync.Map
 
-// logField writes a field of a log line as it is, or quoted and escaped if it has spaces, quotes, control
-// characters (C1 ones too), other characters that don't print (such as U+2028, a line break for some tools) or
-// invalid UTF-8, so that each line keeps its fields apart (an HTTP/2 path may have spaces) and shows in a terminal
-// as it is.
+// logField writes a field of a log line as it is, or quoted and escaped if it has spaces, quotes, characters that don't
+// print or invalid UTF-8: a client can't forge fields or lines, nor send sequences to a terminal.
 func logField(field string) string {
 	if field == "" {
 		return `""`
@@ -462,7 +432,7 @@ func serverWriteLogs(logType string, request *customNetHttp.Request, timestamp i
 		open = &denialsLogOpen
 	}
 	if !open.Load() {
-		return // Not open: nothing to build nor to wait for (a log opened right now gets the next line)
+		return
 	}
 	line := ""
 	if request == nil { // A line of turbo.denials: who (the first word of prefix), when (Unix seconds) and what

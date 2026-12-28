@@ -1,7 +1,7 @@
 package server
 
-// A5 (H6): the global limiter has its own setting (CGL, requests per second
-// in total), disabled by default, and it does not mark any IP.
+// The global limiter has its own setting (CGL, requests per second in total), disabled by default, and does not mark
+// any IP.
 
 import (
 	"bytes"
@@ -13,8 +13,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// responseRecorder is an in-memory ResponseWriter to call the handler
-// without a network, with any client IP.
+// responseRecorder is an in-memory ResponseWriter to call the handler without a network, with any client IP.
 type responseRecorder struct {
 	header customNetHttp.Header
 	code   int
@@ -51,14 +50,13 @@ func serveFrom(handler func(customNetHttp.ResponseWriter, *customNetHttp.Request
 	return rec
 }
 
-// waitNextSecond waits for the start of the next second, so that a burst
-// falls in a single window of the global limiter.
+// waitNextSecond waits for the start of the next second, so that a burst falls in a single window of the global
+// limiter.
 func waitNextSecond() {
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 10*time.Millisecond)))
 }
 
-// H6: with the default values, 300 requests from 300 IPs in less than a
-// second are all served: there is no global limit.
+// With the default values, 300 requests from 300 IPs in less than a second are all served: there is no global limit.
 func TestA5_NoGlobalLimitByDefault(t *testing.T) {
 	initForTest(t)
 	handler := serverHandlerFn(false)
@@ -70,8 +68,8 @@ func TestA5_NoGlobalLimitByDefault(t *testing.T) {
 	}
 }
 
-// H6, D4: with CGL=50, the requests above 50 in a second get 503 with
-// Retry-After: 1, not 429; in the next second nobody is blocked.
+// With CGL=50, the requests above 50 in a second get 503 with Retry-After: 1, not 429; in the next second nobody is
+// blocked.
 func TestA5_GlobalLimitCGL(t *testing.T) {
 	initForTest(t)
 	validator, exists := defaultSettingValidators["."]["CGL"]
@@ -109,8 +107,7 @@ func TestA5_GlobalLimitCGL(t *testing.T) {
 	}
 }
 
-// D4: CGL accepts 0 (disabled) or 10 to 1 000 000, is saved in turbo.config
-// and is read again.
+// CGL accepts 0 (disabled) or 10 to 1 000 000, is saved in turbo.config and is read again.
 func TestA5_CGLSetting(t *testing.T) {
 	dir := initForTest(t)
 	validator, exists := defaultSettingValidators["."]["CGL"]
@@ -128,7 +125,7 @@ func TestA5_CGLSetting(t *testing.T) {
 		}
 	}
 	globalMutex.Unlock()
-	saved := saveDefaultConfig() // Takes the locks itself (T20)
+	saved := saveDefaultConfig()
 	globalMutex.Lock()
 	if !saved {
 		t.Fatal("could not save")
@@ -146,10 +143,8 @@ func TestA5_CGLSetting(t *testing.T) {
 	}
 }
 
-// H59: the global counter does not go back to an earlier second: a request
-// that read the time just before the second changed counts in the new
-// second, without resetting it, and no concurrent request is lost from the
-// count.
+// The global counter does not go back to an earlier second: a request that read the time just before the second changed
+// counts in the new second, and no concurrent request is lost from the count.
 func TestH59_GlobalWindowOnlyMovesForward(t *testing.T) {
 	initForTest(t)
 	globalRequestLimit.Store(3)
@@ -181,7 +176,7 @@ func TestH59_GlobalWindowOnlyMovesForward(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	// The last second (2003) counted at least its 2000 requests (some late ones of 2002 count there too).
+	// The last second (2003) counted at least its 2000 requests, and maybe some late ones of 2002.
 	globalRequestLimit.Store(2000)
 	if !globalRateExceededAt(2003) {
 		t.Error("the count of second 2003 lost concurrent requests: the 2001st does not exceed a limit of 2000")

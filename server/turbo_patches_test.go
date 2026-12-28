@@ -1,8 +1,7 @@
 package server
 
-// Turbo's customizations of Go's net/http (patches P1-P12 of
-// customNetHttp/PATCHES.md, T2.1). The patches P6 (IT in HTTP/2) and P12 (CGI)
-// also have their tests in turbo_fork_test.go and turbo_serving_test.go.
+// Turbo's customizations of Go's net/http (patches P1-P13 of customNetHttp/PATCHES.md). P6 (IT in HTTP/2) and P12 (CGI)
+// also have tests in turbo_fork_test.go and turbo_serving_test.go.
 
 import (
 	"bufio"
@@ -25,8 +24,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// expectedTemplate reproduces Turbo's error response for a code: the template and its line break, and the detail on
-// a line of its own if there is one (without one there was an empty line more: GGCH H-15.g).
+// expectedTemplate reproduces Turbo's error response for a code: the template and its line break, and the detail on a
+// line of its own if there is one.
 func expectedTemplate(code int, detail string) string {
 	templates := *customNetHttp.TurboErrorTemplates.Load()
 	v, ok := templates[code]
@@ -54,8 +53,8 @@ func withLimit(t testing.TB, limit interface {
 	t.Cleanup(func() { limit.Store(previous) })
 }
 
-// forkServer starts a customNetHttp.Server with the given handler, over
-// HTTP or HTTPS (with HTTP/2), and returns its address.
+// forkServer starts a customNetHttp.Server with the given handler, over HTTP or HTTPS (with HTTP/2), and returns its
+// address.
 func forkServer(t testing.TB, withTLS bool, h func(customNetHttp.ResponseWriter, *customNetHttp.Request)) string {
 	t.Helper()
 	srv := &customNetHttp.Server{Handler: customNetHttp.HandlerFunc(h)}
@@ -120,8 +119,8 @@ func checkError(t *testing.T, what string, res *http.Response, body string, code
 	}
 }
 
-// P1, P3 and P4: HTTP/1 errors before the handler with the template, the
-// Server header and Connection: close; exact limits of URI and headers.
+// P1, P3 and P4: HTTP/1 errors before the handler with the template, the Server header and Connection: close; exact
+// limits of URI and headers.
 func TestT21_P1_HTTP1Errors(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxURILength, 40)
@@ -146,8 +145,7 @@ func TestT21_P1_HTTP1Errors(t *testing.T) {
 		}
 	}
 
-	// Exact limits: a URI of 40 bytes and a header of exactly 600 bytes get
-	// through; one byte more doesn't.
+	// Exact limits: a URI of 40 bytes and a header of 600 get through; one byte more doesn't.
 	if res, _ := sendRaw(t, addr, "GET /"+strings.Repeat("u", 39)+" HTTP/1.1\r\nHost: x\r\n\r\n"); res.StatusCode != 200 {
 		t.Errorf("URI of 40 bytes: %d; expected 200", res.StatusCode)
 	}
@@ -163,8 +161,8 @@ func TestT21_P1_HTTP1Errors(t *testing.T) {
 	}
 }
 
-// h2 is a minimal HTTP/2 client to send frames that the standard library's
-// client doesn't allow (headers of an exact size, RST_STREAM).
+// h2 is a minimal HTTP/2 client to send frames that the standard library's client doesn't allow (headers of an exact
+// size, RST_STREAM).
 type h2 struct {
 	t  *testing.T
 	c  net.Conn
@@ -172,10 +170,8 @@ type h2 struct {
 	id uint32
 }
 
-// dialRetrying connects with dialer, retrying for up to 20 s. The fuzz tests open a connection per input: on
-// Windows, at that speed, tens of thousands of connections of the previous inputs (and of the previous target)
-// stay in TIME_WAIT and a dial may find no free local port for a moment ("Only one usage of each socket
-// address"), which says nothing of the server.
+// dialRetrying connects with dialer, retrying for up to 20 s. The fuzz tests open a connection per input: on Windows,
+// tens of thousands stay in TIME_WAIT and a dial may find no free local port for a moment.
 func dialRetrying(t testing.TB, dialer *net.Dialer, addr string) net.Conn {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
@@ -239,8 +235,8 @@ func hpackLiteral(b *bytes.Buffer, name, value string) {
 	b.WriteString(value)
 }
 
-// request opens a stream with a GET and the given headers (name, value pairs
-// after the pseudo-headers) and returns its identifier.
+// request opens a stream with a GET and the given headers (name, value pairs after the pseudo-headers) and returns its
+// identifier.
 func (h *h2) request(path string, extra ...string) uint32 {
 	var b bytes.Buffer
 	fields := append([]string{":method", "GET", ":scheme", "https", ":path", path, ":authority", "x"}, extra...)
@@ -253,8 +249,8 @@ func (h *h2) request(path string, extra ...string) uint32 {
 	return id
 }
 
-// read reads frames until the stream ends and returns the body, or until
-// a GOAWAY (it returns its error code with goaway = true).
+// read reads frames until the stream ends and returns the body, or until a GOAWAY (it returns its error code with
+// goaway = true).
 func (h *h2) read(stream uint32) (body string, goaway bool, code uint32) {
 	var b bytes.Buffer
 	for {
@@ -286,8 +282,8 @@ func (h *h2) read(stream uint32) (body string, goaway bool, code uint32) {
 	}
 }
 
-// readHeaders reads frames until the HEADERS of the stream and returns its fields. Use it on a new connection:
-// the block then decodes with an empty HPACK table, as the server's is when it writes it.
+// readHeaders reads frames until the HEADERS of the stream and returns its fields. Use it on a new connection: the
+// block is decoded with an empty HPACK table.
 func (h *h2) readHeaders(stream uint32) map[string]string {
 	for {
 		header := make([]byte, 9)
@@ -322,9 +318,9 @@ func (h *h2) readHeaders(stream uint32) map[string]string {
 	}
 }
 
-// P2, P3 and P5: over HTTP/2, a :path above TurboMaxURILength gives 414 and a list of
-// headers above TurboMaxHeaderBytes (bytes of name and value plus 32 per field, as
-// HTTP/2 counts them; C6) gives 431, both with the template; the limit is exact.
+// P2, P3 and P5: over HTTP/2, a :path above TurboMaxURILength gives 414 and a list of headers above TurboMaxHeaderBytes
+// (bytes of name and value plus 32 per field, as HTTP/2 counts them) gives 431, both with the template; the limit is
+// exact.
 func TestT21_P2_HTTP2Limits(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxURILength, 40)
@@ -339,8 +335,8 @@ func TestT21_P2_HTTP2Limits(t *testing.T) {
 		t.Errorf(":path of 41 bytes: %q; expected the template's 414", body)
 	}
 
-	// :method GET :scheme https :path / :authority x add up to 7+3+7+5+5+1+10+1 = 39
-	// bytes, plus 32 for each of the five fields; x-padding fills up the total.
+	// :method GET :scheme https :path / :authority x add up to 7+3+7+5+5+1+10+1 = 39 bytes, plus 32 for each of the
+	// five fields; x-padding fills up the total.
 	padding := func(total int) string { return strings.Repeat("r", total-39-len("x-padding")-5*32) }
 	if body, _, _ := h.read(h.request("/", "x-padding", padding(600))); body != "ok" {
 		t.Errorf("headers of 600 bytes: %q; expected ok", body)
@@ -356,8 +352,8 @@ func TestT21_P2_HTTP2Limits(t *testing.T) {
 	}
 }
 
-// C6 (H29): over HTTP/2 each field counts 32 bytes besides its name and its
-// value, as in Go: with MHB = 5000, 200 headers of 1 byte don't fit.
+// Over HTTP/2 each field counts 32 bytes besides its name and its value: with MHB = 5000, 200 headers of 1 byte don't
+// fit.
 func TestC6_HTTP2FieldOverhead(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 5000)
@@ -375,8 +371,8 @@ func TestC6_HTTP2FieldOverhead(t *testing.T) {
 	}
 }
 
-// Go 1.27 accepts at most 500 header fields in a request (PATCHES.md, "Without a patch"), whatever MHB allows: one more
-// gets the template's 431, in HTTP/1 and in HTTP/2, where the pseudo-headers count too and the connection goes on.
+// Go accepts at most 500 header fields in a request (PATCHES.md, "Without a patch"), whatever MHB allows: one more gets
+// the template's 431, in HTTP/1 and in HTTP/2, where the pseudo-headers count too and the connection goes on.
 func TestGo127_FiveHundredHeaderFields(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 20480)
@@ -403,11 +399,9 @@ func TestGo127_FiveHundredHeaderFields(t *testing.T) {
 	}
 }
 
-// P11 (N49): only the RST_STREAM frames that cancel an open stream count, and
-// the limit is 4 times the connection's concurrent streams (200 with 50):
-// cancelling the 50 streams in progress twice in a second doesn't close the
-// connection; opening and cancelling 500 in a second closes it with GOAWAY
-// (ENHANCE_YOUR_CALM). Those of streams that already ended don't count.
+// P11: only the RST_STREAM frames that cancel an open stream count, and the limit is 4 times the connection's
+// concurrent streams (200 with 50): cancelling the 50 streams in progress twice in a second doesn't close the
+// connection; opening and cancelling 500 in a second closes it with GOAWAY (ENHANCE_YOUR_CALM).
 func TestT21_P11_RSTStream(t *testing.T) {
 	initForTest(t)
 	slow := func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
@@ -443,7 +437,7 @@ func TestT21_P11_RSTStream(t *testing.T) {
 		cancelStreams(h, openStreams(h, 50))
 		time.Sleep(50 * time.Millisecond)
 	}
-	h.frame(6, 0, 0, make([]byte, 8)) // PING: the response arrives if the connection is still open
+	h.frame(6, 0, 0, make([]byte, 8)) // The response arrives if the connection is still open
 	if _, goaway, code := h.read(0); goaway {
 		t.Fatalf("50 streams in progress cancelled twice: GOAWAY with code %d", code)
 	}
@@ -460,9 +454,8 @@ func TestT21_P11_RSTStream(t *testing.T) {
 	}
 
 	h = dialH2(t, addr)
-	// In rounds, each one followed by a PING whose answer is waited for. The server closes the connection a second
-	// after its GOAWAY, and 500 streams were sent in one go before anything was read: a client that was still
-	// writing them by then (a machine that stalled) ended with an error of the connection instead of the frame.
+	// In rounds, each one followed by a PING whose answer is waited for: the server closes the connection a second
+	// after its GOAWAY, and a client still writing by then would get an error of the connection instead of the frame.
 	for round := 0; round < 80; round++ {
 		for i := 0; i < 25; i++ {
 			cancelStreams(h, openStreams(h, 1))
@@ -481,8 +474,8 @@ func TestT21_P11_RSTStream(t *testing.T) {
 	t.Errorf("2000 streams opened and cancelled, 25 at a time, without a GOAWAY; expected it over 200 in a second")
 }
 
-// P6: the HTTP/1 timeouts are read on each connection: IT and RHT enabled with
-// the server running close the idle or slow connections.
+// P6: the HTTP/1 timeouts are read on each connection: IT and RHT enabled with the server running close the idle or
+// slow connections.
 func TestT21_P6_TimeoutsHTTP1(t *testing.T) {
 	initForTest(t)
 	previous := *serverTimeLimits.Load()
@@ -530,8 +523,7 @@ func TestT21_P6_TimeoutsHTTP1(t *testing.T) {
 	}
 }
 
-// B4 (H15): with RHT or IT at 0, the header read and the idle time use RT,
-// as in Go, instead of having no limit.
+// With RHT or IT at 0, the header read and the idle time use RT, as in Go.
 func TestB4_ZeroTimeoutsUseRT(t *testing.T) {
 	initForTest(t)
 	previous := *serverTimeLimits.Load()
@@ -576,8 +568,8 @@ func TestB4_ZeroTimeoutsUseRT(t *testing.T) {
 	}
 }
 
-// P7: if the handler doesn't read the body, the connection is closed instead
-// of draining it (Go reads up to 256 KiB and reuses it).
+// P7: if the handler doesn't read the body, the connection is closed instead of draining it (Go reads up to 256 KiB and
+// reuses it).
 func TestT21_P7_UnreadBody(t *testing.T) {
 	initForTest(t)
 	addr := forkServer(t, false, okHandler)
@@ -589,7 +581,7 @@ func TestT21_P7_UnreadBody(t *testing.T) {
 		t.Error("missing Connection: close with the body unread")
 	}
 
-	// B1 (H13): with the body read to the end, the connection is reused, as in Go.
+	// With the body read to the end, the connection is reused, as in Go.
 	addr = forkServer(t, false, func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
 		io.Copy(io.Discard, r.Body)
 		io.WriteString(w, "ok")
@@ -642,8 +634,7 @@ func TestT21_P8_ServerHeader(t *testing.T) {
 	}
 }
 
-// C4 (H27): ParseMultipartForm with maxMemory <= 0 uses MBB as the limit and
-// doesn't create temporary files.
+// ParseMultipartForm with maxMemory <= 0 uses MBB as the limit and doesn't create temporary files.
 func TestC4_ParseMultipartFormZero(t *testing.T) {
 	initForTest(t)
 	result := make(chan string, 1)
@@ -676,8 +667,7 @@ func TestC4_ParseMultipartFormZero(t *testing.T) {
 	}
 }
 
-// C7 (H30): a urlencoded form is kept whole in memory, so it is limited to
-// 10 MiB even when MBB is larger (as in Go).
+// A urlencoded form is kept whole in memory, so it is limited to 10 MiB even when MBB is larger (as in Go).
 func TestC7_URLEncodedFormLimit(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxBodySize, 100<<20)
@@ -699,9 +689,8 @@ func TestC7_URLEncodedFormLimit(t *testing.T) {
 	}
 }
 
-// H53: the 10 MiB cap of urlencoded forms applies while reading, also when
-// the handler already limits the body with MaxBytesReader to more: no more
-// is read (nor kept in memory) than what is going to be accepted.
+// The 10 MiB cap of urlencoded forms applies while reading, also when the handler already limits the body with
+// MaxBytesReader to more.
 func TestH53_URLEncodedLimitWithMaxBytesReader(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxBodySize, 100<<20)
@@ -743,9 +732,8 @@ func (l *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// H54: over HTTP/2, SETTINGS_MAX_HEADER_LIST_SIZE announces the same limit that
-// is applied (MHB, with 32 bytes per field): a client that respects what was
-// announced doesn't get 431 for a list of headers the server said it accepts.
+// Over HTTP/2, SETTINGS_MAX_HEADER_LIST_SIZE announces the same limit that is applied (MHB, with 32 bytes per field): a
+// client that respects it doesn't get 431.
 func TestH54_HTTP2AnnouncedHeaderLimit(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 5000)
@@ -771,15 +759,15 @@ func TestH54_HTTP2AnnouncedHeaderLimit(t *testing.T) {
 	if code, err := fetch(4500); err != nil || code != 200 {
 		t.Errorf("about 4 800 bytes of headers with MHB = 5000: %d %v; expected 200", code, err)
 	}
-	// About 5 130 bytes: above MHB. The client may refuse it (the limit it was told) but the server must not
-	// announce a limit and then answer 431 below it.
+	// About 5 130 bytes, above MHB: the client may refuse it, but the server must not answer 431 below the announced
+	// limit.
 	if code, err := fetch(4800); err == nil && code == 431 {
 		t.Errorf("about 5 130 bytes of headers with MHB = 5000: the client sent it (the server announced more) and got 431")
 	}
 }
 
-// C3 (H26): a single Server header, Turbo's, even if the handler sets Server
-// (the site's headers, a CGI) or Date, over HTTP/1.1 and HTTP/2.
+// A single Server header, Turbo's, even if the handler sets Server (the site's headers, a CGI) or Date, over HTTP/1.1
+// and HTTP/2.
 func TestC3_OneServerHeader(t *testing.T) {
 	initForTest(t)
 	for _, withTLS := range []bool{false, true} {
@@ -812,8 +800,8 @@ func TestC3_OneServerHeader(t *testing.T) {
 	}
 }
 
-// P9: Error, NotFound and the responses of ServeContent use the template; a
-// template that starts with '<' is served as HTML.
+// P9: Error, NotFound and the responses of ServeContent use the template; a template that starts with '<' is served as
+// HTML.
 func TestT21_P9_ErrorTemplate(t *testing.T) {
 	initForTest(t)
 	addr := forkServer(t, false, func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
@@ -855,8 +843,7 @@ func TestT21_P9_ErrorTemplate(t *testing.T) {
 	}
 }
 
-// C8 (H31): in an HTML template, the detail of the error is escaped; in a text
-// one it is left as it is.
+// In an HTML template, the detail of the error is escaped; in a text one it is left as it is.
 func TestC8_HTMLTemplateDetailEscaped(t *testing.T) {
 	initForTest(t)
 	addr := forkServer(t, false, func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
@@ -941,9 +928,8 @@ func TestT21_P10_Forms(t *testing.T) {
 		mw.Close()
 		return send(path, mw.FormDataContentType(), b.String())
 	}
-	// Each part also costs a few hundred bytes of memory for its headers
-	// (Go's accounting): with MBB = 20000 the parts fit, but not more than
-	// TurboMaxFormParts parts nor more than TurboMaxFormHeaders headers.
+	// Each part also costs a few hundred bytes of memory for its headers (Go's accounting): with MBB = 20000 the parts
+	// fit, but not more than TurboMaxFormParts parts nor TurboMaxFormHeaders headers.
 	customNetHttp.TurboMaxBodySize.Store(20000)
 	if got := multi("/", part{false, 10, 1}, part{true, 100, 1}, part{true, 100, 1}); got != "ok 1 values 2 files" {
 		t.Errorf("multipart of 3 parts: %q", got)
@@ -986,8 +972,8 @@ func TestT21_P13_HTTP2Preface(t *testing.T) {
 	}
 }
 
-// Turbo's HTTPS server announces 50 concurrent HTTP/2 streams per
-// connection (by configuration, without a patch; Go: 250).
+// Turbo's HTTPS server announces 50 concurrent HTTP/2 streams per connection (by configuration, without a patch; Go:
+// 250).
 func TestT21_MaxConcurrentStreams(t *testing.T) {
 	initForTest(t)
 	cfg := selfSignedTLS(t)
@@ -1023,10 +1009,8 @@ func TestT21_MaxConcurrentStreams(t *testing.T) {
 	}
 }
 
-// N45: over HTTP/2, a single field larger than MHB (or a :path larger than
-// MUB) gives 431 (or 414) on its stream, with the template, and the
-// connection keeps serving; before, it closed the whole connection (GOAWAY
-// COMPRESSION_ERROR).
+// Over HTTP/2, a single field larger than MHB (or a :path larger than MUB) gives 431 (or 414) on its stream, with the
+// template, and the connection keeps serving.
 func TestN45_HTTP2FieldOverMHB(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 5000)
@@ -1044,9 +1028,8 @@ func TestN45_HTTP2FieldOverMHB(t *testing.T) {
 	}
 }
 
-// N46: over HTTP/1, the exact limit of MHB also applies to the second request
-// of a keep-alive connection and to a pipelined request: the bytes already
-// read while waiting for it count.
+// Over HTTP/1, the exact limit of MHB also applies to the second request of a keep-alive connection and to a pipelined
+// request: the bytes already read while waiting for it count.
 func TestN46_HTTP1KeepAliveHeaderLimit(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 1000)
@@ -1088,8 +1071,8 @@ func TestN46_HTTP1KeepAliveHeaderLimit(t *testing.T) {
 	}
 }
 
-// N47, F3: plain HTTP to the TLS port and an unknown Expect are answered with
-// the template, Server and nosniff; a Trailer: Server doesn't add a second Server.
+// Plain HTTP to the TLS port and an unknown Expect are answered with the template, Server and nosniff; a Trailer:
+// Server doesn't add a second Server.
 func TestN47_ResponsesWithTemplate(t *testing.T) {
 	initForTest(t)
 	exchange := func(addr, request string) (*http.Response, string) {
@@ -1130,10 +1113,9 @@ func TestN47_ResponsesWithTemplate(t *testing.T) {
 	}
 }
 
-// N72: over HTTP/2, only one :path per header block can go over MUB without
-// counting for MHB (P3 answers it with 414). Repeated, for example by referencing
-// the one in the HPACK dynamic table with one byte, it counts as any field:
-// the block doesn't grow without limit and the connection is closed before it ends.
+// Over HTTP/2, only one :path per header block can go over MUB without counting for MHB (P3 answers it with 414).
+// Repeated, for example by referencing the one in the HPACK dynamic table with one byte, it counts as any field: the
+// block doesn't grow without limit and the connection is closed before it ends.
 func TestN72_HTTP2RepeatedLongPathCounts(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 5000)
@@ -1161,10 +1143,10 @@ func TestN72_HTTP2RepeatedLongPathCounts(t *testing.T) {
 	for i := 0; i < 300 && !closed; i++ { // Without END_HEADERS: the block never ends
 		header := []byte{byte(len(references) >> 16), byte(len(references) >> 8), byte(len(references)), 9, 0, 0, 0, 0, 1}
 		if _, err := h.c.Write(append(header, references...)); err != nil {
-			closed = true // The server already cut the connection
+			closed = true
 		}
 	}
-	if !closed { // Whatever the server answers: a GOAWAY with an error, or closing the connection
+	if !closed { // A GOAWAY with an error, or the connection closed
 		h.c.SetReadDeadline(time.Now().Add(3 * time.Second))
 		header := make([]byte, 9)
 		for {
@@ -1186,11 +1168,9 @@ func TestN72_HTTP2RepeatedLongPathCounts(t *testing.T) {
 	}
 }
 
-// FuzzHTTP2Headers: whatever header block a client sends over HTTP/2 (fields with or without indexing,
-// references to the dynamic table, split between HEADERS and CONTINUATION wherever the input says), the handler
-// never gets more than MHB of headers (32 bytes per field besides its name and value, as P5 counts them), and
-// the stream is answered without waiting for anything else: a response, RST_STREAM, GOAWAY or the connection
-// closed, never a connection left hanging.
+// FuzzHTTP2Headers: whatever header block a client sends over HTTP/2 (fields with or without indexing, references to
+// the dynamic table, split between HEADERS and CONTINUATION), the handler never gets more than MHB of headers (as P5
+// counts them), and the stream is answered, or the connection closed, without waiting for anything else.
 func FuzzHTTP2Headers(f *testing.F) {
 	// Each pair of bytes is an operation: op%4 = 0, a literal field without indexing (name op/4 of the list,
 	// value of n*40 bytes); 1, the same with indexing; 2, a reference to one of the last entries of the dynamic
@@ -1278,7 +1258,7 @@ func FuzzHTTP2Headers(f *testing.F) {
 				}
 				header := []byte{byte(len(frame) >> 16), byte(len(frame) >> 8), byte(len(frame)), kind, flags, 0, 0, 0, 1}
 				if _, err := h.c.Write(append(header, frame...)); err != nil {
-					return // The server closed the connection: an answer too
+					return // An answer too
 				}
 			}
 		}()
@@ -1308,9 +1288,8 @@ func FuzzHTTP2Headers(f *testing.F) {
 	})
 }
 
-// Review of 57cbb3c, F2: the empty lines that a client may send after the body of a POST (which Go discards) don't
-// end the headers of the next request: with MHB = 600, one of 3 000 bytes behind them gets 431, as without them.
-// Before, any request that fit in the read buffer got through.
+// The empty lines that a client may send after the body of a POST (which Go discards) don't end the headers of the next
+// request: with MHB = 600, one of 3 000 bytes behind them gets 431, as without them.
 func TestRL_F2_HeaderLimitAfterPOSTEmptyLines(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxHeaderBytes, 600)
@@ -1344,10 +1323,9 @@ func TestRL_F2_HeaderLimitAfterPOSTEmptyLines(t *testing.T) {
 	}
 }
 
-// R6 N-02 (P7): a handler that wraps the request's body (MaxBytesReader) and closes it with data left unread, before
-// it answers, loses the connection: what is left of the body is never read as the next request. With P7 nothing of
-// an unread body is drained, so before Go 1.26.11, which follows the body the server gave the handler whatever the
-// handler puts in Request.Body, a single unread byte was enough for a second request hidden in the body to be served.
+// P7: a handler that wraps the request's body (MaxBytesReader) and closes it with data left unread, before it answers,
+// loses the connection: what is left of the body is never read as the next request, which would let one hidden in the
+// body be served.
 func TestR6_N02_WrappedBodyClosedEarlyClosesConnection(t *testing.T) {
 	for _, wrap := range []bool{false, true} {
 		var mutex sync.Mutex

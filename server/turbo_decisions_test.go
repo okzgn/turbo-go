@@ -1,9 +1,7 @@
 package server
 
-// Review of 6046dbe (R6), 7.1: what the code decides by the answer of a validator. The answers that mean "nothing to
-// do" (a value that is already the one in use, a fixed replacement, a denial that has ended) and the one that means
-// "wait" (a certificate that Certbot is working on) are named once, where they are given and where they are looked
-// for: a text edited in one place and not in the other changed what Turbo does without a word.
+// What the code decides by the answer of a validator: the answers that mean "nothing to do" (a value already in use, a
+// fixed replacement, a denial that has ended) and the one that means "wait" (a certificate Certbot is working on).
 
 import (
 	"strconv"
@@ -12,9 +10,8 @@ import (
 	"time"
 )
 
-// R6 7.1: loading a turbo.config, the entries that only repeat what is in use, the fixed replacement and the denial
-// that has ended are no mistakes of the file, and the log says nothing of them; the ones that are mistakes are each
-// in the log, and a setting that is one is left at its default.
+// Loading a turbo.config, the log says nothing of the entries that only repeat what is in use, the fixed replacement
+// and the denial that has ended; each mistake is in the log, and a mistaken setting is left at its default.
 func TestR6_M71_ConfigEntriesThatAreNoMistake(t *testing.T) {
 	dir := initForTest(t)
 	logged := captureLog(t)
@@ -52,7 +49,7 @@ func TestR6_M71_ConfigEntriesThatAreNoMistake(t *testing.T) {
 	}
 }
 
-// R6 7.1: the validators answer with the texts that the API has always given for those cases.
+// The validators answer with the texts of the API for those cases.
 func TestR6_M71_AnswersThatTheCodeLooksFor(t *testing.T) {
 	initForTest(t)
 	future := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -90,8 +87,8 @@ func TestR6_M71_AnswersThatTheCodeLooksFor(t *testing.T) {
 	}
 }
 
-// R6 7.1: every action on the content or the settings of a site answers the same for a site that isn't one, and for
-// a subdomain that isn't one of a site that is.
+// Every action on the content or the settings of a site answers the same for a site that doesn't exist and for a
+// subdomain that doesn't exist of one that does.
 func TestR6_M71_ActionsOnASiteThatIsNotThere(t *testing.T) {
 	initForTest(t)
 	content := map[string]map[string]interface{}{

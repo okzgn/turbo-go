@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about the certificates and the life of the server of the review of v2.5.0: each failed
-// before its fix, and its comment says what happened then.
-
 import (
 	"os"
 	"strings"
@@ -10,7 +7,7 @@ import (
 	"time"
 )
 
-// V2.5.0 review CT-3 (as it was): an expired certificate of the panel wins over the valid ones of the sites for the names it covers.
+// An expired certificate of the panel doesn't win over the valid ones of the sites for the names it covers.
 func TestR250_CT3_ExpiredPanelCertificateWins(t *testing.T) {
 	initForTest(t)
 	scratch := t.TempDir() + "/"
@@ -34,7 +31,7 @@ func TestR250_CT3_ExpiredPanelCertificateWins(t *testing.T) {
 	t.Logf("republish timer armed: %v", timer)
 }
 
-// V2.5.0 review CT-1 (as it was): a turbo.config read again while a site's pair can't be loaded leaves the site without the certificate in use.
+// A turbo.config read again while a site's pair can't be loaded leaves the certificate in use.
 func TestR250_CT1_ReloadDropsTheCertificateInUse(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -57,7 +54,7 @@ func TestR250_CT1_ReloadDropsTheCertificateInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := captureLog(t)
-	if err := updateSettings(true); err != nil { // The periodic look: the one in use stays, as promised
+	if err := updateSettings(true); err != nil { // The one in use stays
 		t.Fatal(err)
 	}
 	if certificateFor("localhost") != first {
@@ -76,7 +73,7 @@ func TestR250_CT1_ReloadDropsTheCertificateInUse(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CT-7 (as it was): cfgPC saves the e-mail and then refuses the adapter: the answer is an error and the e-mail changed.
+// cfgPC with a valid e-mail and an invalid adapter saves neither.
 func TestR250_CT7_PanelEmailSavedWithAnInvalidAdapter(t *testing.T) {
 	initForTest(t)
 	var ok bool
@@ -95,7 +92,7 @@ func TestR250_CT7_PanelEmailSavedWithAnInvalidAdapter(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CT-5 (as it was): a reload that hangs (a disk that doesn't answer) keeps Turbo from stopping: the signal waits for it.
+// A reload that hangs (a disk that doesn't answer) doesn't keep Turbo from stopping.
 func TestR250_CT5_StopWaitsForAReloadThatHangs(t *testing.T) {
 	initForTest(t)
 	release := make(chan struct{})
@@ -127,8 +124,8 @@ func TestR250_CT5_StopWaitsForAReloadThatHangs(t *testing.T) {
 	<-done
 }
 
-// V2.5.0 review CT-6 (as it was): a panic while a turbo.config is applied (a bug of a validator) is recovered, but leaves the configuration half
-// applied, the file taken as read and certificatePublishPaused set.
+// After a panic while a turbo.config is applied (a bug of a validator), the next reload applies it whole, and the
+// certificates are published again.
 func TestR250_CT6_PanicDuringAReload(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.php", []byte("<?php echo 'secret'; ?>"), 0644)
@@ -158,7 +155,7 @@ func TestR250_CT6_PanicDuringAReload(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CT-4 (as it was): the probe of name folding, inconclusive in a reload (no site with letters found), turns it off.
+// An inconclusive probe of name folding in a reload (no site with letters found) leaves what is known.
 func TestR250_CT4_FoldingProbeTurnsOffWhenItCantLook(t *testing.T) {
 	dir := initForTest(t)
 	t.Cleanup(func() { sitesDirFolds.Store(false) })
@@ -178,8 +175,7 @@ func TestR250_CT4_FoldingProbeTurnsOffWhenItCantLook(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CT-1 (as it was): "Delete SSL" without x=1 leaves the certificate in use "until another one is installed or Turbo restarts";
-// a turbo.config edited by hand meanwhile takes it out of use.
+// "Delete SSL" without x=1 leaves the certificate in use, also when turbo.config is edited meanwhile.
 func TestR250_CT1_DeleteSSLThenAnEditedConfig(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -211,8 +207,7 @@ func TestR250_CT1_DeleteSSLThenAnEditedConfig(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CT-2 (as it was): a chain fixed on disk with the same leaf (an intermediate added to fullchain.pem) is taken as read and never
-// put in use: refreshSiteCertificates compares only the first certificate.
+// A chain fixed on disk with the same leaf (an intermediate added to fullchain.pem) is put in use.
 func TestR250_CT2_ChainFixedWithTheSameLeaf(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")

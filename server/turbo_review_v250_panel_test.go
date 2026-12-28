@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the panel of the review of v2.5.0: each failed before its fix.
-
 import (
 	"crypto/tls"
 	"io"
@@ -48,9 +46,8 @@ func r250PanelTLS(t *testing.T, base string) func(uri string) *responseRecorder 
 	}
 }
 
-// V2.5.0 review PA-1: setM over HTTPS to a directory without turbo.panel leaves the panel's host without a
-// certificate, and its answer says so to the browser (max-age=0): it carried the year of HSTS decided before the
-// action, with no HTTPS left to come back to.
+// setM over HTTPS to a directory without turbo.panel leaves the panel's host without a certificate, and its answer
+// clears HSTS (max-age=0): there is no HTTPS left to come back to.
 func TestR250_PA1_SetMThatDropsThePanelCertificateClearsHSTS(t *testing.T) {
 	_, base := panelHTTPSSetup(t)
 	send := r250PanelTLS(t, base)
@@ -70,8 +67,8 @@ func TestR250_PA1_SetMThatDropsThePanelCertificateClearsHSTS(t *testing.T) {
 	}
 }
 
-// V2.5.0 review PA-1: cfgPC a=0 once the files of the panel's certificate were removed by hand answers that there is
-// none, stops using it, and its answer clears HSTS too.
+// cfgPC a=0 once the files of the panel's certificate were removed by hand answers that there is none, stops using it,
+// and its answer clears HSTS too.
 func TestR250_PA1_NoPanelCertificateClearsHSTS(t *testing.T) {
 	dir, base := panelHTTPSSetup(t)
 	send := r250PanelTLS(t, base)
@@ -89,9 +86,8 @@ func TestR250_PA1_NoPanelCertificateClearsHSTS(t *testing.T) {
 	}
 }
 
-// V2.5.0 review PA-2: whether a cfg action needs the current password is judged again as it is applied. cfgC with the
-// adapter that was saved needs none; if the adapter is changed (cfgA, with the password) while that request looks at
-// the disk, it is refused instead of putting the old adapter back.
+// Whether a cfg action needs the current password is judged again as it is applied: cfgC with the adapter that was
+// saved needs none; if the adapter is changed (cfgA) while that request looks at the disk, it is refused.
 func TestR250_PA2_ThePasswordIsJudgedAgainWhenACfgActionApplies(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)

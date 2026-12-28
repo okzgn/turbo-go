@@ -1,15 +1,8 @@
 package server
 
-// V13, V16 and R4-08 (production reviews of 2026-11-04): the panel.
-// - V13: denying an IPv6 address of ::/64 (::2, ::7f00:1), with the session alone, denied ::1 through its /64,
-//   closing the connections of the health checks, a local proxy or an SSH tunnel.
-// - V16: the token of the session renewed by setU, setP, setM or closeSessions went in the "ok" header also to a
-//   browser, whose page's scripts can read a header (never the cookie, HttpOnly).
-// - R4-08: on the panel's host served by a site, a Content-Security-Policy of the site, which the session alone can
-//   add, replaced panelCSP.
-// - R4-06: a login needs no session, so SameSite didn't guard it: any page could make the administrator's browser log
-//   in with wrong credentials five times and lock its IP out of the panel. And a sign-out without the cookie answered
-//   with one that deleted it.
+// Denying an IPv6 address of ::/64 (::2, ::7f00:1) doesn't deny ::1 through its /64: health checks, a local proxy or an
+// SSH tunnel use it. The token of a renewed session goes in the "ok" header only to an API client: the scripts of a
+// browser's page could read it there, and not in the cookie (HttpOnly).
 
 import (
 	"crypto/sha256"
@@ -37,7 +30,7 @@ func TestRP3_V13_LoopbackSlash64NeverDenied(t *testing.T) {
 			t.Errorf("addDenied %s: %d %q; expected 400 (its /64 holds ::1)", ip, code, body)
 		}
 	}
-	// A list that has one anyway (written before) doesn't deny ::1, while another /64 is still denied whole.
+	// A list that has one anyway doesn't deny ::1, while another /64 is still denied whole.
 	until := time.Now().Add(time.Hour).Unix()
 	publishDeniedIPs(map[string]int64{"::2": until, "2001:db8::5": until})
 	t.Cleanup(func() { publishDeniedIPs(map[string]int64{}) })
@@ -86,7 +79,7 @@ func TestRP3_R408_SiteCSPAddsToThePanels(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(dir+"panel.test/@/index.html", []byte("site"), 0644)
-	updateSettings(true) // The panel's host is a site too (Turbo warns about it)
+	updateSettings(true) // The panel's host is a site too: its Content-Security-Policy adds to panelCSP
 	globalMutex.Lock()
 	ok, msg = subdomainContentCheckers["."](true, map[string]interface{}{"Content-Security-Policy": "script-src *"}, false, "panel.test", "")
 	globalMutex.Unlock()
@@ -109,7 +102,7 @@ func loginToHost(ip string, host string, user string, password string, headers m
 	body := url.Values{"u": {user}, "p": {password}}.Encode()
 	req, _ := customNetHttp.NewRequest("POST", "http://"+host+"/admin:", strings.NewReader(body))
 	req.RequestURI = "/admin:"
-	req.RemoteAddr = net.JoinHostPort(ip, "40000") // An IPv6 address in brackets
+	req.RemoteAddr = net.JoinHostPort(ip, "40000")
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for name, value := range headers {
 		req.Header.Set(name, value)
@@ -126,12 +119,12 @@ func loginWith(ip string, user string, password string, headers map[string]strin
 
 func TestRP3_R406_LoginFromAnotherOriginRefused(t *testing.T) {
 	initForTest(t)
-	const ip = "127.0.0.71" // The default password signs in only from this machine (O4)
+	const ip = "127.0.0.71" // The default password signs in only from this machine
 	for _, headers := range []map[string]string{{"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}, {"Origin": "http://evil.test"}} {
 		if rec := loginWith(ip, "Turbo", "Admin", headers); rec.code != 403 || signedIn(rec) {
 			t.Errorf("a login with %v: %d %q; expected 403", headers, rec.code, rec.body.String())
 		}
-		for i := 0; i < loginMaxFailures+1; i++ { // Wrong ones: not even counted
+		for i := 0; i < loginMaxFailures+1; i++ {
 			loginWith(ip, "Turbo", "wrong", headers)
 		}
 	}
@@ -150,8 +143,7 @@ func TestRP3_R406_SignoutWithoutCookieDeletesNothing(t *testing.T) {
 	}
 }
 
-// useTestPassword gives the panel a password other than the default one, which signs in from anywhere (O4), and
-// returns it.
+// useTestPassword gives the panel a password other than the default one, which signs in from anywhere, and returns it.
 func useTestPassword(t *testing.T) string {
 	t.Helper()
 	const password = "Test-password-12"
@@ -161,8 +153,8 @@ func useTestPassword(t *testing.T) string {
 	return password
 }
 
-// O4 (decision D2): the default password opens a session only from this machine, without a proxy in front: a Turbo
-// just installed, or whose unit lost the file with its credentials, let anyone who reached it in.
+// The default password opens a session only from this machine, without a proxy in front: a Turbo just installed, or
+// whose unit lost the file with its credentials, would let in anyone who reached it.
 func TestRP3_O4_DefaultPasswordOnlyFromThisMachine(t *testing.T) {
 	initForTest(t)
 	for _, c := range []struct {
@@ -187,13 +179,13 @@ func TestRP3_O4_DefaultPasswordOnlyFromThisMachine(t *testing.T) {
 			t.Errorf("the default password from %s: %d %q; expected 200", ip, rec.code, rec.body.String())
 		}
 	}
-	password := useTestPassword(t) // Changed: from anywhere
+	password := useTestPassword(t)
 	if rec := loginWith("192.0.2.80", "Turbo", password, nil); rec.code != 200 {
 		t.Errorf("another password from 192.0.2.80: %d %q; expected 200", rec.code, rec.body.String())
 	}
 }
 
-// V14: the wrong current passwords count per session; the fifth closes it, and the IP isn't blocked for them.
+// The wrong current passwords count per session; the fifth closes it, and the IP isn't blocked for them.
 func TestRP3_V14_WrongCurrentPasswordsPerSession(t *testing.T) {
 	initForTest(t)
 	const ip = "192.0.2.81"
@@ -232,8 +224,8 @@ func TestRP3_V14_WrongCurrentPasswordsPerSession(t *testing.T) {
 	}
 }
 
-// V15: a client that signed in correctly in the last 12 hours skips the brake of its IPv6 /48, which its neighbours
-// could otherwise hold, though not its own.
+// A client that signed in correctly in the last 12 hours skips the brake of its IPv6 /48, which its neighbours could
+// otherwise hold, though not its own.
 func TestRP3_V15_TrustedClientSkipsItsSlash48(t *testing.T) {
 	initForTest(t)
 	password := useTestPassword(t)
@@ -257,9 +249,9 @@ func TestRP3_V15_TrustedClientSkipsItsSlash48(t *testing.T) {
 	}
 }
 
-// R4-07: the pages of the panel embedded in the binary run only their own script and style, by their hashes, and
-// load only the panel's own files; the panel's other files run no scripts; a page of one's own (turbo.dev/ in the
-// sites directory) keeps frame-ancestors only. The panel sends Referrer-Policy: no-referrer.
+// The pages of the panel embedded in the binary run only their own script and style, by their hashes, and load only the
+// panel's own files; the panel's other files run no scripts; a page of one's own (turbo.dev/ in the sites directory)
+// has frame-ancestors only. The panel sends Referrer-Policy: no-referrer.
 func TestRP3_R407_StrictPolicyOfThePanelPages(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -278,7 +270,7 @@ func TestRP3_R407_StrictPolicyOfThePanelPages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, tag := range []string{"<script", "<style"} { // Only <script> and <style>: their hashes are what runs
+		for _, tag := range []string{"<script", "<style"} { // Their hashes are what runs
 			if count, plain := strings.Count(string(page), tag), strings.Count(string(page), tag+">"); count != plain || count != 1 {
 				t.Errorf("%s has %d %s elements, %d of them without attributes; expected one, without attributes", c.name, count, tag, plain)
 			}
@@ -317,9 +309,8 @@ func TestRP3_R407_StrictPolicyOfThePanelPages(t *testing.T) {
 	}
 }
 
-// V14: setP knows the current password (b), which has just matched: the new one is unchanged only if it is that one,
-// with no PBKDF2, and its hash takes a PBKDF2 slot, the one kept for the sessions too, or answers 503. It compared the
-// new one with the hash, a PBKDF2 more that waited for a free slot as long as a flood of logins took them.
+// setP has just matched the current password (b): the new one is unchanged only if it is that one, with no PBKDF2 more,
+// and its hash takes a PBKDF2 slot, the one kept for the sessions too, or answers 503.
 func TestRP3_V14_SetPasswordCostsOnePBKDF2(t *testing.T) {
 	initForTest(t)
 	const ip = "192.0.2.82"
@@ -374,9 +365,8 @@ func TestRP3_V14_SetPasswordCostsOnePBKDF2(t *testing.T) {
 	}
 }
 
-// M-02 (decision D3): addMIME and addHeader need the current password in c, and delMIME and delHeader in b: a MIME
-// type (text/html for any extension) or a header (Content-Type) can make a site's file run as a page, on the panel's
-// origin while PA is empty. Without it, 400 and nothing changes; wrong, 400; right, the action. One session each.
+// addMIME and addHeader need the current password in c, and delMIME and delHeader in b: a MIME type (text/html for any
+// extension) or a header (Content-Type) can make a site's file run as a page, on the panel's origin while PA is empty.
 func TestRP3_M02_MIMEAndHeadersNeedPassword(t *testing.T) {
 	initForTest(t)
 	const ip = "192.0.2.83"
@@ -422,7 +412,8 @@ func TestRP3_M02_MIMEAndHeadersNeedPassword(t *testing.T) {
 			}
 		}
 	}
-	// The password is taken as sent, also with a replacement token ("-.-"); the other values still go through them.
+	// The password is taken as sent, also with a replacement token ("-.-"); the other values go through the
+	// replacements.
 	token := newSession(t, ip)
 	const password = "abcd-.-efghij"
 	if rec := apiFrom(serverHandlerFn(false), ip, token, "/admin:inside:setP?"+url.Values{"a": {password}, "b": {"Admin"}}.Encode()); rec.code != 200 {

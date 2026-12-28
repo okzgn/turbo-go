@@ -1,7 +1,6 @@
 package server
 
-// Review of 6046dbe (R6), block 6: what a request costs before it reaches the disk, each part measured on its own.
-// BenchmarkServeStatic goes through the network and a site without settings: it can't tell these apart.
+// What a request costs before it reaches the disk, each part measured on its own.
 
 import (
 	"io"
@@ -23,7 +22,7 @@ import (
 func benchSites(b *testing.B) string {
 	b.Helper()
 	dir := initForTest(b)
-	serverRequestLimits.CII.Store(1 << 40) // Not the limiter of requests per client
+	serverRequestLimits.CII.Store(1 << 40) // So as not to measure the limiter
 	for _, file := range []string{"bench.test/@/index.html", "bench.test/@/css/site.css", "wild.bench/#/@/index.html"} {
 		if err := os.MkdirAll(dir+file[:len(file)-len(lastPathSegment(file))], 0755); err != nil {
 			b.Fatal(err)
@@ -49,7 +48,7 @@ func benchSites(b *testing.B) string {
 	for i := 0; i < 50; i++ {
 		rewrites["/section"+strconv.Itoa(i)+"/"] = "/pages/" + strconv.Itoa(i) + "/{REWRITE_COMPLEMENT}"
 	}
-	rewrites["/computed/"] = "=EXT == 'css' ? '/css/site.css' : '/index.html'" // An expression, for its case
+	rewrites["/computed/"] = "=EXT == 'css' ? '/css/site.css' : '/index.html'"
 	set("$", mimes, "bench.test", "")
 	set("=", rewrites, "bench.test", "")
 	set(".", map[string]interface{}{"X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "max-age=600"}, "bench.test", "")
@@ -134,7 +133,7 @@ func BenchmarkHandlerStatic(b *testing.B) {
 		b.Run(c.name+"-parallel", func(b *testing.B) {
 			b.ReportAllocs()
 			b.RunParallel(func(pb *testing.PB) {
-				remote := "198.51.100." + strconv.FormatInt(clients.Add(1)%250+2, 10) + ":40000" // One client each: not their limiter
+				remote := "198.51.100." + strconv.FormatInt(clients.Add(1)%250+2, 10) + ":40000" // Below the limit of each client
 				for pb.Next() {
 					recorder := &responseRecorder{}
 					handler(recorder, benchRequest(c.host, c.uri, remote))
@@ -159,9 +158,9 @@ func BenchmarkRateLimited(b *testing.B) {
 	}
 }
 
-// BenchmarkRewriteLookup measures looking for the rewrite of a path among those of its site, where names are told
-// apart by case and where they aren't: a path that has none, short and deep, and one written in other capitals than
-// its rewrite (which only has it where names fold).
+// BenchmarkRewriteLookup measures looking for the rewrite of a path among those of its site, where names are told apart
+// by case and where they aren't: a path that has none, short and deep, and one written in other capitals than its
+// rewrite.
 func BenchmarkRewriteLookup(b *testing.B) {
 	initForTest(b)
 	previous, previousDir := foldRewrites, sitesDirFolds.Load()
@@ -193,7 +192,6 @@ func BenchmarkRewriteLookup(b *testing.B) {
 	}
 }
 
-// BenchmarkVisitsLogLine measures the line that each request writes in turbo.visits.
 func BenchmarkVisitsLogLine(b *testing.B) {
 	dir := initForTest(b)
 	os.WriteFile(dir+visitsLogName, nil, 0600)
@@ -213,7 +211,7 @@ func BenchmarkVisitsLogLine(b *testing.B) {
 	})
 }
 
-// benchGet reads GET /hello.txt of localhost at base until pb says.
+// benchGet reads GET /hello.txt of localhost at base while next says so.
 func benchGet(b *testing.B, base string, next func() bool) {
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 1}}
 	defer client.CloseIdleConnections()
@@ -231,7 +229,7 @@ func benchGet(b *testing.B, base string, next func() bool) {
 }
 
 // BenchmarkServeStaticLogged is BenchmarkServeStatic with turbo.visits there, or not, and with one connection or with
-// many, each from a client of its own: what the visits log costs a server in use.
+// many, each from a client of its own.
 func BenchmarkServeStaticLogged(b *testing.B) {
 	for _, visits := range []bool{false, true} {
 		name := "novisits"

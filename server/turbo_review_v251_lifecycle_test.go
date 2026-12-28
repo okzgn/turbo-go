@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about turbo.config, the certificates and the life cycle of the review of v2.5.1: each
-// failed before its fix (CO-2's and CO-6's, which test a new argument and a new function, didn't build).
-
 import (
 	"errors"
 	"io/fs"
@@ -13,10 +10,9 @@ import (
 	"time"
 )
 
-// V2.5.1 review CO-1: the probe of whether the sites directory takes a name in other capitals for the same file looks
-// through siteDirStat, and only "not found" for the name in capitals says that it doesn't: another error (an I/O
-// error of a share, a loop of links) is a probe that couldn't look, and the reload keeps what it knew. It was taken as
-// a sure "doesn't fold", and the protections of the systems that ignore case were left off.
+// The probe of whether the sites directory takes a name in other capitals for the same file says that it doesn't only
+// for a "not found" of the name in capitals. With another error (an I/O error of a share, a loop of links) the reload
+// keeps what it knew, or the protections of the systems that ignore case would be left off.
 func TestR251_CO1_AnErrorOfTheProbeKeepsWhatWasKnown(t *testing.T) {
 	dir := initForTest(t)
 	var askedInCapitals atomic.Int64
@@ -53,7 +49,7 @@ func TestR251_CO1_AnErrorOfTheProbeKeepsWhatWasKnown(t *testing.T) {
 	if folds, known := probeNameFoldingKnown(dir, []diskSite{{"localhost", ""}}); !known || folds {
 		t.Errorf("the name in capitals not found: folds %v, known %v; expected a sure \"doesn't fold\"", folds, known)
 	}
-	// An error on one site, and another that can be looked at: the answer is that one's
+	// An error on one site, and another that can be looked at
 	os.MkdirAll(dir+"other.test/@", 0755)
 	upperError = &fs.PathError{Op: "stat", Path: "LOCALHOST", Err: errors.New("input/output error")}
 	folds, known := probeNameFoldingKnown(dir, []diskSite{{"localhost", ""}, {"other.test", ""}})
@@ -62,9 +58,8 @@ func TestR251_CO1_AnErrorOfTheProbeKeepsWhatWasKnown(t *testing.T) {
 	}
 }
 
-// V2.5.1 review CO-2: the first renewal of the certificates, at start, runs first in the goroutine of the periodic
-// work (atStart): with a disk that doesn't answer right at the start, a signal still stops Turbo. It ran before
-// runMaintenance, once the signal was caught and with no one to read it, and Turbo didn't stop until it came back.
+// The first renewal of the certificates, at start, runs in the goroutine of the periodic work (atStart): with a disk
+// that doesn't answer right at the start, a signal still stops Turbo.
 func TestR251_CO2_TheRenewalAtStartDoesNotHoldTheSignal(t *testing.T) {
 	initForTest(t)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -89,9 +84,7 @@ func TestR251_CO2_TheRenewalAtStartDoesNotHoldTheSignal(t *testing.T) {
 	<-done
 }
 
-// V2.5.1 review CO-3: a certificate kept after turbo.config is applied, while its files can't be loaded, is warned
-// about once, by what keeps it. The validator S said that HTTPS waited for it ("tried again every 30 s"), which
-// wasn't so, and the look that followed warned again.
+// A certificate kept after turbo.config is applied, while its files can't be loaded, is warned about once.
 func TestR251_CO3_AKeptCertificateIsWarnedOnce(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -134,7 +127,7 @@ func TestR251_CO3_AKeptCertificateIsWarnedOnce(t *testing.T) {
 		t.Errorf("the pair that can't be loaded, in 3 reloads and looks: %d warnings; expected one, that the certificate in use stays:\n%s", count, out)
 	}
 
-	// A site whose certificate isn't in use still says that HTTPS waits for it
+	// A site whose certificate isn't in use says that HTTPS waits for it
 	os.MkdirAll(dir+"other.test/@", 0755)
 	os.WriteFile(dir+"other.test/"+certFileName, data, 0600) // A chain without its key
 	if err := updateSettings(true); err != nil {
@@ -151,8 +144,8 @@ func TestR251_CO3_AKeptCertificateIsWarnedOnce(t *testing.T) {
 	}
 }
 
-// V2.5.1 review CO-6: TURBO_HTTP_ADDR and TURBO_HTTPS_ADDR can't take the same port on a same interface: the HTTPS
-// address failed to open, and was tried again every 30 s for good. The addresses are as listenAddress returns them.
+// TURBO_HTTP_ADDR and TURBO_HTTPS_ADDR can't take the same port on a same interface. The addresses are as listenAddress
+// returns them.
 func TestR251_CO6_SameListenAddress(t *testing.T) {
 	for _, c := range []struct {
 		a, b string

@@ -1,8 +1,7 @@
 package server
 
-// T27 (N24): hardUpload validates every name before touching anything, writes
-// into a separate folder and puts it in place of @ in one go, without bringing
-// back a site deleted in the meantime.
+// hardUpload validates every name before touching anything, writes into a separate folder and puts it in place of @ in
+// one go.
 
 import (
 	"bytes"
@@ -27,7 +26,7 @@ func hardUploadFiles(t *testing.T, base, tok string, files [][2]string) (int, st
 	t.Helper()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	w.WriteField("b", "Admin") // The current password, in the body (T28)
+	w.WriteField("b", "Admin") // The current password
 	for _, file := range files {
 		h := make(textproto.MIMEHeader)
 		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="f"; filename="%s"`, file[0]))
@@ -136,12 +135,11 @@ func TestN24_HardUploadSiteDeletedMeanwhile(t *testing.T) {
 	}
 }
 
-// folderMark stands for a folder among file contents: no uploaded content has a NUL, which separates the
-// fuzzing input.
+// folderMark stands for a folder among file contents: no uploaded content has a NUL, which separates the fuzzing input.
 const folderMark = "\x00"
 
-// treeContents lists the files and folders under root (relative path -> content, or folderMark), leaving
-// out the subtree skip.
+// treeContents lists the files and folders under root (relative path -> content, or folderMark), leaving out the
+// subtree skip.
 func treeContents(root, skip string) map[string]string {
 	contents := map[string]string{}
 	filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -164,10 +162,10 @@ func treeContents(root, skip string) map[string]string {
 	return contents
 }
 
-// FuzzHardUpload: whatever the names and contents of an upload (pairs separated by NUL in the input), as the
-// fork's multipart reader gives them, hardUpload answers 200 or 400 (413 for the size is the HTTP layer's),
-// writes nothing outside @, and either @ holds exactly the accepted files (the first of those with the same name, which
-// the disk says: B16 of the review of v2.5.5), and the answer lists all the others, or it is left as it was.
+// FuzzHardUpload: whatever the names and contents of an upload (pairs separated by NUL in the input), hardUpload
+// answers 200 or 400 (413 for the size is the HTTP layer's), writes nothing outside @, and either @ holds exactly the
+// accepted files (the first of those with the same name, which the disk says), and the answer lists all the others, or
+// it is left as it was.
 func FuzzHardUpload(f *testing.F) {
 	for _, seed := range []string{
 		"site/index.html\x00new\x00site/css/a.css\x00css",
@@ -233,7 +231,7 @@ func FuzzHardUpload(f *testing.F) {
 				refused = append(refused, name)
 				continue
 			}
-			// With the name of an earlier one, or of a folder of it, or inside an earlier file (N79)
+			// With the name of an earlier one, or of a folder of it, or inside an earlier file
 			if _, err := os.Lstat(model + relative); err == nil || os.MkdirAll(filepath.Dir(model+relative), 0755) != nil {
 				repeated = append(repeated, name)
 				continue
@@ -270,9 +268,8 @@ func FuzzHardUpload(f *testing.F) {
 	})
 }
 
-// N80: the characters Windows doesn't allow in a name (<, >, ", |, ?, * and control characters) are discarded
-// from an upload on every system, like the other names Windows treats specially, so the site can be moved; on
-// Windows they made the whole upload fail with 500.
+// The characters Windows doesn't allow in a name (<, >, ", |, ?, * and control characters) are discarded from an upload
+// on every system, like the other names Windows treats specially, so that the site can be moved.
 func TestN80_UploadNamesWindowsRefuses(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -302,8 +299,7 @@ func TestN80_UploadNamesWindowsRefuses(t *testing.T) {
 	}
 }
 
-// N79: a file and a folder with the same name can't both be uploaded: the later one is discarded and listed, as
-// other names that can't be written are (before, the whole upload failed with 500).
+// A file and a folder with the same name can't both be uploaded: the later one is discarded and listed.
 func TestN79_UploadFileAndFolderSameName(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -322,8 +318,8 @@ func TestN79_UploadFileAndFolderSameName(t *testing.T) {
 	}
 }
 
-// N82: a name with a segment longer than 255 bytes (what ext4 and NTFS allow) or longer than 1,024 bytes in all
-// is discarded and listed, as other names that can't be written are (before, the whole upload failed with 500).
+// A name with a segment longer than 255 bytes (what ext4 and NTFS allow) or longer than 1,024 bytes in all is discarded
+// and listed.
 func TestN82_UploadNamesTooLong(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -345,10 +341,8 @@ func TestN82_UploadNamesTooLong(t *testing.T) {
 	}
 }
 
-// N93: a site whose @ is missing while checkSites looks at the disk, but is back before it deactivates the site
-// (hardUpload swaps @ with two renames, holding the lock), stays active with its settings. Before, it was
-// deactivated, and the next scan of the disk brought it back with the defaults: without its preprocessor, its
-// scripts were served as text.
+// A site whose @ is missing while checkSites looks at the disk, but is back before it deactivates the site (hardUpload
+// swaps @ with two renames, holding the lock), stays active with its settings.
 func TestN93_SiteBackBeforeDeactivationStays(t *testing.T) {
 	dir := initForTest(t)
 	globalMutex.Lock()

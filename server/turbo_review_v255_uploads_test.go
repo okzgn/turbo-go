@@ -1,9 +1,6 @@
 package server
 
-// The tests of B13 of the review of v2.5.5, an upload that couldn't take the place of @ and couldn't be undone either:
-// the site was left without its files, and the answer said that nothing had changed. And those of B31, an upload that
-// Windows didn't let take the place of an @ in use: it was refused at the first try, and in a site with visits it could
-// be any.
+// Uploads that can't take the place of @, or that on Windows wait for what is open in it.
 
 import (
 	"bufio"
@@ -27,7 +24,7 @@ import (
 	"time"
 )
 
-// r255Uploads is the site localhost, whose @ has files, and a session of the panel to upload others.
+// r255Uploads is the site localhost, with files in @, and a session of the panel.
 type r255Uploads struct {
 	t           *testing.T
 	folder      string // That of the site, with @ in it
@@ -61,7 +58,6 @@ func (u *r255Uploads) write(name, content string) {
 	}
 }
 
-// makes is what a script does while @ isn't there: a folder ("cache/"), or a file with its folders.
 func (u *r255Uploads) makes(name string) {
 	u.t.Helper()
 	if file := strings.TrimSuffix(name, "/"); file != name || name == "" {
@@ -73,12 +69,11 @@ func (u *r255Uploads) makes(name string) {
 	u.write("@/"+name, "the script's "+name)
 }
 
-// has lists what a folder next to @, or @, has.
+// has lists what @, or a folder next to it, has.
 func (u *r255Uploads) has(name string) map[string]string {
 	return treeContents(filepath.ToSlash(u.folder+name), "")
 }
 
-// upload uploads files to the site.
 func (u *r255Uploads) upload(names ...string) (int, string) {
 	u.t.Helper()
 	var files [][2]string
@@ -88,7 +83,7 @@ func (u *r255Uploads) upload(names ...string) (int, string) {
 	return hardUploadFiles(u.t, u.base, u.token, files)
 }
 
-// aside lists the folders of an upload that are left next to @, by the marks of their names.
+// aside lists the folders of an upload left next to @, by the marks of their names.
 func (u *r255Uploads) aside() (uploads, previous []string) {
 	for _, name := range siteEntries(strings.TrimSuffix(u.folder, "localhost/")) {
 		switch {
@@ -101,8 +96,8 @@ func (u *r255Uploads) aside() (uploads, previous []string) {
 	return uploads, previous
 }
 
-// renames puts in the place of each rename what rename does of it, while the test lasts: from and to are relative to the
-// folder of the site, with the random part of their names left out ("@.previous", "@.upload/css").
+// renames replaces each rename while the test lasts: from and to are relative to the folder of the site, without the
+// random part of their names ("@.previous", "@.upload/css").
 func (u *r255Uploads) renames(rename func(from, to string, do func() error) error) {
 	u.t.Helper()
 	previous := renameFile
@@ -131,7 +126,6 @@ func (u *r255Uploads) insists(patience time.Duration) {
 	publicDirPatience = patience
 }
 
-// same reports the differences between what a folder has and what it should have.
 func (u *r255Uploads) same(when, what string, got, wanted map[string]string) {
 	u.t.Helper()
 	for name, content := range wanted {
@@ -162,10 +156,7 @@ func r255Tree(content func(name string) string, names ...string) map[string]stri
 	return tree
 }
 
-// B13: between the two renames with which an upload takes the place of @ there is no @, and a script that is running can
-// make it again, to have its folder there. Then nothing could have that name: neither the upload nor the @ of before,
-// which was left aside, the site without its files and the administrator with the answer that nothing had changed. What
-// was uploaded goes into the @ that the script made.
+// A running script can make @ again between the two renames of an upload: what was uploaded goes into it.
 func TestR255_B13_AScriptMakesThePublicFolderAgain(t *testing.T) {
 	uploaded := func(name string) string { return "the uploaded " + name }
 	for _, made := range []string{"", "cache/", "cache/page.html", "cache/deep/two.html"} {
@@ -211,8 +202,8 @@ func TestR255_B13_AScriptMakesThePublicFolderAgain(t *testing.T) {
 	}
 }
 
-// B13: on Windows a folder, or a file, can't be moved while another process has it open, as an antivirus does with what
-// was just written. The upload waits for it a little, whether or not a script made @ meanwhile.
+// What another process, as an antivirus, has open can't be moved on Windows: the upload waits a little, whether or not
+// a script made @ meanwhile.
 func TestR255_B13_HeldForAnInstant(t *testing.T) {
 	for _, c := range []struct{ name, held, made string }{
 		{"the upload", "@.upload", "none"},
@@ -248,9 +239,8 @@ func TestR255_B13_HeldForAnInstant(t *testing.T) {
 	}
 }
 
-// B13: an upload that can't be put at @, wholly or in part, is undone, and only then the answer says that nothing was
-// changed. What a script made at @ meanwhile, and what of the upload was already with it, is left aside, and the log says
-// where.
+// An upload that can't be put at @, wholly or in part, is undone, and the answer says that nothing was changed. The @
+// that a script made meanwhile is left aside, and the log says where.
 func TestR255_B13_AnUploadThatCantBeInPlace(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -307,16 +297,15 @@ func TestR255_B13_AnUploadThatCantBeInPlace(t *testing.T) {
 	}
 }
 
-// B13: when neither the upload can be put at @ nor the one that was there can go back, whole, the answer is a 500 with
-// the folder that has what the site is missing, and the log has the reasons of both. It was the 400 that says that nothing
-// was changed. The next start puts it back if there is no @, and only speaks of it if there is one.
+// If neither the upload nor the previous @ can be put in place, a 500 names the folder with what the site is missing,
+// and the log has both reasons. The next start puts it back if there is no @, and only speaks of it if there is one.
 func TestR255_B13_WhatCantBePutBackIsSaid(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		held    func(from, to string) bool
 		away    bool // The disk goes away after the first rename, and is back after the answer
 		made    string
-		missing []string // What stays aside; nil for everything
+		missing []string // nil for everything
 		reasons []string
 	}{
 		{"everything", func(from, to string) bool { return to == "@" }, false, "none", nil, []string{"reason of @.upload", "reason of @.previous"}},
@@ -401,8 +390,8 @@ func TestR255_B13_WhatCantBePutBackIsSaid(t *testing.T) {
 	}
 }
 
-// B13: an @ that can't be moved stays where it is, and nothing else is tried: the answer was already right. If it was
-// moved although the error said that it wasn't (a share that lost the answer), it goes back.
+// An @ that can't be moved stays, and nothing else is tried. If it was moved although the error denied it (a share that
+// lost the answer), it goes back.
 func TestR255_B13_APublicFolderThatCantBeMoved(t *testing.T) {
 	for _, moved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("moved %v", moved), func(t *testing.T) {
@@ -435,8 +424,8 @@ func TestR255_B13_APublicFolderThatCantBeMoved(t *testing.T) {
 	}
 }
 
-// B13: an @ that is a link to the folder of a release goes back as it was, a link, and what it leads to is never moved to
-// another one: a script that insists on having its own @ leaves the link aside, and the answer says so.
+// An @ that is a link to the folder of a release goes back as a link, and that folder is never moved. If a script
+// insists on having its own @, the link is left aside, and the answer says so.
 func TestR255_B13_ALinkKeepsItsFolder(t *testing.T) {
 	for _, insists := range []bool{false, true} {
 		t.Run(fmt.Sprintf("insists %v", insists), func(t *testing.T) {
@@ -474,9 +463,8 @@ func TestR255_B13_ALinkKeepsItsFolder(t *testing.T) {
 	}
 }
 
-// B13: with nothing simulated, a script that makes "@/cache" as soon as it isn't there, without stopping. On Windows, where
-// @ isn't there for some 3 ms, it had time to in every upload, and each left the site without its files. An upload can
-// still be refused, if the script has something of @ open when it is moved: the site goes on as it was, as the answer says.
+// With nothing simulated: a script makes "@/cache" whenever it isn't there. An upload may still be refused, if the
+// script has something of @ open then: the site stays as it was.
 func TestR255_B13_WhileAScriptInsists(t *testing.T) {
 	u := r255UploadsSite(t)
 	stop, stopped := make(chan struct{}), make(chan int)
@@ -527,8 +515,8 @@ func TestR255_B13_WhileAScriptInsists(t *testing.T) {
 	}
 }
 
-// r255Open is the error with which Windows refuses to move an @ that has something open: ERROR_ACCESS_DENIED (5), or
-// ERROR_SHARING_VIOLATION (32) if it is @ itself, as that of a process that works in it.
+// r255Open is the error of Windows for moving an @ with something open: ERROR_ACCESS_DENIED (5), or
+// ERROR_SHARING_VIOLATION (32) if it is @ itself.
 func r255Open(code syscall.Errno) error {
 	return &os.LinkError{Op: "rename", Old: "@", New: "@.previous", Err: code}
 }
@@ -540,7 +528,6 @@ func (u *r255Uploads) waits(wait time.Duration) {
 	publicDirWait = wait
 }
 
-// r255Uploaded is the answer to an upload that goes on while the test does something else.
 type r255Uploaded struct {
 	code   int
 	body   string
@@ -548,7 +535,7 @@ type r255Uploaded struct {
 	err    error
 }
 
-// uploading starts an upload of files to the site, through server, whose client leaves when ctx ends.
+// uploading starts an upload of files through server, whose client leaves when ctx ends.
 func (u *r255Uploads) uploading(ctx context.Context, server r255Server, names ...string) <-chan r255Uploaded {
 	u.t.Helper()
 	var body bytes.Buffer
@@ -583,16 +570,15 @@ func (u *r255Uploads) uploading(ctx context.Context, server r255Server, names ..
 	return answers
 }
 
-// r255Refused is the answer to an upload that can't take the place of @, which stays as it was.
 const r255Refused = "The public directory could not be replaced (open files?); nothing was changed"
 
-// B31: what is open in @, for an instant or for longer than the upload insists with every request stopped, is waited for,
-// on Windows, the only system that doesn't move it. Any other error is final, as it was, and is so at the first try.
+// On Windows, what is open in @ is waited for, also longer than the upload insists. Any other error is final at the
+// first try.
 func TestR255_B31_WhatIsOpenIsWaitedFor(t *testing.T) {
 	const insists = 200 * time.Millisecond
 	for _, c := range []struct {
 		code syscall.Errno
-		open time.Duration // For how long, since the first try
+		open time.Duration // Since the first try
 		wait bool
 	}{
 		{5, insists / 4, true}, {32, insists / 4, true}, {5, 3 * insists, true}, {32, 3 * insists, true},
@@ -635,7 +621,6 @@ func TestR255_B31_WhatIsOpenIsWaitedFor(t *testing.T) {
 	}
 }
 
-// r255OnWindows skips a test of an upload that waits: the other systems move what is open.
 func r255OnWindows(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
@@ -643,8 +628,7 @@ func r255OnWindows(t *testing.T) {
 	}
 }
 
-// r255Visits has the global lock taken without stopping, as many visitors do, until the function that it returns is called:
-// visit is what each one does with it.
+// r255Visits calls visit with the global lock without stopping, as many visitors do, until stop.
 func r255Visits(visit func()) (stop func()) {
 	ending, ended := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -661,15 +645,15 @@ func r255Visits(visit func()) (stop func()) {
 	return func() { close(ending); <-ended }
 }
 
-// B31: an @ that is open all the time is given up once the wait is over, with the answer that it had, and it was left as it
-// was. Meanwhile it is tried now and then, not without stopping, and the lock is let go after each try.
+// An @ that is always open is given up once the wait is over, and stays as it was. Meanwhile it is tried now and then,
+// without keeping the lock.
 func TestR255_B31_WhatStaysOpen(t *testing.T) {
 	r255OnWindows(t)
 	const insists, waits = 100 * time.Millisecond, 600 * time.Millisecond
 	u := r255UploadsSite(t)
 	u.insists(insists)
 	u.waits(waits)
-	visits, triesAfter := 0, map[int]int{} // How many tries there are between two visits; the global lock guards them
+	visits, triesAfter := 0, map[int]int{} // Tries between two visits; the global lock guards them
 	stop := r255Visits(func() { visits++ })
 	tries := 0
 	var first, last time.Time
@@ -707,13 +691,12 @@ func TestR255_B31_WhatStaysOpen(t *testing.T) {
 	}
 }
 
-// B31: what has something of @ open may need Turbo to let it go: a script that asks it for a page. While an upload waits,
-// every request is served.
+// While an upload waits, every request is served: what is open in @ may be of a script that asks Turbo for a page.
 func TestR255_B31_TheOthersAreServedMeanwhile(t *testing.T) {
 	r255OnWindows(t)
 	u := r255UploadsSite(t)
 	u.insists(50 * time.Millisecond)
-	u.waits(4 * time.Second) // Less than the client of the upload waits for its answer
+	u.waits(4 * time.Second) // Less than the client waits for its answer
 	var served atomic.Bool
 	tried, first := make(chan struct{}), sync.Once{}
 	u.renames(func(from, to string, do func() error) error {
@@ -738,7 +721,7 @@ func TestR255_B31_TheOthersAreServedMeanwhile(t *testing.T) {
 	}
 }
 
-// B31: on a slow disk a try takes long, and every request waits for it: the tries leave the others most of the time.
+// On a slow disk, where every request waits for each try, the tries leave them most of the time.
 func TestR255_B31_ASlowDiskIsTriedLess(t *testing.T) {
 	r255OnWindows(t)
 	const slow, waits = 60 * time.Millisecond, 1200 * time.Millisecond
@@ -757,14 +740,13 @@ func TestR255_B31_ASlowDiskIsTriedLess(t *testing.T) {
 	}
 }
 
-// B31: with visitors who read without stopping, something of @ is open each time that the lock is free. While a try that
-// insists has it, no request starts, and what they were reading ends. The first one does, and most uploads need no more;
-// and so does the last one, for when something else was open at the first.
+// With visitors all the time, something of @ is open whenever the lock is free. A try that insists keeps the lock, so
+// that what they read ends and no request starts: the first one does, and so does the last one.
 func TestR255_B31_WithVisitorsAllTheTime(t *testing.T) {
 	r255OnWindows(t)
 	for _, c := range []struct {
 		name     string
-		download bool // Someone was downloading something at the first try, and no longer is at the next one
+		download bool // Someone was downloading something at the first try only
 		waits    time.Duration
 	}{{"the first try", false, 4 * time.Second}, {"the last try", true, 200 * time.Millisecond}} {
 		t.Run(c.name, func(t *testing.T) {
@@ -772,7 +754,7 @@ func TestR255_B31_WithVisitorsAllTheTime(t *testing.T) {
 			u.insists(500 * time.Millisecond)
 			u.waits(c.waits)
 			tried, download := false, c.download
-			var open time.Time // Until when the last visitor has a file open. The global lock guards the three
+			var open time.Time // Until when the last visitor has a file open; the global lock guards the three
 			u.renames(func(from, to string, do func() error) error {
 				if from == "@" && to == "@.previous" {
 					if tried = true; download || time.Now().Before(open) {
@@ -793,11 +775,10 @@ func TestR255_B31_WithVisitorsAllTheTime(t *testing.T) {
 	}
 }
 
-// B31: the time of a request (RT) is for it to arrive, and that of its answer (WT) counts from when there is one: neither
-// ends an upload that waits, nor is taken for a client that left.
+// Neither RT, for the request to arrive, nor WT, from its answer on, ends an upload that waits.
 func TestR255_B31_TheWaitHasATimeOfItsOwn(t *testing.T) {
 	r255OnWindows(t)
-	r255QuickPasswords(t) // The check of the current one is in RT
+	r255QuickPasswords(t) // The check of the current password is in RT
 	for _, protocol := range []string{"HTTP/1", "HTTP/2"} {
 		t.Run(protocol, func(t *testing.T) {
 			u := r255UploadsSite(t)
@@ -822,15 +803,14 @@ func TestR255_B31_TheWaitHasATimeOfItsOwn(t *testing.T) {
 	}
 }
 
-// B31: what can change before an upload takes the place of @ is looked at each time that it is tried: its session, its
-// site, the directory of the sites. So is its client, who may have left (what is cancelled can't be in place seconds
-// later), and @: another upload that came later may be there already, and this one would undo it.
+// Each try looks again at what can have changed: the session, the site, the sites directory, the client and @, where a
+// later upload may be already.
 func TestR255_B31_WhatChangesWhileItWaits(t *testing.T) {
 	r255OnWindows(t)
 	const session, client, later = "its session is closed", "its client leaves", "another one comes later"
 	for _, c := range []struct {
 		name, protocol string
-		code           int // 0: no answer comes
+		code           int // 0: none comes
 		body           string
 	}{
 		{session, "HTTP/1", 0, ""},
@@ -913,8 +893,8 @@ func TestR255_B31_WhatChangesWhileItWaits(t *testing.T) {
 	}
 }
 
-// B31: an @ that was moved although the error says that it is open (a share that lost the answer) isn't tried again: there
-// is none any more. It goes back, as with any other error.
+// An @ that was moved although the error says that it is open (a share that lost the answer) isn't tried again: it goes
+// back.
 func TestR255_B31_MovedThoughItSaysThatItIsOpen(t *testing.T) {
 	u := r255UploadsSite(t)
 	tries := 0
@@ -937,9 +917,8 @@ func TestR255_B31_MovedThoughItSaysThatItIsOpen(t *testing.T) {
 	}
 }
 
-// B31, with nothing simulated: a visitor takes a large file of @, slowly. If the download ends while the upload waits, the
-// upload is made; if it goes on, the upload is refused, on Windows, and the site is as it was. The download is whole in
-// both cases.
+// With nothing simulated: a visitor downloads a large file of @, slowly. The upload is made if that ends while it
+// waits, and refused if not, on Windows. The download is whole in both cases.
 func TestR255_B31_WhileAFileIsDownloaded(t *testing.T) {
 	const size = 64 << 20 // More than what goes out to a client that doesn't read
 	for _, ends := range []bool{true, false} {
@@ -954,7 +933,7 @@ func TestR255_B31_WhileAFileIsDownloaded(t *testing.T) {
 				t.Fatal(err)
 			}
 			connection := r255AskUnread(t, u.base, "/large.bin")
-			response, err := http.ReadResponse(bufio.NewReader(connection), nil) // It is on its way
+			response, err := http.ReadResponse(bufio.NewReader(connection), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -996,7 +975,7 @@ func TestR255_B31_WhileAFileIsDownloaded(t *testing.T) {
 	}
 }
 
-// r255OpenAt lists what this process has open of a folder, itself included. Only Linux says it.
+// r255OpenAt lists what this process has open of a folder, itself included, as only Linux says.
 func r255OpenAt(folder string) (open []string) {
 	entries, _ := os.ReadDir("/proc/self/fd")
 	for _, entry := range entries {
@@ -1007,14 +986,13 @@ func r255OpenAt(folder string) (open []string) {
 	return open
 }
 
-// B31, with nothing simulated: Turbo itself had @ open for as long as one of its scripts took to have its body, to run and
-// to have its answer read, whether the script had something of @ open or not. On Windows, a site with a script in use all
-// the time couldn't be uploaded, nor deleted. The script goes on, and its answer is whole.
+// With nothing simulated: Turbo doesn't keep @ open while a script runs, which on Windows would refuse the uploads and
+// the deletion of the site. The script goes on, and its answer is whole.
 func TestR255_B31_AScriptDoesNotHoldThePublicFolder(t *testing.T) {
 	dir, servers := r255ScriptsSite(t)
 	u := &r255Uploads{t: t, folder: dir + "localhost/", base: servers["HTTP/1"].base}
 	u.token = login(t, u.base)
-	u.waits(2 * time.Second) // Enough for an antivirus that looks at what was just uploaded, and not for the scripts
+	u.waits(2 * time.Second) // Enough for an antivirus, and not for the scripts
 	folder, err := filepath.EvalSymlinks(u.folder + "@")
 	if err != nil {
 		t.Fatal(err)
@@ -1025,7 +1003,7 @@ func TestR255_B31_AScriptDoesNotHoldThePublicFolder(t *testing.T) {
 		path := map[string]string{"cgi": "/x.cgi?early=1&sleep=60000", "dx": "/x.dx?chunks=1&size=10&hold=60000"}[mode]
 		request, _ := http.NewRequestWithContext(ctx, "GET", u.base+path, nil)
 		request.Host = "localhost"
-		response, err := servers["HTTP/1"].client.Do(request) // Its headers have come
+		response, err := servers["HTTP/1"].client.Do(request)
 		if err != nil || response.StatusCode != 200 {
 			t.Fatalf("%s: %v, %v", mode, response, err)
 		}

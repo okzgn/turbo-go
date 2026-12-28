@@ -204,8 +204,8 @@ func templateExpression(template string) (string, bool) {
 		name := remaining[open+1 : closing]
 		remaining = remaining[closing+1:]
 		if _, known := shortcutWordReplacers[name]; !known {
-			// Dropped, but the texts on each side are written apart, each one read as UTF-8 on its own: one text
-			// of the expression would join the halves of a character that the target splits ("\xc3{}\xb1").
+			// Dropped, but the texts on each side are written apart: one text of the expression would join the halves
+			// of a character that the target splits ("\xc3{}\xb1").
 			if pending != "" {
 				parts = append(parts, quote(pending))
 				pending = ""
@@ -237,8 +237,8 @@ var targetWriterSeeds = []string{
 var targetWriterRequests = []string{"/blog/a/b?x=1&y=%0D", "/a b/c%3Fd", "/", "/blog/?", "/x?\x7f"}
 
 // FuzzRewriteExpressionMatchesTemplate: a target with placeholders, and the expression that says the same, give the
-// same target for any request, whenever the expression compiles (it can't put what the client sends in the host of
-// a redirection, which a target with placeholders encodes there).
+// same target for any request, whenever the expression compiles (it can't put what the client sends in the host of a
+// redirection).
 func FuzzRewriteExpressionMatchesTemplate(f *testing.F) {
 	for _, seed := range targetWriterSeeds {
 		f.Add(seed, targetWriterRequests[0], "/blog/")

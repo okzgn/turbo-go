@@ -1,10 +1,8 @@
 package server
 
-// V2 (N37, N64, I11, N12): Turbo with the real php-cgi, where it is installed (on
-// Windows and where there is no php-cgi, the test is skipped). The environment
-// PHP sees, REDIRECT_STATUS with cgi.force_redirect, forms and uploads, chunked
-// bodies, PHP's headers and codes, sessions, timings, processes it leaves
-// behind, fatal errors, big output and HEAD.
+// Turbo with the real php-cgi: the environment PHP sees, REDIRECT_STATUS with cgi.force_redirect, forms and uploads,
+// chunked bodies, PHP's headers and codes, sessions, timings, processes it leaves behind, fatal errors, big output and
+// HEAD. The test is skipped on Windows and where there is no php-cgi.
 
 import (
 	"bytes"
@@ -108,8 +106,8 @@ func TestV02_PHPReal(t *testing.T) {
 		}
 	})
 	t.Run("rewrite with REWRITE_COMPLEMENT", func(t *testing.T) {
-		// In the query, {REWRITE_COMPLEMENT} is the rest of the path plus the query, as one value; the client's
-		// query goes first. REQUEST_URI is what the client asked for (review of v2.5.1, CP-1).
+		// In the query, {REWRITE_COMPLEMENT} is the rest of the path plus the query, as one value; the client's query
+		// goes first. REQUEST_URI is what the client asked for.
 		_, body := do("GET", "/r/x/y?a=1", "", nil, "")
 		v := lines(body)
 		if v["QUERY_STRING"] != "a=1&c=x%2Fy%3Fa%3D1" || v["PHP_SELF"] != "/info.php" || v["REQUEST_URI"] != "/r/x/y?a=1" || v["GET"] != `{"a":"1","c":"x\/y?a=1"}` {
@@ -163,8 +161,7 @@ func TestV02_PHPReal(t *testing.T) {
 		}
 	})
 	t.Run("longer than WT", func(t *testing.T) {
-		// WT = 2 s only here. It was set for the whole test, and a first start of php-cgi that took longer than
-		// that (a machine that hadn't run it yet) left the first subtest with a 504 instead of its response.
+		// WT = 2 s only here: the first start of php-cgi may take longer than that.
 		before := serverTimeLimits.Load().WT
 		if ok, msg := setting("WT", "2s"); !ok {
 			t.Fatal(msg)

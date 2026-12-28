@@ -1,7 +1,6 @@
 package server
 
-// T26 (N23): deleting a root domain also removes the state of its
-// subdomains and the aliases that point to them.
+// Deleting a root domain also removes the state of its subdomains and the aliases that point to them.
 
 import (
 	"testing"

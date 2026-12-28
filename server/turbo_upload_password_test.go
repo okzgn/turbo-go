@@ -1,8 +1,5 @@
 package server
 
-// Review of 6046dbe (R6), P-14: the current password of hardUpload goes before its files, and is checked before they
-// are read.
-
 import (
 	"bufio"
 	"bytes"
@@ -23,8 +20,8 @@ func uploadRequest(tok string, length int64, boundary string, parts string) stri
 		"\r\nConnection: close\r\n\r\n" + parts
 }
 
-// R6 P-14: hardUpload checks the current password before it reads the files, which go after it. The whole body, up
-// to MBB, was read into memory first, so with a wrong password a client still made Turbo read up to 100 MB.
+// hardUpload checks the current password before it reads the files, which go after it: with a wrong one, a client can't
+// make Turbo read a body of up to MBB into memory.
 func TestR6_P14_PasswordBeforeTheFiles(t *testing.T) {
 	dir := initForTest(t)
 	maxBodySize.Store(100 << 20)
@@ -55,8 +52,8 @@ func TestR6_P14_PasswordBeforeTheFiles(t *testing.T) {
 	}
 	body := new(strings.Builder)
 	bufio.NewReader(res.Body).WriteTo(body)
-	// Long before RT (60 s here): the answer came only when the time to read the body ran out. The margin is for the
-	// check of the password itself, which is slow on purpose, and more so with the race detector.
+	// Long before RT (60 s here). The margin is for the check of the password itself, which is slow on purpose, and
+	// more so with the race detector.
 	if res.StatusCode != 400 || !strings.Contains(body.String(), "Wrong current password") || time.Since(sent) > 20*time.Second {
 		t.Errorf("a wrong password with the files still to come: %d %q after %v; expected 400 without waiting for them", res.StatusCode, body.String(), time.Since(sent))
 	}
@@ -69,7 +66,7 @@ func TestR6_P14_PasswordBeforeTheFiles(t *testing.T) {
 	if fileExists(dir + "localhost/@/big.bin") {
 		t.Error("a refused upload wrote its file")
 	}
-	// The fields before the password, and the password before the files: uploaded, as always
+	// The fields before the password, and the password before the files: uploaded
 	ordered := field("s", "localhost") + field("d", "") + field("b", "Admin") + fileHeader + "uploaded\r\n" + "--" + boundary + "--\r\n"
 	if code, answer := hardUploadBody(t, "http://"+addr, tok, "multipart/form-data; boundary="+boundary, []byte(ordered)); code != 200 {
 		t.Errorf("an upload in order: %d %q", code, answer)

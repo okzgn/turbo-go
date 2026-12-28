@@ -1,5 +1,4 @@
-//! What reading a request takes in memory: no more than what the client sent, whatever it is. A program of its own, for
-//! its allocator, which counts what each thread has.
+//! What reading a request takes in memory. A program of its own, for its allocator.
 
 use dx_core::util::{parse_cookies, parse_multipart, parse_query, Part, MAX_PARTS};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -46,18 +45,16 @@ fn peak<T>(read: impl FnOnce() -> T) -> usize {
     (PEAK.get() - before) as usize
 }
 
-/// The bytes of each text that the tests read.
+/// The bytes of each text.
 const SIZE: usize = 256 << 10;
 
-/// `start`, then `unit` as many times as fit, and `end`: SIZE bytes, or a few less.
+/// `start`, then `unit` as many times as fit in SIZE, and `end`.
 fn filled(start: &str, unit: &str, end: &str) -> Vec<u8> {
     let times = (SIZE - start.len() - end.len()) / unit.len();
     [start, &unit.repeat(times), end].concat().into_bytes()
 }
 
-/// A form takes no more memory than its body and the list of its parts, whatever its headers have. The parameters of a
-/// header were kept in a list without a limit: with one of `;a;a;a…`, a body of 1 MiB took some 40, out of the memory
-/// limit of the scripts and before any of them ran (review of v2.5.5, B1).
+/// A form takes no more memory than its body and the list of its parts, whatever its headers have.
 #[test]
 fn a_form_takes_no_more_than_its_body() {
     const PART: &str = "--b\r\nContent-Disposition: form-data; name=x";
@@ -90,7 +87,7 @@ fn a_form_takes_no_more_than_its_body() {
     assert!(taken < 1024, "{taken} bytes for a Content-Type of {}", content_type.len());
 }
 
-/// Nor do a query, a form of pairs and the cookies, of which 1000 pairs are read.
+/// Nor do a query, a form of pairs and the cookies.
 #[test]
 fn pairs_take_no_more_than_their_text() {
     for unit in ["a&", "a=1&", "%61=%62&", "&", "a"] {

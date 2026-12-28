@@ -1,8 +1,7 @@
 package server
 
-// T30 (N32, N33): the Host of the request is normalized (lower case, without
-// the final dot, without the port, also with IPv6) and only names of
-// [a-z0-9-] are accepted, with "--" inside a label (IDN names).
+// The Host of the request is normalized (lower case, without the final dot, without the port, also with IPv6) and only
+// names of [a-z0-9-] are accepted, with "--" inside a label (IDN names).
 
 import (
 	"os"
@@ -38,7 +37,7 @@ func TestN32_HostNormalized(t *testing.T) {
 	}
 }
 
-// N32: IDN sites (xn--) can be created from the panel.
+// IDN sites (xn--) can be created from the panel.
 func TestN32_IDNSiteFromPanel(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -53,11 +52,10 @@ func TestN32_IDNSiteFromPanel(t *testing.T) {
 	}
 }
 
-// N33: with a wildcard site, a Host with characters outside [a-z0-9.-] doesn't
-// reach the keywords of the rewrites.
+// With a wildcard site, a Host with characters outside [a-z0-9.-] doesn't reach the keywords of the rewrites.
 func TestN33_WildcardHostCharacters(t *testing.T) {
 	dir := initForTest(t)
-	os.MkdirAll(dir+"example.com/@", 0755) // The root, without which its subdomains aren't sites
+	os.MkdirAll(dir+"example.com/@", 0755) // Without its root, its subdomains aren't sites
 	os.MkdirAll(dir+"example.com/#/@", 0755)
 	os.WriteFile(dir+"example.com/#/@/index.html", []byte("wildcard"), 0644)
 	updateSettings(true)
@@ -72,7 +70,6 @@ func TestN33_WildcardHostCharacters(t *testing.T) {
 	}
 }
 
-// BenchmarkHostParse measures how the Host of a request is resolved.
 func BenchmarkHostParse(b *testing.B) {
 	initForTest(b)
 	globalMutex.RLock()

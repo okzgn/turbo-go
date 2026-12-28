@@ -1,9 +1,7 @@
 package server
 
-// T13 (N11, N43; D19 (a)): the turbo.config reload replaces what came from the
-// file (what is no longer there stops applying) in a single section under the
-// lock, and in a fixed order: the result doesn't depend on the order of the
-// maps.
+// The turbo.config reload replaces what came from the file (what is no longer there stops applying) in a single section
+// under the lock.
 
 import (
 	"encoding/json"
@@ -19,8 +17,8 @@ import (
 	"time"
 )
 
-// N11: removing a header, an alias, a preprocessor, a denied IP or a
-// replacement from the file makes them stop applying; the fixed ones stay.
+// Removing a header, an alias, a preprocessor, a denied IP or a replacement from the file makes them stop applying; the
+// fixed ones stay.
 func TestN11_ReloadRemovesWhatTheFileDropped(t *testing.T) {
 	dir := initForTest(t)
 	until := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -57,7 +55,7 @@ func TestN11_ReloadRemovesWhatTheFileDropped(t *testing.T) {
 	}
 }
 
-// N11: changing an alias's target or the order of the indexes applies.
+// Changing an alias's target or the order of the indexes applies.
 func TestN11_ReloadAppliesChanges(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"a.test/@", 0755)
@@ -74,9 +72,8 @@ func TestN11_ReloadAppliesChanges(t *testing.T) {
 	}
 }
 
-// N11, N43: the result doesn't depend on the order of the maps: R and W at
-// 1 → R; "PHP" and "php" → the first in order; two indexes with the same
-// position → by name; an alias in two sites → the first.
+// The result doesn't depend on the order of the maps: R and W at 1 → R; "PHP" and "php" → the first in order; two
+// indexes with the same position → by name; an alias in two sites → the first.
 func TestN11_DeterministicOrder(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"a.test/@", 0755)
@@ -112,13 +109,10 @@ func TestN11_DeterministicOrder(t *testing.T) {
 	}
 }
 
-// During reloads, requests never see the site half loaded. (With the reload
-// that only added, the site couldn't disappear: this test protects the reload
-// that replaces.)
+// During reloads, requests never see the site half loaded.
 func TestN11_ReloadIsAtomicForRequests(t *testing.T) {
 	dir := initForTest(t)
-	// All the requests come from 127.0.0.1: without raising the per-IP limit,
-	// the bursts after each reload get 429.
+	// All the requests come from 127.0.0.1: without raising the per-IP limit, the bursts get 429.
 	cfg := `{"^":{"v":"2"},"localhost":{"":{"-":{"index.html":"1"},".":{"X-A":"yes"}}},".":{"CIS":"50000","CII":"50000"}}`
 	loadConfig(t, dir, cfg)
 	base := startServer(t)
@@ -186,9 +180,9 @@ func BenchmarkReload(b *testing.B) {
 }
 
 // FuzzConfigReload: whatever turbo.config becomes while Turbo runs, the reload never panics; a file that
-// parseSiteConfig refuses keeps the configuration in use (credentials, PA and sites) and one it accepts is
-// applied; the credentials change only to what the file says; and the same file read twice gives the same
-// configuration. A file with "M" is left out: it moves the sites directory, which is setM's business.
+// parseSiteConfig refuses keeps the configuration in use and one it accepts is applied; the credentials change only to
+// what the file says; and the same file read twice gives the same configuration. A file with "M" is left out: it moves
+// the sites directory.
 func FuzzConfigReload(f *testing.F) {
 	example, err := os.ReadFile("testdata/config/v2-example.json")
 	if err != nil {
@@ -296,9 +290,8 @@ func FuzzConfigReload(f *testing.F) {
 	})
 }
 
-// Review of 57cbb3c, S9: while a turbo.config is applied, the denied IPs in use stay denied, and the file's list is
-// published once, whole, at the end. Before, an empty list was published first (a denied client got through in
-// the meantime), and each IP of the file published a copy of the whole list, O(n²) under the global lock.
+// While a turbo.config is applied, the denied IPs in use stay denied, and the file's list is published once, whole, at
+// the end.
 func TestRL_S9_DeniedIPsReplacedAtOnce(t *testing.T) {
 	initForTest(t)
 	future := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)

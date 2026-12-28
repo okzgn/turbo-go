@@ -1,11 +1,9 @@
 package server
 
-// Production review, B1 and M-11: a client that stops reading doesn't hold the CGI slots, nor, over HTTP/2, the
-// handlers of its connection. Over HTTP/2 a connection has a single writer: with a client that doesn't read, the
-// write deadline of each stream (WT) only queued a reset that couldn't be written, and every handler of the
-// connection, with its CGI and its slot, waited for as long as the client kept it open (WriteByteTimeout closes it
-// now). Over HTTP/1, a CGI held its slot until its client had read the whole output (up to WT + 2 s): the output
-// now waits for the client in memory or in a temporary file, and the CGI frees its slot when it ends.
+// A client that stops reading doesn't hold the CGI slots: the output waits for it in memory or in a temporary file, and
+// the CGI frees its slot when it ends. Nor does it hold the handlers of an HTTP/2 connection, which has a single
+// writer: the reset that the write deadline of a stream (WT) queues can't be written, so WriteByteTimeout closes the
+// connection.
 
 import (
 	"context"
@@ -107,7 +105,7 @@ func TestRP_B1_HTTP2ClientThatStopsReading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := newHTTPSServer(config) // As Main() builds it: HTTP/2 with its time limits, Turbo's handler
+	server := newHTTPSServer(config) // As Main() builds it
 	var active atomic.Int64
 	inner := server.Handler
 	server.Handler = customNetHttp.HandlerFunc(func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
@@ -144,8 +142,8 @@ func TestRP_B1_HTTP2ClientThatStopsReading(t *testing.T) {
 			response.Body.Close()
 		}
 	}
-	// The client gets the headers of a first response and stops reading: what the server writes after that fills
-	// the buffers of the connection, and its only writer waits.
+	// The client gets the headers of a first response and stops reading: what the server writes after that fills the
+	// buffers of the connection, and its only writer waits.
 	first, err := client.Do(request("/big.bin"))
 	if err != nil {
 		t.Fatal(err)
@@ -163,8 +161,8 @@ func TestRP_B1_HTTP2ClientThatStopsReading(t *testing.T) {
 	if active.Load() == 0 {
 		t.Fatal("no handler running: the test didn't jam the connection")
 	}
-	// The connection is closed when nothing could be written for http2WriteByteTimeout: its handlers end, and
-	// every CGI slot is free, while the client still keeps its end open.
+	// The connection is closed when nothing could be written for http2WriteByteTimeout: its handlers end, and every CGI
+	// slot is free, while the client still keeps its end open.
 	if !eventually(15*time.Second, func() bool { return active.Load() == 0 && cgiSlotsRunning() == 0 }) {
 		t.Errorf("a client that stopped reading over HTTP/2: %d handlers still running and %d CGI slots taken; expected none after WriteByteTimeout", active.Load(), cgiSlotsRunning())
 	}
@@ -200,7 +198,7 @@ func TestRP_M11_SlowClientDoesNotHoldCGISlots(t *testing.T) {
 		fmt.Fprintf(conn, "GET /x.cgi?big=%d HTTP/1.1\r\nHost: localhost\r\n\r\n", size) // And never read
 	}
 	time.Sleep(300 * time.Millisecond)
-	// Done writing, each CGI ends and frees its slot, though its client reads nothing.
+	// Done writing, each CGI ends and frees its slot.
 	if !eventually(5*time.Second, func() bool { return cgiSlotsRunning() == 0 }) {
 		t.Fatalf("two clients that don't read: %d CGI slots still taken; expected none once the CGIs ended", cgiSlotsRunning())
 	}
@@ -212,8 +210,8 @@ func TestRP_M11_SlowClientDoesNotHoldCGISlots(t *testing.T) {
 	}
 }
 
-// M-11: what a CGI writes reaches its client whole and in order, from memory and from the temporary file, when the
-// client reads slowly; nothing stays counted once the responses end.
+// What a CGI writes reaches its client whole and in order, from memory and from the temporary file, when the client
+// reads slowly; nothing stays counted once the responses end.
 func TestRP_M11_OutputInOrder(t *testing.T) {
 	slowClientsSetup(t)
 	base := startServer(t)

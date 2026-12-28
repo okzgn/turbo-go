@@ -1,15 +1,14 @@
 package server
 
-// Review of 6046dbe (R6), O-2: the global lock counts its write locks, so that what is derived from the shared state
-// knows when to be derived again without anyone telling it.
+// The global lock counts its write locks, so that what is derived from the shared state knows when to be derived again.
 
 import (
 	"sync"
 	"testing"
 )
 
-// R6 O-2: the generation of the lock is odd while it is write-locked, however it was locked, and another even one
-// after each write lock, also one released by a defer after a panic; read locks and a TryLock that fails leave it.
+// The generation of the lock is odd while it is write-locked, however it was locked, and another even one after each
+// write lock, also one released by a defer after a panic; read locks and a TryLock that fails leave it.
 func TestR6_O2_StateLockCountsWriteLocks(t *testing.T) {
 	var lock stateLock
 	expect := func(step string, generation uint64) {
@@ -45,14 +44,14 @@ func TestR6_O2_StateLockCountsWriteLocks(t *testing.T) {
 		panic("while write-locked")
 	}()
 	expect("after a panic while write-locked", 6)
-	var locker sync.Locker = &lock // As anything that takes a lock gets it
+	var locker sync.Locker = &lock
 	locker.Lock()
 	expect("write-locked as a sync.Locker", 7)
 	locker.Unlock()
 	expect("after it", 8)
 }
 
-// R6 O-2: everything that changes the shared state of Turbo goes through that count.
+// Everything that changes the shared state of Turbo goes through that count.
 func TestR6_O2_GlobalLockCountsItsWriters(t *testing.T) {
 	initForTest(t)
 	for name, write := range map[string]func(){

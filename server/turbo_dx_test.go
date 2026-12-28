@@ -21,7 +21,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// setupDX makes the extension dx of localhost run with program in the mode dx, and starts a server.
+// setupDX has the extension dx of localhost run with program in the mode dx, and starts a server.
 func setupDX(t *testing.T, program string) (string, string) {
 	t.Helper()
 	dir := initForTest(t)
@@ -36,8 +36,8 @@ func setupDX(t *testing.T, program string) (string, string) {
 	return dir, startServer(t)
 }
 
-// dxVariant is a copy of dxecho named so that it behaves as its name says (nogreet, badgreet, crash, stubborn), next to
-// it: the folder of the test tools has a short path, as a preprocessor needs.
+// dxVariant is a copy of dxecho that behaves as its name says (nogreet, badgreet, crash, stubborn), next to it: a
+// preprocessor needs a short path.
 func dxVariant(t *testing.T, name string) string {
 	t.Helper()
 	source := toolPath("dxecho")
@@ -146,8 +146,7 @@ func TestDXGetsWhatACGIGets(t *testing.T) {
 	}
 }
 
-// A worker answers request after request: the same process, while its requests end well. Requests at the same time
-// get workers of their own.
+// A worker answers request after request while they end well. Requests at the same time get workers of their own.
 func TestDXWorkersAreKept(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	_, first := dxRequest(t, "GET", base, "/x.dx?pid=1", nil, nil)
@@ -178,7 +177,7 @@ func TestDXWorkersAreKept(t *testing.T) {
 	}
 }
 
-// pidAfter is the worker that answers the next request: a new one after the previous ended badly.
+// pidAfter is the worker that answers the next request.
 func pidAfter(t *testing.T, base string) string {
 	t.Helper()
 	code, body := dxRequest(t, "GET", base, "/x.dx?pid=1", nil, nil)
@@ -188,8 +187,8 @@ func pidAfter(t *testing.T, base string) string {
 	return dxLines(body)["PID"]
 }
 
-// A worker that fails answers 500 (or cuts the connection, if its answer had started), and it is not used again: the
-// next request gets another worker. One that writes more than its answer isn't used again either.
+// A worker that fails answers 500 (or cuts the connection, if its answer had started) and isn't used again, nor is one
+// that writes more than its answer: the next request gets another worker.
 func TestDXWorkerFailures(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	for _, c := range []struct {
@@ -267,7 +266,7 @@ func TestDXAnswers(t *testing.T) {
 }
 
 // A program that doesn't start as a worker (it ends, doesn't greet, or greets wrong) answers 500, and for a while no
-// other is started: each request would start a process that fails again.
+// other is started, so that not every request starts a process that fails.
 func TestDXWorkerThatDoesntStart(t *testing.T) {
 	saved := dxGreetingWait
 	dxGreetingWait = 300 * time.Millisecond
@@ -347,9 +346,8 @@ func dxAnswer(status int, headers [][2]string, chunks ...string) []byte {
 	return u32(out, 0)
 }
 
-// Whatever a worker writes, Turbo reads it within its limits, without a panic and without waiting for more than it
-// was given; and while the answer hasn't started (an error before its head is whole, and its first chunk read),
-// nothing of it reaches the client: Turbo answers 500 instead, without a header of the worker.
+// Whatever a worker writes, Turbo reads it within its limits, without waiting for more than it was given; and until the
+// answer has started (its head whole and its first chunk read), an error answers 500 without anything of the worker.
 func FuzzDXResponse(f *testing.F) {
 	const id = 0x0123456789abcdef // The id of the request of each input: the inputs start with it, or don't
 	withID := func(answer []byte) []byte {

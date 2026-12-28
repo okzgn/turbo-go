@@ -1,18 +1,5 @@
 package server
 
-// R3-05, R5-07, R5-05, R2-04, R2-03 and R5-08 (production reviews of 2026-11-04): the certificates, and the
-// message of an invalid turbo.config.
-// - R3-05: the certificate of each name went by the alphabetical order of the sites: an expired one of a site that
-//   also covered another site's name was served there instead of that site's own, valid one.
-// - R5-07: a site's certificate was read only when turbo.config was applied: a renewal outside Turbo wasn't seen
-//   until it restarted.
-// - R5-05: a new certificate was put in place with two renames, and when the second failed the folder kept the new
-//   chain with the old key.
-// - R2-04: an issuance whose Certbot ended well, but left its output open (a hook), counted as failed.
-// - R2-03: each site's Certbot folder made an ACME account of its own.
-// - R5-08: the message of an invalid turbo.config of one long line took hundreds of MB, and placed the error of a
-//   key at the first key of that name in the file.
-
 import (
 	"bytes"
 	"context"
@@ -41,8 +28,9 @@ func loadTestCertificate(t *testing.T, folder string, validFor time.Duration, na
 	return &cert
 }
 
-// R3-05: the panel's names first; then each site's own valid certificate for the site's name; then the other names
-// of the valid ones; then those still free of the expired ones. When one expires, the names are published again.
+// The certificate of each name: the panel's names first; then each site's own valid certificate for the site's name;
+// then the other names of the valid ones; then those still free of the expired ones. When one expires, the names are
+// published again.
 func TestRP3_R305_CertificatePriority(t *testing.T) {
 	initForTest(t)
 	scratch := t.TempDir() + "/"
@@ -85,8 +73,8 @@ func TestRP3_R305_CertificatePriority(t *testing.T) {
 	}
 }
 
-// R5-07: a site's certificate files that change on disk are read again; a pair that can't be loaded (a new chain
-// whose key hasn't come yet) leaves the one in use.
+// A site's certificate files that change on disk are read again; a pair that can't be loaded (a new chain whose key
+// hasn't come yet) leaves the one in use.
 func TestRP3_R507_SiteCertificateReadAgain(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -131,8 +119,8 @@ func TestRP3_R507_SiteCertificateReadAgain(t *testing.T) {
 	}
 }
 
-// R5-05: a new certificate goes in place key first and chain after it; if the chain can't follow, the previous key
-// comes back, and without a previous certificate none is left.
+// A new certificate goes in place key first and chain after it; if the chain can't follow, the previous key comes back,
+// and without a previous certificate none is left.
 func TestRP3_R505_CertificateInstalledAsAPair(t *testing.T) {
 	scratch := t.TempDir() + "/"
 	site := scratch + "site/"
@@ -188,7 +176,8 @@ func TestRP3_R505_CertificateInstalledAsAPair(t *testing.T) {
 	}
 }
 
-// R2-04: Certbot ended well, and a child of it kept its output open past certbotWaitDelay: the certificate is used.
+// When Certbot ends well but a child of it (a hook) keeps its output open past certbotWaitDelay, the certificate is
+// used.
 func TestRP3_R204_CertbotOutputHeldOpen(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	t.Setenv("FAKE_CERTBOT_HOLD", "1500")
@@ -206,8 +195,7 @@ func TestRP3_R204_CertbotOutputHeldOpen(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond) // The child ends before the folders are removed
 }
 
-// R2-03: the sites' Certbot folders share the ACME account of their e-mail: three sites, one new account; another
-// e-mail, its own.
+// The sites' Certbot folders share the ACME account of their e-mail: three sites, one account; another e-mail, its own.
 func TestRP3_R203_OneACMEAccountPerEmail(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	accountsLog := filepath.ToSlash(filepath.Join(t.TempDir(), "accounts.log"))
@@ -238,8 +226,7 @@ func TestRP3_R203_OneACMEAccountPerEmail(t *testing.T) {
 	}
 }
 
-// R5-08: describing the error of a turbo.config saved in one line, of 5 MB with a typo, made a string per character
-// of the line: hundreds of MB. Only a window around the error is rendered.
+// To describe the error of a turbo.config saved in one long line, only a window around the error is rendered.
 func TestRP3_R508_ErrorOfABigOneLineConfig(t *testing.T) {
 	var builder strings.Builder
 	builder.WriteString(`{"^":{"v":"2"},"@":{`)
@@ -281,8 +268,8 @@ func TestRP3_R508_ErrorOfABigOneLineConfig(t *testing.T) {
 	}
 }
 
-// R5-08: the error of a setting or of a site's list is placed at its key, not at the first key of that name in the
-// file (a header "PA" of a site, for the "PA" of ".").
+// The error of a setting or of a site's list is placed at its key, not at the first key of that name in the file (a
+// header "PA" of a site, for the "PA" of ".").
 func TestRP3_R508_ErrorAtItsKey(t *testing.T) {
 	for _, c := range []struct{ config, at string }{
 		{`{"^":{"v":"2"},"a.test":{"":{".":{"PA":"x"}}},".":{"PA":5}}`, `"PA":5`},

@@ -1,9 +1,7 @@
 package server
 
-// T05 (N5, N15, I18): the global and "!" settings that turbo.config can't
-// apply are logged, JSON integers are valid where a numeric string is
-// expected, a "C" key saves nothing and a turbo.config that isn't an object
-// isn't applied.
+// The global and "!" settings that turbo.config can't apply are logged, and JSON integers are valid where a numeric
+// string is expected.
 
 import (
 	"os"
@@ -47,7 +45,7 @@ func TestN05_DiscardedValuesLogged(t *testing.T) {
 	}
 }
 
-// N15: a "C" key in "." doesn't save the configuration when it is loaded.
+// A "C" key in "." doesn't save the configuration when it is loaded.
 func TestN15_CKeyIgnored(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -61,7 +59,7 @@ func TestN15_CKeyIgnored(t *testing.T) {
 	}
 }
 
-// I18: a turbo.config that isn't a JSON object isn't applied.
+// A turbo.config that isn't a JSON object isn't applied.
 func TestI18_NotAnObject(t *testing.T) {
 	for _, content := range []string{"null", "[]", "5", `"x"`} {
 		dir := initForTest(t)
@@ -73,15 +71,15 @@ func TestI18_NotAnObject(t *testing.T) {
 	}
 }
 
-// N85: R and W at their default (0) in a subdomain, which Turbo writes when saving (and v2.3.rc3 did too), load
-// without a warning; a value that would do something there is still discarded with one.
+// R and W at their default (0) in a subdomain, which Turbo writes when saving, load without a warning; a value that
+// would do something there is discarded with one.
 func TestN85_SubdomainRedirectDefaultsLoadQuietly(t *testing.T) {
 	dir := initForTest(t)
 	ok, msg := addSiteFromPanel("localhost", "sub")
 	if !ok {
 		t.Fatal(msg)
 	}
-	if !saveDefaultConfig() { // Takes the locks itself
+	if !saveDefaultConfig() {
 		t.Fatal("turbo.config wasn't saved")
 	}
 	saved, err := os.ReadFile(dir + "turbo.config")

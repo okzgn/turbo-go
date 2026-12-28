@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -24,7 +24,6 @@ package server
 
 import (
 	"crypto/tls"
-	"log/slog"
 	"net"
 	"os"
 	"sort"
@@ -35,20 +34,20 @@ import (
 	"unicode"
 )
 
-// Answers of the validators that the code looks for, to decide by them: those that give them and those that compare
-// them use these names. The API gives these texts as they are.
+// Answers that the code compares by these names. The API gives them as they are.
 const (
-	msgValueUnchanged       = "Value unchanged"           // A setting that is already the one in use: kept, not reset to its default
+	msgValueUnchanged       = "Value unchanged"           // Already the one in use: not reset to its default
 	msgSitesDirUnchanged    = "Sites directory unchanged" // "M", the same
-	msgFixedReplacement     = "Fixed replacement"         // One of the replacements that can't be changed: no mistake of turbo.config
+	msgFixedReplacement     = "Fixed replacement"         // One that can't be changed: no mistake of turbo.config
 	msgExpiredDate          = "Expired UNIX date"         // A denial that has ended: no mistake of turbo.config
-	msgDeniedIPUnchanged    = "Denied IP unchanged"       // The entries of a list of turbo.config that repeat what is in use
+	msgDeniedIPUnchanged    = "Denied IP unchanged"       // Entries of a list of turbo.config that repeat what is in use
 	msgResponseUnchanged    = "Response unchanged"
 	msgReplacementUnchanged = "Replacement unchanged"
-	certificateWaitStatus   = `"status":"WAIT"` // In the answer of a certificate action while Certbot works (certificateWait)
+	certificateWaitStatus   = `"status":"WAIT"` // In the answer of a certificate action while Certbot works
 )
 
-// joinedSite is "subdomain.domain", or the domain alone without a subdomain.
+// joinedSite is the key of a subdomain of a site in the maps of the sites: "www.example.com", or the site itself for its
+// root ("").
 func joinedSite(subdomain string, domain string) string {
 	if subdomain != "" {
 		return subdomain + "." + domain
@@ -56,7 +55,6 @@ func joinedSite(subdomain string, domain string) string {
 	return domain
 }
 
-// missingSiteMessage is the answer of an action on a site that isn't one: the subdomain named, or the site.
 func missingSiteMessage(subdomain string) string {
 	if subdomain != "" {
 		return "Subdomain not found"
@@ -64,18 +62,16 @@ func missingSiteMessage(subdomain string) string {
 	return "Site not found"
 }
 
-// listEntryUnchanged reports whether the answer of adding an entry to a list ("_", "@", "#") says that it was there.
+// listEntryUnchanged reports whether adding an entry to a list ("_", "@", "#") answered that it was there already.
 func listEntryUnchanged(answer string) bool {
 	return answer == msgDeniedIPUnchanged || answer == msgResponseUnchanged || answer == msgReplacementUnchanged
 }
 
-// certificateWait is the answer of a certificate action while Certbot works on a certificate: the JSON that the
-// panel gets with 202, which is no error.
+// certificateWait is the answer of a certificate action while Certbot works: JSON, sent to the panel with 202.
 func certificateWait(text string) string {
 	return `{"message":"` + text + `",` + certificateWaitStatus + `}`
 }
 
-// isCertificateWait reports whether the answer of a certificate action is one of certificateWait.
 func isCertificateWait(answer string) bool {
 	return strings.Contains(answer, certificateWaitStatus)
 }
@@ -84,59 +80,12 @@ var (
 	currentDirPlaceholder = "TURBO_CURRENT_DIR"
 	rawConfigMap          map[string]map[string]interface{}
 
-	// siteDirStat looks at the folders of a site (a variable so that tests can make it slow).
-	siteDirStat = os.Stat
-	// siteFileRemove, siteDirMake, certificateFileRead and certificatePairLoad delete a certificate file, make the
-	// folders of a site or of the certificates, read a certificate file and load a pair (variables so that tests can
-	// make them slow, or fail).
+	// Variables so that tests can make them slow, or fail
+	siteDirStat         = os.Stat
 	siteFileRemove      = os.Remove
 	siteDirMake         = makeSiteFolder
 	certificateFileRead = os.ReadFile
 	certificatePairLoad = tls.LoadX509KeyPair
-
-	siteExistenceCheckers = map[string]func(bool, string, string) (bool, string){ // Site & subdomains existence check
-		"/": func(checkExists bool, domain string, subdomain string) (bool, string) {
-			domainDir := domain
-			subdomainDir := subdomain
-			targetPath := ""
-			origDomain := domainDir
-			origSubdomain := subdomainDir
-			if subdomainDir != "" {
-				targetPath = subdomainDir + "." + changeWildcards(domainDir, "x") // To check if domain name is correct, because it can't be verified if '*' or '#' is present
-			} else {
-				targetPath = domainDir
-			}
-			if isValidHost, _ := hostOk(targetPath, false); !isValidHost {
-				return false, "Invalid site directory name"
-			}
-			domainDir = changeWildcards(domainDir)
-			pathSeparator := ""
-			if subdomainDir != "" {
-				pathSeparator = "/"
-				subdomainDir = changeWildcards(subdomainDir)
-			}
-			// What the reload looked at before taking the lock (lookAheadSettings), if it did
-			if info, statErr := diskStat(sitesDir.Get() + domainDir + pathSeparator + subdomainDir); statErr != nil || !info.IsDir() {
-				return false, "Site directory not found: " + domainDir + pathSeparator + subdomainDir
-			}
-			if info, statErr := diskStat(sitesDir.Get() + domainDir + pathSeparator + subdomainDir + "/" + publicDirName); statErr != nil || !info.IsDir() {
-				return false, "Site content directory not found: " + domainDir + pathSeparator + subdomainDir + "/" + publicDirName
-			}
-			if checkExists && !siteExists(origDomain, origSubdomain) {
-				if problem := siteNameProblem(origDomain, origSubdomain); problem != "" {
-					slog.Warn("turbo.config site discarded", "site", origDomain, "subdomain", origSubdomain, "reason", problem)
-					return false, problem
-				}
-				constructSiteWithoutIndex(origDomain, origSubdomain)
-				if origSubdomain != "" {
-					warnSiteNamedAsIPLocked(origSubdomain + "." + origDomain)
-				} else {
-					warnSiteNamedAsIPLocked(origDomain)
-				}
-			}
-			return true, "Site directory processed"
-		},
-	}
 
 	adminDeleteHandlers = map[string]func(string) (bool, string){
 		"@": func(ip string) (bool, string) {
@@ -186,8 +135,8 @@ var (
 				return false, "Loopback IP"
 			}
 			address := ipAddr(ip)
-			// An IPv6 denial covers its /64 (deniedNetworks): one of ::/64 (::2, ::7f00:1) denied ::1 too, closing the
-			// connections of the health checks, a local proxy or an SSH tunnel.
+			// An IPv6 denial covers its /64 (deniedNetworks): one of ::/64 would deny ::1, which health checks, local
+			// proxies and SSH tunnels use
 			if limiterKey(address) == limiterKey("::1") {
 				return false, "Loopback IP: its /64 holds ::1"
 			}
@@ -205,7 +154,7 @@ var (
 				return false, msgExpiredDate
 			}
 			isModified, answer := true, "Denied IP added"
-			if exists && existingUnix == parsedUnix { // The date as a number: "05" is 5
+			if exists && existingUnix == parsedUnix { // Compared as numbers: "05" is 5
 				isModified, answer = false, msgDeniedIPUnchanged
 			} else if exists {
 				answer = "Denied IP modified"
@@ -238,7 +187,7 @@ var (
 			if char != " " {
 				char = strings.TrimSpace(char)
 			}
-			if fixedCharReplacements[char] { // As it is saved: " ;" was taken for another character, and replaced the fixed one
+			if fixedCharReplacements[char] { // After the trim: " ;" is the fixed ";"
 				return false, msgFixedReplacement
 			}
 			if length := len(char); length < 1 {
@@ -261,9 +210,9 @@ var (
 		},
 	}
 
-	// shortcutWordReplacers gives the value of each placeholder of a rewrite target, for a request served by site
-	// whose decoded, clean path (requestPath) matched the rewrite key rewriteMatch. The values aren't encoded here:
-	// shortcutWords does it for where they go.
+	// shortcutWordReplacers gives the value of each placeholder of a rewrite target, for a request served by site whose
+	// clean path (requestPath) matched the rewrite key rewriteMatch. shortcutWordsChecked encodes the values for where
+	// they go.
 	shortcutWordReplacers = map[string]func(request *customNetHttp.Request, site siteMatch, rewriteMatch string, requestPath string) string{
 		"WILDCARD_SITE": func(_ *customNetHttp.Request, site siteMatch, _ string, _ string) string {
 			return joinedSite(site.siteSubdomain, site.siteDomain)
@@ -322,11 +271,10 @@ var (
 	}
 )
 
-// matchedPrefixLength is how many bytes of the request path the rewrite key matched (rewrite, rewriteLookalikes): the key
-// itself, as written; or what is written otherwise in its place, which may be longer or shorter ("/%E2%84%AAilo/", a kelvin
-// sign of three bytes for the k of "/kilo/"; a letter and its accent apart): the path whole or, for the key of a folder, up
-// to the same "/", since no other character is taken for one. A key that is the path with a final "/" (a folder named
-// without it) leaves nothing.
+// matchedPrefixLength is how many bytes of the request path the rewrite key matched. What matched may be written
+// otherwise and be longer or shorter than the key ("/%E2%84%AAilo/", with a kelvin sign, for "/kilo/"): it is then the
+// whole path or, for the key of a folder, up to the same "/", as no other character is taken for one. For a folder
+// named without its final "/" it is more than the path has.
 func matchedPrefixLength(path string, key string) int {
 	if strings.HasPrefix(path, key) || len(path) < len(key) && key == path+"/" {
 		return len(key)
@@ -345,13 +293,11 @@ func matchedPrefixLength(path string, key string) int {
 	return len(path) + 1 // The path with a final "/": nothing follows
 }
 
-// replacementTokenProblem says why token can't stand for char among the character replacements in use, or "": a
-// token can't have a replaced character (its own included), contain another token or be inside one, and char
-// can't be inside another token. Otherwise undoing the replacements would depend on their order, or turn a text
-// typed on purpose into something else. Callers hold the global lock.
+// replacementTokenProblem says why token can't stand for char, or "": a token can't have a replaced character, contain
+// another token or be inside one, and char can't be inside another token. Otherwise undoing the replacements would
+// depend on their order, or change a text typed on purpose. Callers hold the global lock.
 func replacementTokenProblem(char string, token string) string {
-	// A replacement stands for characters that a URL can't carry as they are (";", "#", "&"…): a letter or a digit
-	// never needs one, and with them a token could turn a site's or an extension's name into another one.
+	// A URL carries letters and digits as they are, and a token for one could turn a site's name into another
 	if strings.IndexFunc(char, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) != -1 {
 		return "Letters and digits are never replaced"
 	}

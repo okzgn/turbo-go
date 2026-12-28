@@ -1,8 +1,5 @@
 package server
 
-// Concurrency (#3, #4, #14, #26). TestR_RealisticRace is the smoke test for
-// go test -race on Linux.
-
 import (
 	"net/url"
 	"strconv"
@@ -14,8 +11,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// #3: cleanOldValues against writes under the lock must not abort the process
-// with "concurrent map writes".
+// cleanOldValues against writes under the lock must not abort the process with "concurrent map writes".
 func TestP03_CleanupRace(t *testing.T) {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -41,8 +37,8 @@ func TestP03_CleanupRace(t *testing.T) {
 	wg.Wait()
 }
 
-// #26: reading the published timeouts (as the fork does on each connection,
-// without the lock) against the panel's writes (under the lock).
+// Reading the published timeouts without the lock, as customNetHttp does on each connection, against the panel's writes
+// under the lock.
 func TestP26_TimeoutMapRace(t *testing.T) {
 	withGlobalLock(func() { setTimeLimits(func(t *customNetHttp.Timeouts) { t.RT = 5 * time.Second }) })
 	stop := make(chan struct{})
@@ -71,33 +67,24 @@ func TestP26_TimeoutMapRace(t *testing.T) {
 	t.Logf("last value read: %v", d)
 }
 
-// Realistic load for the race detector: HTTP traffic, the panel and periodic
-// tasks at the same time. With -race there must be no warnings.
+// Realistic load for the race detector: HTTP traffic, the panel and periodic tasks at the same time.
 func TestR_RealisticRace(t *testing.T) {
 	dir := initForTest(t)
-	// Visitors and the administrator share the IP 127.0.0.1: the limiter must not
-	// block it. CII can't exceed CIS in ms, nor CIS 66 times CII, so they are
-	// raised in steps; and not even the maximum is enough on Linux, where the
-	// loopback and a dozen CPUs exceed 50 000 requests in a few seconds and the
-	// IP block (connections closed on arrival) cut the administrator off: as in
-	// the performance tests, the limit is removed altogether. What is tested is
-	// the races, not the limiter.
+	// Visitors and the administrator share the IP 127.0.0.1, so the limit is removed: a dozen CPUs exceed even its
+	// maximum. CII can't exceed CIS in ms, nor CIS 66 times CII, so they are raised in steps.
 	for _, step := range [][2]string{{"CIS", "6600"}, {"CII", "6600"}, {"CIS", "50000"}, {"CII", "50000"}} {
 		if ok, msg := defaultSettingValidators["."][step[0]](step[1], "Admin"); !ok {
 			t.Fatalf("%s=%s: %s", step[0], step[1], msg)
 		}
 	}
 	serverRequestLimits.CII.Store(1 << 40)
-	// setP computes two PBKDF2; with -race and the CPU busy with the rest of this
-	// test they can take longer than the 10 s of WT, which would cut the response
-	// (EOF) even though the change is applied. The test looks for races, not timings.
+	// setP computes two PBKDF2, which with -race can take longer than the 10 s of WT and cut the response.
 	setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.WT = time.Minute })
 	base := startServer(t)
 	tok := login(t, base)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	// A6: sites, subdomains and replacements added and deleted
-	// The administrator below changes the password and sets RT itself
+	// Sites, subdomains and replacements added and deleted. The administrator below changes the password and sets RT.
 	results := panelLoops(base, tok, "", stop, &wg)
 	for i := 0; i < 8; i++ { // Visitors
 		wg.Add(1)
@@ -128,10 +115,8 @@ func TestR_RealisticRace(t *testing.T) {
 			post(base, "/admin:inside:setRT?b="+password+"&a="+strconv.Itoa(5+i%3)+"s", tok)
 			post(base, "/admin:inside:addHeader?s=localhost&d=&a=X-T&c=Admin&b=v"+strconv.Itoa(i), tok)
 			post(base, "/admin:inside:sites", tok)
-			// Settings that change the credentials, the directory and the error
-			// templates while the server reads them (Server header, Error, ErrorD).
-			// The credentials alternate between two values so that each set* really
-			// writes (with the same value they would answer 400 and change nothing).
+			// Settings that change the credentials, the directory and the error templates while the server reads them.
+			// The credentials alternate between two values so that each set* really writes (the same value gets 400).
 			newUser, newPassword := "Turbo2", "AdminPassword2"
 			if user == newUser {
 				newUser = "Turbo"

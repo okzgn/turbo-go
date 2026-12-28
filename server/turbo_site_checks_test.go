@@ -1,15 +1,8 @@
 package server
 
-// V11, R1-07 and R1-08 (production reviews of 2026-11-04): how Turbo tells that a site's folder is gone or back.
-// - V11: on a system whose file names ignore case (Windows, macOS), the folder of a site kept without it that came
-//   back with other capitals stayed unused until a restart. Now it brings the site back; any other site folder with
-//   capitals is logged once (no host has them).
-// - R1-07: on Windows, a network share that stops answering gives "not found" for every folder, and the sites were
-//   deactivated; and the second look at a missing site, under the global lock, could wait for the share's time limit
-//   with every request held. A folder is gone only if its parent folder, listed, doesn't have it, and the second
-//   look is made without the lock.
-// - R1-08: an alias of a site that comes back, whose host is now a site's, was dropped without a word; and a site of
-//   turbo.config whose folder isn't there was logged as kept when there was nothing to keep.
+// How Turbo tells that a site's folder is gone or back. Where file names ignore case (Windows, macOS), the folder of a
+// site kept without it brings the site back with any capitals. On Windows, a network share that stops answering gives
+// "not found" for every folder: one is gone only if its parent folder, listed, doesn't have it.
 
 import (
 	"errors"
@@ -106,7 +99,7 @@ func stattingAs(t *testing.T, answer func(path string) error) {
 func TestRP3_R107_NotFoundButListedStays(t *testing.T) {
 	dir := initForTest(t)
 	stattingAs(t, func(path string) error {
-		if path == dir+"localhost/"+publicDirName { // A network share's error, which Windows gives as "not found"
+		if path == dir+"localhost/"+publicDirName { // A share's error, which Windows gives as "not found"
 			return &fs.PathError{Op: "stat", Path: path, Err: fs.ErrNotExist}
 		}
 		return nil
@@ -134,9 +127,9 @@ func TestRP3_R107_ParentUnreadableStays(t *testing.T) {
 	}
 }
 
-// Nothing of the disk is looked at holding the global lock: on a share that doesn't answer, each look can take its
-// time limit, with every request waiting. (No one else takes the lock in this test, so TryRLock fails only while
-// checkSites holds it.)
+// Nothing of the disk is looked at holding the global lock: on a share that doesn't answer, each look can take its time
+// limit, with every request waiting. (No one else takes the lock in this test, so TryRLock fails only while checkSites
+// holds it.)
 func TestRP3_R107_NoLookUnderTheLock(t *testing.T) {
 	dir := initForTest(t)
 	if err := os.Rename(dir+"localhost/@", dir+"localhost/@.away"); err != nil {

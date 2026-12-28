@@ -1,16 +1,12 @@
 package server
 
-// The tests of the findings about the sites of the external review of v2.5.2 (GGCH): each failed before its fix, but
-// those that say they keep what already worked.
-
 import (
 	"os"
 	"strings"
 	"testing"
 )
 
-// GGCH H-09: each label of a name is up to 63 bytes, as DNS limits them: the labels above the third level were limited
-// to 63 together, and a name of one label to 31.
+// Each label of a name is up to 63 bytes, as in DNS.
 func TestGGCH_H09_LabelsAreLimitedOneByOne(t *testing.T) {
 	label := func(c string, n int) string { return strings.Repeat(c, n) }
 	for name, want := range map[string]bool{
@@ -22,14 +18,14 @@ func TestGGCH_H09_LabelsAreLimitedOneByOne(t *testing.T) {
 		label("t", 64):                       false,
 		"x." + strings.Repeat(label("y", 60)+".", 4) + "example.com": false, // More than 220 bytes
 	} {
-		if got, why := hostOk(name, false); got != want {
+		if got, why := hostOk(name); got != want {
 			t.Errorf("hostOk(%q) = %v %q; expected %v", name, got, why, want)
 		}
 	}
 }
 
-// GGCH H-09: a site whose name only a wildcard subdomain of another site covers is accepted, as that wildcard is after
-// such a site; the name written is served. One that a subdomain written so already serves is still refused.
+// A site whose name only a wildcard subdomain of another site covers is accepted, and the name written is served. One
+// that a subdomain written so already serves is refused.
 func TestGGCH_H09_ASiteThatOnlyAWildcardCovers(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -48,7 +44,7 @@ func TestGGCH_H09_ASiteThatOnlyAWildcardCovers(t *testing.T) {
 	if _, body, err := rawGet(base, "other.localhost", "/"); err != nil || body != "wildcard" {
 		t.Errorf("other.localhost: %q %v; expected the wildcard", body, err)
 	}
-	// The same host twice: refused (keeps what worked)
+	// The same host twice: refused
 	if code, body, _ := post(base, "/admin:inside:addSubdomain?s=localhost&d=www", tok); code != 200 {
 		t.Fatalf("addSubdomain www: %d %q", code, body)
 	}
@@ -57,9 +53,8 @@ func TestGGCH_H09_ASiteThatOnlyAWildcardCovers(t *testing.T) {
 	}
 }
 
-// Review of v2.5.3 (B-4): a site whose name only a wildcard site covers (*.com, *) is accepted too, as the name written
-// wins over it when a request is served: it was refused, as "Matches site: .*.com", in one order only. A subdomain
-// written so is still the same host twice.
+// A site whose name only a wildcard site covers (*.com, *) is accepted too, whatever the order. A subdomain written so
+// is still the same host twice.
 func TestGGCH_H09_ASiteThatOnlyAWildcardSiteCovers(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -78,9 +73,8 @@ func TestGGCH_H09_ASiteThatOnlyAWildcardSiteCovers(t *testing.T) {
 	}
 }
 
-// Review of v2.5.3 (B-5): the name of a domain whose root isn't there, with its subdomains served, is no site's host
-// for an alias: it answers 404, and an alias of it, kept until then, was dropped ("its host is a site's"), and lost
-// from turbo.config at the next save.
+// The name of a domain whose root isn't there, with its subdomains served, is no site's host for an alias: it answers
+// 404, and an alias of it is kept.
 func TestGGCH_H14_AnAliasOfADomainWithoutItsRoot(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -139,9 +133,9 @@ func siteState(subdomain string) (active, kept bool) {
 	return active, kept
 }
 
-// GGCH H-14: without the @ of a site (a deploy that replaces it), only the site goes: its subdomains, whose folders are
-// there, are still served (every *.example.com answered 404). The site's own name answers 404, never through a wildcard
-// subdomain; its @ back, it comes back with its settings.
+// Without the @ of a site (a deploy that replaces it), only the site goes: its subdomains, whose folders are there, are
+// still served. The site's own name answers 404, never through a wildcard subdomain; its @ back, it comes back with its
+// settings.
 func TestGGCH_H14_SubdomainsStayWithoutTheRootsAt(t *testing.T) {
 	dir, base, tok := withoutRootAt(t)
 	if active, kept := siteState(""); active || !kept {
@@ -169,8 +163,8 @@ func TestGGCH_H14_SubdomainsStayWithoutTheRootsAt(t *testing.T) {
 	}
 }
 
-// GGCH H-14: the domain itself is served only by its root: with the root kept without its @, the wildcard subdomain
-// served it with its own rewrites.
+// The domain itself is served only by its root: with the root kept without its @, a wildcard subdomain doesn't serve
+// it.
 func TestGGCH_H14_TheDomainIsNoWildcardsWhileItsRootIsKept(t *testing.T) {
 	dir := initForTest(t)
 	if err := os.MkdirAll(dir+"localhost/#/@", 0755); err != nil {
@@ -206,8 +200,7 @@ func TestGGCH_H14_TheDomainIsNoWildcardsWhileItsRootIsKept(t *testing.T) {
 	}
 }
 
-// GGCH H-14: the folder of a domain gone, its root and its subdomains are kept, each, and the domain is no longer
-// active.
+// The folder of a domain gone, its root and its subdomains are kept, each, and the domain is no longer active.
 func TestGGCH_H14_TheWholeFolderGoes(t *testing.T) {
 	dir, _, _ := withoutRootAt(t)
 	if err := os.Rename(dir+"localhost", t.TempDir()+"/localhost"); err != nil {
@@ -227,7 +220,7 @@ func TestGGCH_H14_TheWholeFolderGoes(t *testing.T) {
 	}
 }
 
-// GGCH H-14: saved and read again, the root kept and its subdomain served stay so.
+// Saved and read again, the root kept and its subdomain served stay so.
 func TestGGCH_H14_SavedAndReadAgain(t *testing.T) {
 	dir, base, _ := withoutRootAt(t)
 	if !saveDefaultConfig() {
@@ -250,7 +243,7 @@ func TestGGCH_H14_SavedAndReadAgain(t *testing.T) {
 	}
 }
 
-// GGCH H-14: deleting the last subdomain of a domain whose root is kept deletes the domain; the root stays kept.
+// Deleting the last subdomain of a domain whose root is kept deletes the domain; the root stays kept.
 func TestGGCH_H14_TheLastSubdomainGoes(t *testing.T) {
 	_, base, tok := withoutRootAt(t)
 	if code, body, _ := post(base, "/admin:inside:delSite?s=localhost&d=www&b=Admin", tok); code != 200 {
@@ -264,8 +257,8 @@ func TestGGCH_H14_TheLastSubdomainGoes(t *testing.T) {
 	}
 }
 
-// GGCH H-14: a folder of the sites directory without its own @, of no site Turbo knows, isn't looked into: a copy of a
-// site's folder ("backup/example.com/@") became the host example.com.backup, its scripts served as text. With the site
+// A folder of the sites directory without its own @, of no site Turbo knows, isn't looked into: a copy of a site's
+// folder ("backup/example.com/@") would become the host example.com.backup, its scripts served as text. With the site
 // in turbo.config, its subdomains are served.
 func TestGGCH_H14_AFolderOfNoKnownSiteIsNotLookedInto(t *testing.T) {
 	dir := initForTest(t)

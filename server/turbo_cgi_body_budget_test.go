@@ -1,9 +1,6 @@
 package server
 
-// R3-03 (production reviews of 2026-11-04): the request bodies of the CGIs were read whole into memory, up to 1 MiB
-// each, before their CGI got a slot, and kept there while it waited for one and while it ran: with nothing that bounded
-// how many there were, a burst of POSTs took the memory of the machine. Now all of them may take cgiBodyBudget in
-// memory; the rest go to temporary files.
+// All the request bodies of the CGIs together take at most cgiBodyBudget in memory; the rest go to temporary files.
 
 import (
 	"bytes"
@@ -59,7 +56,7 @@ func TestRP3_R303_BodiesWithinTheBudget(t *testing.T) {
 		t.Errorf("after the requests: %d bytes counted in memory; expected none", used)
 	}
 
-	// Without a length, longer than the budget lets it have: in a file, and nothing counted once it is.
+	// Without a length, longer than what is left of the budget: in a file, and then nothing is counted.
 	third := bytes.Repeat([]byte("c"), 200<<10)
 	bodyC, sizeC, cleanupC, err := bufferedRequestBody(bytes.NewReader(third), -1)
 	if err != nil {

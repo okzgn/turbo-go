@@ -1,9 +1,8 @@
 package server
 
-// V20 (production review of 775a809): the grouped log of the errors of the connections and of the CGIs.
-// - What was counted after the shutdown wrote the lines counted was lost: once closed, each line is written at once.
-// - All the panics of the handlers were one kind, and within a minute only the last one's stack was written: each
-//   distinct panic (its value up to its first digit, and the function in which it panicked) is a kind of its own.
+// The grouped log of the errors of the connections and of the CGIs. Once closed, at the shutdown, each line is written
+// at once. Each distinct panic of a handler (its value up to its first digit, and the function in which it panicked) is
+// a kind of its own, with its stack.
 
 import (
 	"strings"

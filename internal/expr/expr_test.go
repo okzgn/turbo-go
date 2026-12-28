@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// fakeRequest answers what an expression reads from maps, and counts what it is asked.
+// fakeRequest answers what an expression reads from its maps, and counts what it is asked.
 type fakeRequest struct {
 	vars    map[Variable]string
 	headers map[string]string // By the name in lower case
@@ -287,12 +287,11 @@ func TestRewriteParts(t *testing.T) {
 		{`HEADER('Accept-Language') == 'en' ? '/en' + FIRST_REQUEST : ''`, nil},
 		{`'https://' + oneOf(QUERY('to'), ['a.example', 'b.example']) + '/x'`, []Part{{"https://", Const, "", false}, {"b.example", Const, "", false}, {"/x", Const, "", false}}},
 		{`'/new/' + REWRITE_COMPLEMENT`, []Part{{"/new/", Const, "", false}, {"a?x=1", Raw, "REWRITE_COMPLEMENT", false}}},
-		// With its name: the rewrite places it as REWRITE_COMPLEMENT, the query apart (in other capitals, it was placed in
-		// the path, and the query with it)
+		// With its name, the rewrite places it as REWRITE_COMPLEMENT, the query apart, in whatever capitals
 		{`'/new/' + lower(REWRITE_COMPLEMENT)`, []Part{{"/new/", Const, "", false}, {"a?x=1", Raw, "REWRITE_COMPLEMENT", false}}},
 		{`'https://' + DOMAIN + '/' + DIR`, []Part{{"https://", Const, "", false}, {"example.com", Host, "DOMAIN", false}, {"/", Const, "", false}, {"/blog", Raw, "DIR", false}}},
 		{`'/a' + '' + FILE`, []Part{{"/a", Const, "", false}}},
-		// What urlencode gives is marked: a rewrite places it as it is in a path or a query, also once lower changed it
+		// What urlencode gives is marked, also once lower changed it: a rewrite places it as it is in a path or a query
 		{`'/find?q=' + urlencode(QUERY('to'))`, []Part{{"/find?q=", Const, "", false}, {"b.example", Clean, "", true}}},
 		{`'/find?q=' + lower(urlencode(HEADER('Accept-Language') + ' X'))`, []Part{{"/find?q=", Const, "", false}, {"es%20x", Clean, "", true}}},
 		{`'/find?q=' + token(QUERY('to'))`, []Part{{"/find?q=", Const, "", false}, {"b.example", Clean, "", false}}},
@@ -406,9 +405,8 @@ func TestLimits(t *testing.T) {
 	}
 }
 
-// The patterns of an expression can't cost more than maxPatternCost in all: one with 53 patterns \pL{1000} took 6.8 s
-// on a header of 8 KiB. The costliest one allowed (\pL{990}) takes some 60 ms on such a header, and patterns as
-// people write them, like these, much less: matching costs what the documentation says, the size of the patterns.
+// The patterns of an expression can't cost more than maxPatternCost in all: the time to match grows with their size.
+// Patterns as people write them, like these, cost far less.
 func TestPatternsCostIsBounded(t *testing.T) {
 	one := `HEADER('X').matches('\\pL{1000}0') || `
 	if _, err := Compile(strings.Repeat(one, (MaxSource-20)/len(one))+`HTTPS ? 'a' : 'b'`, headerOptions); err == nil || !strings.Contains(err.Error(), "patterns too costly") {
@@ -500,8 +498,7 @@ func TestCompileIsDeterministic(t *testing.T) {
 	}
 }
 
-// The package reads nothing but what Request gives: it imports no package of the system, the network, the clock or
-// Turbo.
+// The package imports nothing of the system, the network, the clock or Turbo: it reads only what Request gives.
 func TestImports(t *testing.T) {
 	allowed := map[string]bool{"errors": true, "regexp": true, "regexp/syntax": true, "strconv": true, "strings": true, "unicode/utf8": true}
 	files, err := filepath.Glob("*.go")

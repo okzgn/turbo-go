@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -22,8 +22,7 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// The validators of the global settings ("." in turbo.config, set<KEY> in the API), and what they keep true between
-// one setting and another.
+// The validators of the global settings ("." in turbo.config, set<KEY> in the API), and the conditions between them.
 
 import (
 	"log/slog"
@@ -34,16 +33,13 @@ import (
 	"turbo/customNetHttp"
 )
 
-var defaultSettingsResetFallbacks = map[string]map[string]func(){ // Default settings check reset fallback
+var defaultSettingsResetFallbacks = map[string]map[string]func(){
 	".": {
-		"C":   func() {},
-		"U":   func() {},
-		"P":   func() {},
 		"M":   func() {},
 		"PA":  func() { panelAccess.Store(&panelAccessList{}) },
 		"MUB": func() { maxURILength.Store(1000) },
 		"MHB": func() { maxHeaderBytes.Store(5000) },
-		"MBB": func() { maxBodySize.Store(1048576) }, // 1 Mb
+		"MBB": func() { maxBodySize.Store(1048576) }, // 1 MiB
 		"CIL": func() { serverRequestLimits.CIL.Store(10000 * int64(time.Millisecond)) },
 		"CIS": func() { serverRequestLimits.CIS.Store(1000 * int64(time.Millisecond)) },
 		"CII": func() { serverRequestLimits.CII.Store(100) },
@@ -61,11 +57,11 @@ var defaultSettingKeysGroup = map[string][]string{
 	".": {"M", "PA", "MUB", "MHB", "MBB", "CIL", "CIS", "CII", "CGL", "CGP", "RT", "RHT", "WT", "WFT", "IT"}, // Not "C": saving is an action
 }
 
-// otherGlobalSettingKeys are the keys of "." of turbo.config that aren't in defaultSettingKeysGroup: "C", which is
-// reported apart, the credentials and the settings of the panel's certificate, each read by its own code.
+// otherGlobalSettingKeys are the keys of "." of turbo.config that other code reads (credentials, the panel's
+// certificate), and "C", which is reported apart.
 var otherGlobalSettingKeys = map[string]bool{"C": true, "U": true, "PH": true, "P": true, "PCE": true, "PCA": true}
 
-var defaultSettingErrorExceptions = map[string]map[string]map[string]bool{ // Refusals that keep the setting as it is, instead of resetting it to its default
+var defaultSettingErrorExceptions = map[string]map[string]map[string]bool{ // Refusals that keep the setting instead of resetting it to its default
 	".": {
 		"M":   map[string]bool{msgSitesDirUnchanged: true},
 		"PA":  map[string]bool{msgValueUnchanged: true},
@@ -85,9 +81,9 @@ var defaultSettingErrorExceptions = map[string]map[string]map[string]bool{ // Re
 	},
 }
 
-var defaultSettingValidators = map[string]map[string]func(...string) (bool, string){ // Default settings check
+var defaultSettingValidators = map[string]map[string]func(...string) (bool, string){
 	".": {
-		"C": func(args ...string) (bool, string) { // args[2], if given, is the session that asks for it (saveDefaultConfig)
+		"C": func(args ...string) (bool, string) { // args[2], if given, is the session that asks for it
 			if len(args) != 2 && len(args) != 3 {
 				return false, msgMissingData + " for C"
 			}
@@ -99,8 +95,8 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			if schemaRead > configSchema && args[0] != "overwrite" {
 				return false, "turbo.config is from a later version of Turbo (schema " + strconv.Itoa(schemaRead) + "): saving would lose its new settings. To overwrite it, confirm (in the API, a=overwrite)"
 			}
-			if !saveDefaultConfig(args[2:]...) { // The log says why, and the answer too if it is that the disk isn't there
-				if problem := sitesDirProblem("nothing is saved"); problem != "" { // A reload that saw no turbo.config reads the one of the disk
+			if !saveDefaultConfig(args[2:]...) {
+				if problem := sitesDirProblem("nothing is saved"); problem != "" { // The next reload reads the turbo.config of the disk
 					return false, "Error saving: " + problem + ". See then whether the changes are still there: its turbo.config may apply again, without them"
 				}
 				return false, "Error saving"
@@ -124,24 +120,14 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			panelUser.Set(args[0])
 			return true, "User changed"
 		},
-		"P": func(args ...string) (bool, string) { // args[2], if given, is newPasswordHash(args[0]), computed before the lock
-			if len(args) != 2 && len(args) != 3 {
+		"P": func(args ...string) (bool, string) { // args[2] is the hash of args[0] (setPasswordHash), computed before the lock
+			if len(args) != 3 {
 				return false, msgMissingData + " for P"
 			}
 			if !passwordMatches(args[1]) {
 				return false, "Wrong current password"
 			}
-			hash := ""
-			if len(args) == 3 {
-				hash = args[2]
-			} else if newHash, problem, err := newPasswordHash(args[0]); err != nil {
-				return false, "Error hashing the password"
-			} else if problem != "" {
-				return false, problem
-			} else {
-				hash = newHash
-			}
-			applyPasswordHash(hash, args[0])
+			applyPasswordHash(args[2], args[0])
 			return true, "Password changed"
 		},
 		"M": func(args ...string) (bool, string) {
@@ -152,10 +138,8 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 				return false, "Wrong current password"
 			}
 
-			// setM is setSitesDir, which puts the directory in use with its configuration: this validator only reads
-			// the "M" of a turbo.config, whose reload has followed it already (updateSettingsFollowing), or chose not
-			// to (setM to the start directory). The sites directory changes only with the reload that applies its
-			// configuration, at once. It also changed it here, without reading anything there: only tests did so.
+			// setM changes the directory in use (setSitesDir). This only reads the "M" of a turbo.config, which its
+			// reload has already followed or not (updateSettingsFollowing).
 			if !loadingConfig {
 				return false, "The sites directory changes with setM"
 			}
@@ -282,7 +266,7 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			if value > 800000 {
 				return false, "More than 800000 milliseconds"
 			}
-			// After the range: 10000 + 2^58 milliseconds overflowed, in nanoseconds, into the 10 s in use
+			// After the range: a larger value could overflow, in nanoseconds, into the one in use
 			if value*int64(time.Millisecond) == serverRequestLimits.CIL.Load() {
 				return false, msgValueUnchanged
 			}
@@ -386,14 +370,13 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			return true, "Concurrent CGI processes saved"
 		},
 		"RT": func(args ...string) (bool, string) {
-			settingArgs := args
-			if len(settingArgs) != 2 {
+			if len(args) != 2 {
 				return false, msgMissingData + " for RT"
 			}
-			if !passwordMatches(settingArgs[1]) {
+			if !passwordMatches(args[1]) {
 				return false, "Wrong current password"
 			}
-			value, err := time.ParseDuration(settingArgs[0])
+			value, err := time.ParseDuration(args[0])
 			if err != nil {
 				return false, "Invalid value"
 			}
@@ -476,7 +459,7 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			}
 			return true, "Response write timeout saved"
 		},
-		"WFT": func(args ...string) (bool, string) { // The time to write a site's file, apart from WT; 0 uses WT
+		"WFT": func(args ...string) (bool, string) {
 			if len(args) != 2 {
 				return false, msgMissingData + " for WFT"
 			}
@@ -532,14 +515,12 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 	},
 }
 
-// loadingConfig is set while the global settings of turbo.config are applied: their keys come in any order, so
-// the conditions between settings are checked once all are in (enforceSettingInvariants), not one by one.
-// Guarded by globalMutex.
+// loadingConfig is set while the global settings of turbo.config are applied: they come in any order, so the conditions
+// between them are checked at the end (enforceSettingInvariants). Guarded by globalMutex.
 var loadingConfig bool
 
-// rateLimitProblem says why CIS (in milliseconds) and CII can't go together, or "": at most CIS requests per
-// window (one per millisecond), and windows of at most 66 times CII milliseconds, which the panel needs to work
-// (2000 ms for 30 requests of the GUI). Compared by multiplying, so 66.5 is not taken for 66.
+// rateLimitProblem says why CIS (in milliseconds) and CII can't go together, or "": at most a request per millisecond,
+// and windows of at most 66 ms per request, which the panel needs to work.
 func rateLimitProblem(cisMillis int64, cii int64) string {
 	if cii > cisMillis {
 		return "More than " + strconv.FormatInt(cisMillis, 10)
@@ -550,13 +531,11 @@ func rateLimitProblem(cisMillis int64, cii int64) string {
 	return ""
 }
 
-// browserHeadersRoom is what the headers of a browser take for MHB besides the URI, as HTTP/2 counts them: some 1,200
-// bytes, and the cookies of the site.
+// browserHeadersRoom is what a browser's headers take for MHB besides the URI: some 1,200 bytes and the site's cookies.
 const browserHeadersRoom = 2048
 
-// headersForLongURIs is the MHB that the longest URIs that MUB allows need, as they count for it too, or 0 if the one in
-// use is enough. With 10240 for MUB and the MHB by default, a browser couldn't use a URI of more than some 4,000 bytes,
-// and nothing said that MHB was the one to raise.
+// headersForLongURIs is the MHB that the longest URIs that MUB allows need, as they count for it too, or 0 if the one
+// in use is enough.
 func headersForLongURIs() int64 {
 	if enough := maxURILength.Load() + browserHeadersRoom; enough > maxHeaderBytes.Load() {
 		return enough
@@ -564,8 +543,8 @@ func headersForLongURIs() int64 {
 	return 0
 }
 
-// longURINote is what the panel adds to its answer when the MUB and the MHB in use don't go together, or "". Neither is
-// refused: they are changed one at a time, and a turbo.config may have had them so for long.
+// longURINote is what the panel adds to its answer when the MUB in use needs a larger MHB, or "". It is no refusal, as
+// they are changed one at a time.
 func longURINote() string {
 	enough := headersForLongURIs()
 	if enough == 0 {
@@ -574,15 +553,13 @@ func longURINote() string {
 	return ". A URI counts for the max. size of headers too (MHB, " + strconv.FormatInt(maxHeaderBytes.Load(), 10) + " bytes): the longest ones allowed (MUB, " + strconv.FormatInt(maxURILength.Load(), 10) + ") may get 431 while it is under " + strconv.FormatInt(enough, 10)
 }
 
-// readTimeProblem reports whether RHT is more than half of RT. RHT at 0 uses RT, and RT at 0 has no limit to be
-// half of.
+// readTimeProblem reports whether RHT is more than half of RT. At 0, RHT uses RT and RT has no limit.
 func readTimeProblem(rt time.Duration, rht time.Duration) bool {
 	return rt > 0 && rht > 0 && 2*rht > rt
 }
 
-// warnUnlimitedTimeouts logs the timeouts without a limit (0): RT and WT, and RHT and IT while RT is 0 too (0 makes
-// them use RT). A client could then hold a connection, or keep a CGI running, as long as it wanted. Turbo warns at the
-// start and when the panel saves a 0; the defaults have limits.
+// warnUnlimitedTimeouts logs the timeouts without a limit: those at 0, but RHT and IT only if RT is too, as they use
+// it.
 func warnUnlimitedTimeouts() {
 	limits := serverTimeLimits.Load()
 	var unlimited []string
@@ -599,10 +576,9 @@ func warnUnlimitedTimeouts() {
 	}
 }
 
-// enforceSettingInvariants puts back the defaults of the settings that don't meet their conditions with the ones
-// they depend on, once turbo.config is applied: CII (and CIS, if the default CII still doesn't fit it) and RHT
-// (or 0, which uses RT, if the default doesn't fit RT either). An MUB that leaves too little room in MHB stays: only the
-// log says so. Callers hold the global lock.
+// enforceSettingInvariants puts back, once turbo.config is applied, the defaults of the settings that don't fit those
+// they depend on: CII, and CIS if the default CII doesn't fit it either; and RHT, or 0 (which uses RT) if its default
+// doesn't fit. An MHB that is little for MUB is only logged. Callers hold the global lock.
 func enforceSettingInvariants() {
 	cisMillis := func() int64 { return serverRequestLimits.CIS.Load() / int64(time.Millisecond) }
 	if problem := rateLimitProblem(cisMillis(), serverRequestLimits.CII.Load()); problem != "" {

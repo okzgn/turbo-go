@@ -1,28 +1,8 @@
 //! dx-core: the worker side of Turbo's preprocessor mode dx.
 //!
-//! Turbo starts a worker (a program built on this crate) and keeps it running: it gives the worker each request by its
-//! standard input and reads the answer from its standard output, one request at a time, in the protocol DX 3. This
-//! crate is that protocol and its loop, and what a worker needs to be one: an [`Engine`], which runs a script for a
-//! request, and the [`Capability`] values, the accesses that a script may get (files, a database, the network...), which
-//! Turbo grants for each request (none by default) and which any engine can expose, since they only deal in [`Value`].
-//!
-//! The protocol, little-endian unsigned integers (the id of a request of 64 bits, the rest of 32):
-//!
-//! ```text
-//! worker, once, when it starts:  "DX3\n"
-//! Turbo, a request:               u64 id, u32 M, M bytes of pairs, then the body (CONTENT_LENGTH bytes)
-//! worker, its answer:             u64 id, u32 H, H bytes (u32 status, pairs of headers), then chunks: u32 n, n bytes … u32 0
-//! pairs:                          u32 count, then for each: u32 length, name, u32 length, value
-//! ```
-//!
-//! The pairs of a request are what a CGI gets in its environment, with the same names (`REQUEST_METHOD`,
-//! `SCRIPT_FILENAME`, `HTTP_*`...), and `DX_TIMEOUT_MS`, the milliseconds the worker has, a little less than what Turbo
-//! waits, so that it answers before Turbo gives up (0: no limit). `DX_GRANTS`, the capabilities granted, by name,
-//! separated by commas, is kept for what is to come: Turbo doesn't send it in this version (nothing is granted): take
-//! its absence as none. The answer starts with the id of its request,
-//! a random number: Turbo refuses an answer with another id, and kills its worker. A worker reads the whole request
-//! before it answers, writes only the protocol to its standard output (its messages go to its standard error), and
-//! ends when its input closes.
+//! Turbo starts a worker, keeps it running, and gives it one request at a time through its standard input and output.
+//! This crate is that protocol (DX 3, in `dx/README.md`) and its loop. A worker adds an [`Engine`], which runs the
+//! script of a request, and any [`Capability`] that its scripts may get.
 
 mod capability;
 mod protocol;
@@ -36,34 +16,30 @@ pub use protocol::{
 
 use std::io::{self, BufReader, BufWriter, Read, Write};
 
-/// The most of the text of an error that goes to the standard error, for each request: a script could make it as large
-/// as its body, on every request.
+/// The most of the text of an error that goes to the standard error, for each request.
 pub const MAX_LOGGED_ERROR: usize = 4 << 10;
 
-/// An engine runs the script of a request: a language, or anything else that answers requests.
+/// Runs the script of a request.
 pub trait Engine {
-    /// Answers the request in `response`. `granted` are the capabilities Turbo granted to this request, the only ones
-    /// the engine may expose to its script. An error answers 500 without a body, which Turbo answers with the site's
-    /// template; its text goes to the worker's standard error, never to the client.
+    /// Answers the request in `response`. `granted` is all that the engine may expose to its script. An error answers
+    /// 500 with the site's template, and its text goes to the standard error, never to the client.
     fn handle(&mut self, request: &Request, granted: &Granted, response: &mut Response) -> Result<(), String>;
 }
 
-/// Runs a worker on its standard input and output, and ends the process when Turbo lets it go (0) or the protocol
-/// breaks (1), with the limits of [`Limits::default`].
+/// Runs a worker on its standard input and output with [`Limits::default`], and ends the process: 0 when Turbo lets it
+/// go, 1 when the protocol breaks.
 pub fn run<E: Engine>(engine: E, capabilities: Capabilities) -> ! {
     run_with(engine, capabilities, Limits::default())
 }
 
-/// [`run`] with the limits of a request that the engine takes: an engine whose scripts can't use a body larger than
-/// some size gives it, so that a larger one is read, dropped and answered 413 without being kept in memory.
+/// [`run`] with other limits: a body over them is answered 413 without being kept in memory.
 pub fn run_with<E: Engine>(engine: E, capabilities: Capabilities, limits: Limits) -> ! {
     let code = serve(engine, capabilities, io::stdin().lock(), io::stdout().lock(), &limits);
     std::process::exit(code)
 }
 
-/// The loop of a worker on any input and output: it greets, and then answers each request until the input ends.
-/// Returns 0 when the input ended between two requests, and 1 when the protocol broke (the input ended in the middle of
-/// a request, or what came isn't the protocol, or the output closed): Turbo kills and replaces such a worker anyway.
+/// The loop of a worker on any input and output. Returns 0 when the input ends between two requests, and 1 when the
+/// protocol breaks.
 pub fn serve<E: Engine, R: Read, W: Write>(
     mut engine: E,
     capabilities: Capabilities,
@@ -93,7 +69,7 @@ pub fn serve<E: Engine, R: Read, W: Write>(
             if let Err(e) = engine.handle(&request, &granted, &mut response) {
                 let script = util::escape_line(request.get("SCRIPT_FILENAME").unwrap_or_default());
                 util::log_line(&format!("[dx] {script}: {}", util::log_text(e.as_bytes(), MAX_LOGGED_ERROR)));
-                response = Response::empty(500); // Turbo answers it with the site's template, as any other error
+                response = Response::empty(500); // Answered with the site's template
             }
         }
         if write_response(&mut output, request.id(), &response).and_then(|_| output.flush()).is_err() {
@@ -106,7 +82,7 @@ pub fn serve<E: Engine, R: Read, W: Write>(
 mod tests {
     use super::*;
 
-    /// An engine for the tests: it answers with what it got, and fails when the script is named "fail".
+    /// It answers with what it got, and fails when the script is named "fail".
     struct Echo;
 
     impl Engine for Echo {

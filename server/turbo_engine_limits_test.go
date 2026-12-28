@@ -1,8 +1,5 @@
 package server
 
-// Review of 6046dbe (R6): a client that leaves a CGI, the code of a URI that is too long, the request bodies kept in
-// temporary files, the kinds of the error lines, and a second signal while stopping.
-
 import (
 	"bytes"
 	"errors"
@@ -19,10 +16,8 @@ import (
 	"time"
 )
 
-// R6 N-04 (P14): a client that goes away before its CGI answers is no error of the CGI. It was written a 500 that
-// no one read, and a line of the CGIs' errors ("no headers", or "context canceled" when it left before the CGI
-// started) that blamed the script. A client that only closes its side of the connection after its request (some
-// monitoring probes) is taken, as Go's server takes it, for one that left.
+// A client that goes away before its CGI answers is no error of the CGI, and none is logged. A client that only closes
+// its side of the connection after its request (some monitoring probes) counts, as in Go's server, as one that left.
 func TestR6_N04_ClientGoneBeforeTheCGIAnswers(t *testing.T) {
 	cgiSite(t)
 	base := startServer(t)
@@ -60,7 +55,7 @@ func TestR6_N04_ClientGoneBeforeTheCGIAnswers(t *testing.T) {
 	if text := logs.String(); strings.Contains(text, "CGI error") || strings.Contains(text, "no headers") {
 		t.Errorf("a client that left was logged as an error of the CGI:\n%s", text)
 	}
-	// A client that stays gets its answer, and a CGI that answers nothing is still an error
+	// A client that stays gets its answer, and a CGI that answers nothing is an error
 	if code, body, err := get(base, "/x.cgi?sleep=100", nil); err != nil || code != 200 || !strings.Contains(body, "SCRIPT_FILENAME=") {
 		t.Errorf("a client that stays: %d %v", code, err)
 	}
@@ -69,8 +64,7 @@ func TestR6_N04_ClientGoneBeforeTheCGIAnswers(t *testing.T) {
 	}
 }
 
-// R6 N-09 (P14): a URI over MUB is answered 414 whatever the rest of the request takes. When the whole request also
-// went over MHB, the answer was 431.
+// A URI over MUB is answered 414, also when the whole request goes over MHB (431).
 func TestR6_N09_URITooLongIs414(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -83,14 +77,14 @@ func TestR6_N09_URITooLongIs414(t *testing.T) {
 			t.Errorf("a URI of 4500 bytes in %s: %d; expected 414", name, res.StatusCode)
 		}
 	}
-	// Headers over MHB, with a URI that fits, are still 431
+	// Headers over MHB, with a URI that fits, are 431
 	if res, _ := rawFullRequest(t, base, "GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: "+strings.Repeat("b", 6000)+"\r\nConnection: close\r\n\r\n"); res.StatusCode != 431 {
 		t.Errorf("headers of 6000 bytes: %d; expected 431", res.StatusCode)
 	}
 }
 
-// R6 N-09 (P4): a header block whose lines end in LF and whose blank line ends in CRLF is one that ends, also when
-// more than MHB is waiting behind it. It was answered 431.
+// A header block whose lines end in LF and whose blank line ends in CRLF is one that ends, also when more than MHB is
+// waiting behind it.
 func TestR6_N09_HeaderBlockWithMixedLineEndings(t *testing.T) {
 	initForTest(t)
 	if ok, msg := setting("MHB", "600"); !ok {
@@ -103,7 +97,7 @@ func TestR6_N09_HeaderBlockWithMixedLineEndings(t *testing.T) {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(5 * time.Second))
-	// The first request, and behind it, in the same write, another one that is longer than MHB
+	// In the same write, a second request longer than MHB
 	io.WriteString(conn, "GET / HTTP/1.1\nHost: localhost\n\r\n"+"GET /second HTTP/1.1\r\nHost: localhost\r\nX-Pad: "+strings.Repeat("b", 900)+"\r\n\r\n")
 	data, _ := io.ReadAll(conn)
 	if text := string(data); !strings.HasPrefix(text, "HTTP/1.1 200 ") || !strings.Contains(text, "hello") {
@@ -111,8 +105,8 @@ func TestR6_N09_HeaderBlockWithMixedLineEndings(t *testing.T) {
 	}
 }
 
-// R6 M-04: the request bodies of the CGIs kept in temporary files have a budget, all of them: beyond it a request
-// gets 503, as without a free slot, and what a body took comes back when its file is closed.
+// The request bodies of the CGIs kept in temporary files have a budget, all of them: beyond it a request gets 503, as
+// without a free slot, and what a body took comes back when its file is closed.
 func TestR6_M04_BodyFilesBudget(t *testing.T) {
 	cgiSite(t)
 	withBodyBudget(t, 0) // Every body goes to a file
@@ -179,8 +173,8 @@ func TestR6_M04_BodyFilesBudget(t *testing.T) {
 	}
 }
 
-// R6 M-05: the kinds of error lines that stopped coming are forgotten when their places are needed: a new kind gets
-// its own, and its first line is written at once. Kept forever, the first 63 left every later kind in "(other)".
+// The kinds of error lines that stopped coming are forgotten when their places are needed: a new kind gets its own, and
+// its first line is written at once, instead of going to "(other)".
 func TestR6_M05_ErrorLineKindsAreForgotten(t *testing.T) {
 	logs := captureLog(t)
 	errorLines.reopen()
@@ -214,8 +208,8 @@ func TestR6_M05_ErrorLineKindsAreForgotten(t *testing.T) {
 	}
 }
 
-// R6 M-07: a second signal while Turbo waits for the requests in progress ends that wait: their connections are
-// closed, their CGIs ended, and Turbo exits as with one signal. It was ignored until the wait ended (up to 13 s).
+// A second signal while Turbo waits for the requests in progress ends that wait: their connections are closed, their
+// CGIs ended, and Turbo exits as with one signal.
 func TestR6_M07_SecondSignalExitsAtOnce(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows doesn't send SIGTERM to another process: it is checked in WSL")

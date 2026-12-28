@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the rewrites and the expressions of the review of v2.5.0: each failed before its fix.
-
 import (
 	"os"
 	"strings"
@@ -11,11 +9,10 @@ import (
 	"turbo/internal/expr"
 )
 
-// V2.5.0 review EX-1: the host of a redirection written as a text keeps the rule of the labels that the client may
-// choose with the values of each request, as an expression does. "https://{SUBDOMAIN}.{FIRST_DOMAIN}/home" passes the
-// check of what is written, but {FIRST_DOMAIN} and {FIRST_SITE} give nothing for a request that comes through no alias
-// and no wildcard domain, and the host was the client's labels and a dot ("evil.test."): now it answers 500. Through
-// an alias, where the keyword gives a domain, it redirects as before.
+// The rule of the labels that the client may choose holds in the host of a redirection written as a text with the
+// values of each request: "https://{SUBDOMAIN}.{FIRST_DOMAIN}/home" is accepted, but {FIRST_DOMAIN} gives nothing for a
+// request that comes through no alias and no wildcard domain, and the host would be the client's labels ("evil.test."):
+// 500.
 func TestR250_EX1_ATextTargetIsCheckedWithItsValues(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -41,7 +38,7 @@ func TestR250_EX1_ATextTargetIsCheckedWithItsValues(t *testing.T) {
 			}
 		}
 	}
-	// The same labels with a domain of the site after them: the redirection that was meant
+	// The same labels with a domain of the site after them
 	if response, _, err := rawGet(base, "shop.example.com", "/ok"); err != nil || response.StatusCode != 302 || response.Header.Get("Location") != "https://shop.example.com/home" {
 		t.Errorf("/ok: %v, %+v", err, response)
 	}
@@ -53,8 +50,7 @@ func TestR250_EX1_ATextTargetIsCheckedWithItsValues(t *testing.T) {
 	}
 }
 
-// The values of each request decide: with what an alias or a wildcard domain gives after the labels, the host is
-// kept; with nothing after them, it isn't.
+// With what an alias or a wildcard domain gives after the labels, the host is kept; with nothing after them, it isn't.
 func TestR250_EX1_TheHostOfATextTargetByItsValues(t *testing.T) {
 	request := &customNetHttp.Request{RequestURI: "/a", Header: customNetHttp.Header{}}
 	direct := siteMatch{siteDomain: "example.com", siteSubdomain: "*", domain: "example.com", subdomain: "evil.test"}
@@ -71,7 +67,7 @@ func TestR250_EX1_TheHostOfATextTargetByItsValues(t *testing.T) {
 		{"S{SUBDOMAIN}.{DOMAIN}/home", direct, "Sevil.test.example.com/home", true},
 		{"S{SUBDOMAIN}.shop.example.org/x", direct, "Sevil.test.shop.example.org/x", true},
 		{"Swww.{DOMAIN}/x", direct, "Swww.example.com/x", true},
-		{"N/{SUBDOMAIN}/x", direct, "N/evil.test/x", true}, // Not a host: nothing to keep
+		{"N/{SUBDOMAIN}/x", direct, "N/evil.test/x", true}, // Not a host
 	} {
 		got, kept := shortcutWordsChecked(request, c.target, c.site, "/a", "/a")
 		if kept != c.kept || kept && got != c.want {
@@ -80,8 +76,8 @@ func TestR250_EX1_TheHostOfATextTargetByItsValues(t *testing.T) {
 	}
 }
 
-// V2.5.0 review EX-2: quoted isn't for Refresh either: a browser takes the URL of "0; url=\"…\"" without its quotes,
-// so quoted left there the URL as the client sent it, and the page went where the client said.
+// quoted isn't for Refresh either: a browser takes the URL of "0; url=\"…\"" without its quotes, and would go where the
+// client says.
 func TestR250_EX2_QuotedIsNotForRefresh(t *testing.T) {
 	for _, header := range []string{"Refresh", "refresh", "REFRESH"} {
 		if _, err := expr.Compile(`'0; url=' + quoted(QUERY('next'))`, expressionOptions(expr.HeaderValue, header)); err == nil || !strings.Contains(err.Error(), "quoted can't be used in this header") {
@@ -98,8 +94,7 @@ func TestR250_EX2_QuotedIsNotForRefresh(t *testing.T) {
 	}
 }
 
-// V2.5.0 review EX-4: an expression whose host is SUBDOMAIN and one label gets the warning that the same target
-// written as a text gets (decision D6 of the review of v2.5).
+// An expression whose host is SUBDOMAIN and one label gets the same warning as that target written as a text.
 func TestR250_EX4_AnExpressionWithLabelsAndOneLabelIsWarnedOf(t *testing.T) {
 	for source, want := range map[string]bool{
 		`'https://' + SUBDOMAIN + '.com'`:                 true,

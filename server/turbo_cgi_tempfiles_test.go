@@ -1,13 +1,10 @@
 package server
 
-// V19 (production review of 775a809): the temporary files of the CGIs (their request bodies, and their output waiting
-// for the client).
-// - They have no name (on Unix the name goes as soon as the file is created; on Windows the file goes when it is
-//   closed): a Turbo that stops without closing them leaves nothing behind.
-// - A temporary file that can't be created or written is logged (grouped, as the CGIs' errors), and a request body
-//   that can't be kept answers 500, the server's problem, not 400.
-// - The shutdown waits for the outputs of the CGIs to end too: a CGI frees its slot before its output reaches its
-//   client, and its temporary files go when the output ends.
+// The temporary files of the CGIs: their request bodies, and their output waiting for the client.
+// - They have no name (on Unix it goes as soon as the file is created; on Windows the file goes when it is closed), so
+//   a Turbo that stops without closing them leaves nothing behind.
+// - One that can't be created or written is logged (grouped), and a request body that can't be kept answers 500.
+// - The shutdown waits for the outputs of the CGIs to end: a CGI frees its slot before its output reaches its client.
 
 import (
 	"bytes"
@@ -20,8 +17,7 @@ import (
 	"time"
 )
 
-// freshErrorLines forgets what the grouped log of the errors has written, so that the first line of each kind is
-// written at once.
+// freshErrorLines empties the grouped log of the errors, so that the first line of each kind is written at once.
 func freshErrorLines(t *testing.T) {
 	t.Helper()
 	errorLines.reopen()

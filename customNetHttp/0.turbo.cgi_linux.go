@@ -1,7 +1,7 @@
 //go:build linux
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -24,20 +24,16 @@ For commercial licensing, please visit one of the following:
 
 package customNetHttp
 
-// The leader of a CGI's process group on Linux (turbo:P12, see 0.turbo.cgi.go
-// and 0.turbo.cgi_unix.go).
-
 import (
 	"os/exec"
 	"syscall"
 	"unsafe"
 )
 
-// turboCGIKeepsLeader: the leader of a CGI's group stays a zombie until the
-// group is released (turboCGIWaitExit), and is reaped then.
+// turboCGIKeepsLeader: the leader of a CGI's group stays a zombie until the group is released.
 const turboCGIKeepsLeader = true
 
-// waitid's arguments, which syscall doesn't name.
+// Arguments of waitid, which syscall doesn't name
 const (
 	turboPidType = 1          // P_PID
 	turboWExited = 0x4        // WEXITED
@@ -45,13 +41,9 @@ const (
 	turboSiginfo = 128        // sizeof(siginfo_t)
 )
 
-// turboCGIWaitExit waits for the leader of a CGI's group to end without
-// reaping it (waitid with WNOWAIT). The leader's PID is the group's ID: once
-// reaped, the system may give it to another process, and a kill of the group
-// that came after (the client went away, or the CGI's time ran out, with the
-// processes it left still running) reached that process's group instead. As a
-// zombie it keeps its PID until release reaps it, when nothing kills the
-// group any more.
+// turboCGIWaitExit waits for the leader of a CGI's group to end without reaping it (WNOWAIT). Its PID is the group's
+// ID: once reaped, the system may give it to another process, and a later kill of the group would reach that one's. As
+// a zombie it keeps the PID until release, after which nothing kills the group.
 func turboCGIWaitExit(cmd *exec.Cmd) {
 	var info [turboSiginfo]byte
 	for {
@@ -59,12 +51,11 @@ func turboCGIWaitExit(cmd *exec.Cmd) {
 		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, turboPidType, uintptr(cmd.Process.Pid), uintptr(unsafe.Pointer(&info[0])), turboWExited|turboWNoWait, 0, 0)
 		switch errno {
 		case 0:
-			return // Ended: a zombie until release reaps it
+			return // A zombie
 		case syscall.EINTR:
 		default:
-			// It can't be waited for this way (a seccomp filter without waitid, SIGCHLD ignored): taken for ended, a
-			// CGI still running had its answer cut once it went quiet, and its group was no longer killed. As
-			// outside Linux: wait until it ends, reaping it.
+			// waitid isn't available (a seccomp filter, SIGCHLD ignored): wait and reap, as outside Linux. Returning
+			// here would take a CGI that still runs for one that ended.
 			cmd.Wait()
 			return
 		}

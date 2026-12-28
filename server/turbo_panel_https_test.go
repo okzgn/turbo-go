@@ -1,10 +1,8 @@
 package server
 
-// T08 (N4, D15 (a), D16 (a)): the panel on its own host has HTTPS: it loads
-// the certificate of <sites>/turbo.panel/, redirects to HTTPS when a
-// certificate covers the host and HTTPS is open (301 for GET and HEAD, 308
-// for the rest) and sends HSTS over HTTPS on the hosts of PA. Nothing of
-// turbo.panel/ is served or activated as a site.
+// The panel on its own host has HTTPS: it loads the certificate of <sites>/turbo.panel/, redirects to HTTPS when a
+// certificate covers the host and HTTPS is open (301 for GET and HEAD, 308 for the rest) and sends HSTS over HTTPS on
+// the hosts of PA. Nothing of turbo.panel/ is served or activated as a site.
 
 import (
 	"crypto/tls"
@@ -18,8 +16,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// panelHTTPSSetup leaves a certificate of panel.test in turbo.panel/ and PA
-// with panel.test and other.test (without a certificate), with HTTPS open.
+// panelHTTPSSetup leaves a certificate of panel.test in turbo.panel/ and PA with panel.test and other.test (without a
+// certificate), with HTTPS open.
 func panelHTTPSSetup(t *testing.T) (string, string) {
 	t.Helper()
 	dir := initForTest(t)
@@ -66,7 +64,6 @@ func TestN04_PanelRedirectsToHTTPS(t *testing.T) {
 	}
 }
 
-// The TLS handshake with SNI panel.test delivers the panel certificate.
 func TestN04_PanelCertificateHandshake(t *testing.T) {
 	panelHTTPSSetup(t)
 	serverConn, clientConn := net.Pipe()
@@ -83,7 +80,7 @@ func TestN04_PanelCertificateHandshake(t *testing.T) {
 }
 
 // HSTS only over HTTPS: a year on a host in PA that a certificate covers, none on another that one covers, and
-// max-age=0 on any that none covers (v2.5.2, PN-1: it may have been in PA before, and had the year).
+// max-age=0 on any that none covers, which may have had the year.
 func TestN04_PanelHSTS(t *testing.T) {
 	panelHTTPSSetup(t)
 	serve := func(host string) customNetHttp.Header {
@@ -104,7 +101,6 @@ func TestN04_PanelHSTS(t *testing.T) {
 	}
 }
 
-// Nothing of turbo.panel/ is served, not even if it has an @ folder.
 func TestN04_PanelCertificateNotServed(t *testing.T) {
 	dir, base := panelHTTPSSetup(t)
 	os.MkdirAll(dir+"turbo.panel/@", 0755)
@@ -140,10 +136,8 @@ func TestN04_PanelCertificateRemoved(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S1: without a certificate for the panel's host (cfgPC a=0 removes it and sends max-age=0), HSTS
-// isn't sent again: a request on a connection still open, or a TLS session resumed, set it again for a year, with
-// no HTTPS to come back to. Since the review of v2.5.0 (PA-1) such a request clears it (max-age=0), whatever took
-// the certificate away.
+// Without a certificate for the panel's host (cfgPC a=0 removes it), a request on a connection still open, or on a TLS
+// session resumed, clears HSTS (max-age=0): there is no HTTPS to come back to.
 func TestRL_S1_NoHSTSWithoutPanelCertificate(t *testing.T) {
 	panelHTTPSSetup(t)
 	withGlobalLock(func() {

@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -85,7 +85,7 @@ var functions = map[string]op{
 // methods are the methods of a text, by name: text.startsWith("…").
 var methods = map[string]op{"startsWith": opStartsWith, "endsWith": opEndsWith, "contains": opContains, "matches": opMatches}
 
-// node is an element of a compiled expression. Only data: two compilations of the same expression are equal.
+// node is an element of a compiled expression. Only data, as Program.
 type node struct {
 	op       op
 	pos      int            // Byte offset in the expression, for the errors
@@ -113,7 +113,7 @@ const (
 	tokenName
 )
 
-// The symbols of two characters, tried before those of one.
+// Tried before the symbols of one character.
 var twoCharSymbols = [...]string{"||", "&&", "==", "!="}
 
 const oneCharSymbols = "()[],.?:!+"

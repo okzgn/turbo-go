@@ -2,9 +2,6 @@
 
 package server
 
-// The tests of the review of v2.5.0 about what isn't a file where Turbo expects one (a FIFO): each failed before its
-// fix.
-
 import (
 	"os"
 	"strings"
@@ -13,9 +10,8 @@ import (
 	"time"
 )
 
-// V2.5.0 review SV-2: a FIFO named turbo.visits or turbo.denials isn't opened as a log: opening it for writing waited
-// for a reader, with the reload that opens the logs (at start, before the ports are open; then, the periodic work,
-// which is also what hears the signals to stop).
+// A FIFO named turbo.visits or turbo.denials isn't opened as a log: opening it for writing would wait for a reader,
+// with the reload that opens the logs.
 func TestR250_SV2_AFIFOIsNotOpenedAsALog(t *testing.T) {
 	dir := initForTest(t)
 	if err := syscall.Mkfifo(dir+"turbo.visits", 0600); err != nil {
@@ -44,7 +40,6 @@ func TestR250_SV2_AFIFOIsNotOpenedAsALog(t *testing.T) {
 	if count := strings.Count(logs.String(), "it isn't a regular file"); count != 1 {
 		t.Errorf("the warning was written %d times in two reloads; expected once: %s", count, logs.String())
 	}
-	// A file in its place is opened by the next reload
 	os.Remove(dir + "turbo.visits")
 	os.WriteFile(dir+"turbo.visits", nil, 0600)
 	updateSettings(true)
@@ -54,8 +49,8 @@ func TestR250_SV2_AFIFOIsNotOpenedAsALog(t *testing.T) {
 	serverSetLogState(visitsLogName, nil)
 }
 
-// V2.5.0 review SV-8: a FIFO among the panel's ACME challenges is answered 404 at once, as one in the folder of a site
-// is: opened as a file, each request for it held a thread waiting for a writer.
+// A FIFO among the panel's ACME challenges is answered 404 at once: opened as a file, each request for it would hold a
+// thread waiting for a writer.
 func TestR250_SV8_AFIFOAmongThePanelsChallenges(t *testing.T) {
 	dir := initForTest(t)
 	list, problem := parsePanelAccess("panel.r250.test")

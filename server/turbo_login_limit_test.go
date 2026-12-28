@@ -1,7 +1,7 @@
 package server
 
-// A8 (H7, D2): limit of login attempts per IP, cap on the wait in the PBKDF2
-// queue, and a warning at startup with the default credentials.
+// The limit of login attempts per IP, the cap on the wait in the PBKDF2 queue, and the warning at startup with the
+// default credentials.
 
 import (
 	"encoding/base64"
@@ -41,12 +41,11 @@ func loginFrom(handler func(customNetHttp.ResponseWriter, *customNetHttp.Request
 	return rec
 }
 
-// H7: after 5 failures from an IP, the sixth attempt gets 429 without computing
-// PBKDF2, also with the right password; when the block ends, the right login
-// gets in, and a second block lasts longer than the first.
+// After 5 failures from an IP, the sixth attempt gets 429 without computing PBKDF2, also with the right password; when
+// the block ends, the right login gets in, and a second block lasts longer than the first.
 func TestA8_FailedLoginsLimited(t *testing.T) {
 	initForTest(t)
-	password := useTestPassword(t) // From other IPs: the default password signs in only from this machine (O4)
+	password := useTestPassword(t) // The default password signs in only from this machine
 	handler := serverHandlerFn(false)
 	calls := countPasswordKeys(t)
 	for i := 1; i <= 5; i++ {
@@ -88,15 +87,15 @@ func TestA8_FailedLoginsLimited(t *testing.T) {
 	}
 }
 
-// H57: concurrent attempts from an IP count for the limit while they are
-// checked, so a burst doesn't compute more than 5 passwords.
+// Concurrent attempts from an IP count for the limit while they are checked: a burst doesn't compute more than 5
+// passwords.
 func TestH57_ConcurrentLoginsLimited(t *testing.T) {
 	initForTest(t)
-	password := useTestPassword(t) // From other IPs: the default password signs in only from this machine (O4)
+	password := useTestPassword(t)
 	handler := serverHandlerFn(false)
 	calls := countPasswordKeys(t)
-	// A PBKDF2 slot for each attempt let through, so that none gets 503 (not checked, not counted) waiting for one:
-	// with 4 CPUs there are 2, and under -race a PBKDF2 can take longer than passwordSlotWait.
+	// A PBKDF2 slot for each attempt let through: one that waits longer than passwordSlotWait gets 503 and isn't
+	// counted.
 	previousSlots := passwordHashSlots
 	passwordHashSlots = make(chan struct{}, loginMaxFailures+1)
 	t.Cleanup(func() { passwordHashSlots = previousSlots })
@@ -144,11 +143,11 @@ func expireLoginBlock(t *testing.T, ip string) {
 	failures.blockedUntil = time.Now().Add(-time.Second)
 }
 
-// H7: if the PBKDF2 queue is full for more than 2 s, the login gets 503 with
-// Retry-After: 2 instead of waiting without limit.
+// If the PBKDF2 queue is full for more than 2 s, the login gets 503 with Retry-After: 2 instead of waiting without
+// limit.
 func TestA8_HashQueueBounded(t *testing.T) {
 	initForTest(t)
-	password := useTestPassword(t) // From other IPs: the default password signs in only from this machine (O4)
+	password := useTestPassword(t)
 	handler := serverHandlerFn(false)
 	verifiedPassword.Store(nil) // A password already checked doesn't need a slot
 	verifiedLogin.Store(nil)
@@ -169,16 +168,14 @@ func TestA8_HashQueueBounded(t *testing.T) {
 	}
 }
 
-// H7: with 50 concurrent failed logins from different IPs, the administrator
-// gets in within 3 s, or gets 503 and gets in when retrying.
-// adminLoginLimit is how long the administrator's login may take during the
-// attack: up to passwordSlotWait (2 s) waiting for a PBKDF2 slot and then its
-// own PBKDF2, which with -race and a busy CPU takes over 1 s.
+// adminLoginLimit is how long the administrator's login may take while 50 failed logins from different IPs are checked
+// (it gets in, or gets 503 and gets in when retrying): up to passwordSlotWait (2 s) for a PBKDF2 slot and then its own
+// PBKDF2, which with -race takes over 1 s.
 var adminLoginLimit = map[bool]time.Duration{false: 3 * time.Second, true: 6 * time.Second}[raceEnabled]
 
 func TestA8_AdminEntersDuringAttack(t *testing.T) {
 	initForTest(t)
-	password := useTestPassword(t) // From other IPs: the default password signs in only from this machine (O4)
+	password := useTestPassword(t)
 	handler := serverHandlerFn(false)
 	verifiedPassword.Store(nil) // The administrator's login also computes a PBKDF2
 	verifiedLogin.Store(nil)
@@ -205,7 +202,7 @@ func TestA8_AdminEntersDuringAttack(t *testing.T) {
 	}
 }
 
-// D2: at startup with Turbo/Admin, a warning in the log; with another password, none.
+// At startup with Turbo/Admin, a warning in the log; with another password, none.
 func TestA8_DefaultCredentialsWarning(t *testing.T) {
 	initForTest(t)
 	logs := captureLog(t)
@@ -221,14 +218,13 @@ func TestA8_DefaultCredentialsWarning(t *testing.T) {
 	}
 }
 
-// §11.2: no input signs in without the credentials.
+// No input signs in without the credentials.
 func FuzzLogin(f *testing.F) {
 	for _, body := range []string{"u=Turbo&p=Admin", "u=Turbo&p=admin", "u=turbo&p=Admin", "u=Turbo&u=x&p=Admin", "p=Admin", "u=Turbo&p=Admin%00", "u=%54urbo&p=Admin", ""} {
 		f.Add(body, false)
 		f.Add(body, true)
 	}
 	initFuzz(f)
-	// A hash of few iterations, so that each attempt is fast.
 	salt := []byte("0123456789abcdef")
 	key, _ := derivePasswordKey("Admin", salt, 1, 32)
 	panelPasswordHash.Set("pbkdf2-sha256$1$MDEyMzQ1Njc4OWFiY2RlZg==$" + base64.StdEncoding.EncodeToString(key))
@@ -256,7 +252,7 @@ func FuzzLogin(f *testing.F) {
 		}
 		req, _ := customNetHttp.NewRequest("POST", "http://localhost/admin:", strings.NewReader(body))
 		req.RequestURI = "/admin:"
-		req.RemoteAddr = "127.0.0.1:40000" // This machine: the default password signs in only from there (O4)
+		req.RemoteAddr = "127.0.0.1:40000" // The default password signs in only from this machine
 		req.Header.Set("Content-Type", contentType)
 		rec := &responseRecorder{}
 		handler(rec, req)
@@ -267,8 +263,7 @@ func FuzzLogin(f *testing.F) {
 	})
 }
 
-// Review of 57cbb3c, S12: with TURBO_USER (or another user) and the password still Admin, Turbo warns too; before,
-// it only did with the user Turbo.
+// With another user (TURBO_USER, for one) and the password still Admin, Turbo warns too.
 func TestRL_S12_DefaultPasswordWarningWithAnotherUser(t *testing.T) {
 	initForTest(t)
 	panelUser.Set("ops")
@@ -279,11 +274,11 @@ func TestRL_S12_DefaultPasswordWarningWithAnotherUser(t *testing.T) {
 	}
 }
 
-// Production review, M-09: the /64s of an IPv6 /48 share a count of failed logins (loginMaxNetworkFailures): beyond
-// it, a login from any of them gets 429 without a PBKDF2, the right password too, while another /48 isn't held back.
+// The /64s of an IPv6 /48 share a count of failed logins (loginMaxNetworkFailures): beyond it, a login from any of them
+// gets 429 without a PBKDF2, the right password too, while another /48 isn't held back.
 func TestRP_M09_LoginLimitPer48(t *testing.T) {
 	initForTest(t)
-	password := useTestPassword(t) // From other IPs: the default password signs in only from this machine (O4)
+	password := useTestPassword(t)
 	handler := serverHandlerFn(false)
 	for failures, network := 0, 1; failures < loginMaxNetworkFailures; network++ {
 		for i := 1; i < loginMaxFailures && failures < loginMaxNetworkFailures; i++ { // Below the limit of each /64
@@ -306,12 +301,11 @@ func TestRP_M09_LoginLimitPer48(t *testing.T) {
 	}
 }
 
-// Production review, M-09: a PBKDF2 slot is kept for the current password of a request with a session and for the
-// logins of the trusted clients (V15): a flood of logins from elsewhere, which takes the other slots, doesn't keep the
-// administrator out.
+// A PBKDF2 slot is kept for the current password of a request with a session and for the logins of the trusted clients:
+// a flood of logins from elsewhere, which takes the other slots, doesn't keep the administrator out.
 func TestRP_M09_ReservedPasswordSlot(t *testing.T) {
 	initForTest(t)
-	password := useTestPassword(t) // From other IPs: the default password signs in only from this machine (O4)
+	password := useTestPassword(t)
 	handler := serverHandlerFn(false)
 	token := newSession(t, "198.51.100.80")
 	verifiedPassword.Store(nil) // A password already checked doesn't need a slot
@@ -335,7 +329,7 @@ func TestRP_M09_ReservedPasswordSlot(t *testing.T) {
 	}
 	free()
 
-	// A client that signed in correctly in the last 12 hours (V15) takes it too; the networks of PA no longer do.
+	// A client that signed in correctly in the last 12 hours takes it too; the networks of PA don't.
 	if rec := loginFrom(handler, "192.0.2.5", "Turbo", password); rec.code != 200 {
 		t.Fatalf("login: %d", rec.code)
 	}
@@ -351,7 +345,7 @@ func TestRP_M09_ReservedPasswordSlot(t *testing.T) {
 	}
 }
 
-// Production review, M-09: a new password has 12 to 64 bytes; one already in use keeps working.
+// A new password has 12 to 64 bytes; one already in use keeps working.
 func TestRP_M09_NewPasswordLength(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.82"
@@ -361,7 +355,7 @@ func TestRP_M09_NewPasswordLength(t *testing.T) {
 			t.Errorf("setP with %d bytes: %d %q; expected 400", len(password), rec.code, rec.body.String())
 		}
 	}
-	current := "Admin" // Shorter, already in use: it keeps working
+	current := "Admin" // Shorter, already in use
 	for _, password := range []string{"TwelveBytes!", strings.Repeat("y", 64)} {
 		rec := apiFrom(serverHandlerFn(false), ip, token, "/admin:inside:setP?"+url.Values{"a": {password}, "b": {current}}.Encode())
 		if rec.code != 200 {

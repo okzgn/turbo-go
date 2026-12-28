@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// The error answers written before any handler (turboConnError) have their Date and the length of their body, as every
-// other answer: only the closing of the connection said where the body ended. And a template without a detail ends
-// with its own line break, without an empty line more. (External review of v2.5.2, GGCH H-15.g.)
+// The error answers written before any handler (turboConnError) have a Date and the length of their body, and a
+// template without a detail ends with its own line break.
 func TestTurboConnErrorIsFramed(t *testing.T) {
 	previous := TurboErrorTemplates.Load()
 	TurboErrorTemplates.Store(&map[int]string{0: `OKZGN Turbo\n{TURBO_RESPONSE_CODE}`})

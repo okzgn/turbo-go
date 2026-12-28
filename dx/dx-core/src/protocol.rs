@@ -3,15 +3,15 @@
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
-/// What a worker writes first, before any request.
+/// What a worker writes first.
 pub const GREETING: &[u8] = b"DX3\n";
 
-/// The most a worker takes of a request, and what Turbo takes of an answer.
+/// The most that a worker takes of a request.
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Bytes of the pairs of a request.
+    /// Bytes of its pairs.
     pub pairs: usize,
-    /// Bytes of a body kept in memory: a longer one is read and dropped, and the request answered 413.
+    /// Bytes of its body: a longer one is read, dropped and answered 413.
     pub body: u64,
 }
 
@@ -21,11 +21,11 @@ impl Default for Limits {
     }
 }
 
-/// The most Turbo takes of the head of an answer (its status and headers), and of each chunk of its body.
+/// The most that Turbo takes of the head of an answer, and of each chunk of its body.
 pub const MAX_HEAD: usize = 64 << 10;
 pub const MAX_CHUNK: usize = 1 << 20;
 
-/// A request, as Turbo gives it: its id, its pairs (the names a CGI gets in its environment) and its body.
+/// A request: its id, its pairs (named as the variables of a CGI) and its body.
 #[derive(Debug, Default)]
 pub struct Request {
     id: u64,
@@ -36,15 +36,14 @@ pub struct Request {
 }
 
 impl Request {
-    /// A request made of its parts (for tests, and for engines that answer requests of other origins).
+    /// A request made of its parts.
     pub fn new(pairs: Vec<(Vec<u8>, Vec<u8>)>, body: Vec<u8>) -> Request {
         let mut request = Request { id: 0, pairs, body, deadline: None, too_large: false };
         request.deadline = request.timeout().map(|left| Instant::now() + left);
         request
     }
 
-    /// Its id: a random number that its answer brings back first, so that Turbo never takes an answer for another
-    /// request's (one written late, after another).
+    /// A random number that the answer brings back, so that a late one isn't taken for another request's.
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -59,23 +58,23 @@ impl Request {
         self.pairs.iter().find(|(n, _)| n.as_slice() == name.as_bytes()).map(|(_, v)| v.as_slice())
     }
 
-    /// Its body: empty if it was too large for the worker (and then answered 413).
+    /// Its body: empty if it was too large.
     pub fn body(&self) -> &[u8] {
         &self.body
     }
 
-    /// When Turbo gives up the request (WT), if it has a limit: an engine stops its script before it.
+    /// When Turbo gives up the request, if it has a limit: an engine stops its script before.
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
 
-    /// The names of the capabilities that Turbo granted to the request (DX_GRANTS).
+    /// The names of the capabilities granted (DX_GRANTS).
     pub fn grants(&self) -> Vec<&str> {
         let granted = self.get("DX_GRANTS").and_then(|v| std::str::from_utf8(v).ok()).unwrap_or("");
         granted.split(',').map(str::trim).filter(|name| !name.is_empty()).collect()
     }
 
-    /// The headers of the request (the pairs HTTP_*), by their names in lower case with "-" ("x-forwarded-for").
+    /// Its headers (the pairs HTTP_*), by their names in lower case: "x-forwarded-for".
     pub fn headers(&self) -> Vec<(String, &[u8])> {
         self.pairs
             .iter()
@@ -106,12 +105,12 @@ pub struct Response {
 }
 
 impl Response {
-    /// 200 without headers or body: an engine fills it.
+    /// 200 without headers or body.
     pub fn new() -> Response {
         Response { status: 200, headers: Vec::new(), body: Vec::new() }
     }
 
-    /// A status without a body: Turbo answers an error status that way with the template of the site.
+    /// A status without a body: from 400, Turbo answers with the site's template.
     pub fn empty(status: u16) -> Response {
         Response { status, headers: Vec::new(), body: Vec::new() }
     }
@@ -142,8 +141,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
-/// Reads a request. `None` when the input ends before one (Turbo let the worker go); an error when it ends in the middle
-/// of one, or what came isn't the protocol.
+/// Reads a request. `None` when the input ends before one; an error when it ends in the middle or isn't the protocol.
 pub fn read_request<R: Read>(input: &mut R, limits: &Limits) -> io::Result<Option<Request>> {
     let mut first = [0u8; 8];
     let mut read = 0;
@@ -174,7 +172,7 @@ pub fn read_request<R: Read>(input: &mut R, limits: &Limits) -> io::Result<Optio
         None => 0,
     };
     if length > limits.body {
-        io::copy(&mut input.take(length), &mut io::sink())?; // Read and dropped: the next request comes after it
+        io::copy(&mut input.take(length), &mut io::sink())?; // The next request comes after it
         request.too_large = true;
         return Ok(Some(request));
     }
@@ -225,9 +223,8 @@ pub(crate) fn write_pairs(pairs: &[(Vec<u8>, Vec<u8>)], block: &mut Vec<u8>) {
     }
 }
 
-/// Writes the answer of the request `id`: the id, its head, its body in chunks of 1 MiB at most, and the end. A status
-/// outside 200-599, or a head larger than Turbo takes, is written as a 500 without a body instead (Turbo answers it with
-/// the site's template): Turbo would cut the connection otherwise.
+/// Writes the answer of the request `id`. A status outside 200-599, or a head larger than Turbo takes, is written as a
+/// 500 without a body, as Turbo would cut the connection.
 pub fn write_response<W: Write>(output: &mut W, id: u64, response: &Response) -> io::Result<()> {
     let mut head = Vec::with_capacity(64);
     head.extend_from_slice(&u32::from(response.status).to_le_bytes());
@@ -250,9 +247,7 @@ pub fn write_response<W: Write>(output: &mut W, id: u64, response: &Response) ->
     output.write_all(&0u32.to_le_bytes())
 }
 
-/// Reads an answer, and the id it brings back: what Turbo does, for the tests of a worker. As Turbo, it refuses a head
-/// out of its limits, a status out of 200-599 and a chunk larger than [`MAX_CHUNK`]; the caller compares the id with the
-/// request's, as Turbo does before anything of the answer goes out.
+/// Reads an answer and its id, for the tests of a worker, refusing what Turbo refuses. The caller compares the id.
 pub fn read_response<R: Read>(input: &mut R) -> io::Result<(u64, Response)> {
     let mut id = [0u8; 8];
     input.read_exact(&mut id)?;
@@ -283,7 +278,7 @@ pub fn read_response<R: Read>(input: &mut R) -> io::Result<(u64, Response)> {
     Ok((u64::from_le_bytes(id), Response { status: status as u16, headers, body }))
 }
 
-/// Writes a request with its id: what Turbo does, for the tests of a worker.
+/// Writes a request as Turbo does, for the tests of a worker.
 pub fn write_request<W: Write>(output: &mut W, id: u64, pairs: &[(Vec<u8>, Vec<u8>)], body: &[u8]) -> io::Result<()> {
     let mut block = Vec::new();
     write_pairs(pairs, &mut block);
@@ -375,7 +370,7 @@ mod tests {
 mod reading_answers {
     use super::*;
 
-    /// read_response refuses what Turbo refuses: a status out of 200-599 was taken, cut to 16 bits (v2.5 review X-12).
+    /// read_response refuses what Turbo refuses.
     #[test]
     fn a_status_out_of_range_is_refused() {
         for status in [99u32, 600, 65536 + 200] {
@@ -394,8 +389,8 @@ mod reading_answers {
 mod reading_requests {
     use super::*;
 
-    /// read_request, with requests that are the protocol, cut or changed at random, and with random bytes: an error or a
-    /// request, never a panic, and never more memory than the limits (v2.5 review C-6).
+    /// Requests cut or changed at random, and random bytes: an error or a request, never a panic nor more memory than
+    /// the limits.
     #[test]
     fn requests_never_panic() {
         let mut state = 0x2545_f491_4f6c_dd1du64;

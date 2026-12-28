@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -52,10 +52,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// ipAddr returns the IP of a "host:port" address, or of an IP alone, in its canonical form: an IPv4 also when
-// it comes inside IPv6 (::ffff:1.2.3.4), and an IPv6 compressed, in lower case and without zone. A client has
-// the same key in the limiter, the denied IPs and the sessions however its address is written. Anything
-// else is returned without the port.
+// ipAddr returns the IP of an address in canonical form (parsedIP), so that a client has one key in the limiter, the
+// denied IPs and the sessions. Anything else is returned without its port.
 func ipAddr(address string) string {
 	if ip, isIP := parsedIP(address); isIP {
 		return ip.String()
@@ -66,8 +64,7 @@ func ipAddr(address string) string {
 	return address
 }
 
-// parsedIP reads the IP of a "host:port" address, or of an IP alone: an IPv4 also when it comes inside IPv6, and
-// without zone.
+// parsedIP reads the IP of "host:port", or an IP alone, without zone; one of IPv4 inside IPv6 gives the IPv4.
 func parsedIP(address string) (netip.Addr, bool) {
 	if addrPort, err := netip.ParseAddrPort(address); err == nil {
 		return addrPort.Addr().Unmap().WithZone(""), true
@@ -78,19 +75,17 @@ func parsedIP(address string) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// clientAddress is the client of a request as its limits know it: its IP, as ipAddr gives it, and its key in the
-// per-IP limiter (limiterKey).
+// clientAddress is a client's IP (ipAddr) and its key in the per-IP limiter (limiterKey).
 type clientAddress struct {
 	ip  string
 	key string
 }
 
-// clientOf returns the client of a "host:port" address, or of an IP alone: ipAddr of it and limiterKey of that, with
-// the address read once. Each request asks for both.
+// clientOf is ipAddr and limiterKey of an address, parsed once per request.
 func clientOf(address string) clientAddress {
 	parsed, isIP := parsedIP(address)
 	if !isIP {
-		ip := ipAddr(address) // A host, or anything else: no real connection has one
+		ip := ipAddr(address) // No real connection has one
 		return clientAddress{ip, limiterKey(ip)}
 	}
 	ip := parsed.String()
@@ -122,11 +117,8 @@ func cleanOldValues(store *map[string]int64) {
 	}
 }
 
-// host resolves the Host of a request against the sites: whether a site matches, the wildcard pattern that
-// matched, and the subdomain and domain parts. The name is taken without its port (also "[::1]:80"), in lower
-// case and without a final dot; anything but labels of 1 to 63 characters of [a-z0-9-] (not starting or ending
-// with "-") is no site, so nothing else reaches the sites or the placeholders of the rewrites. An IP address is a
-// single name: only the site "*" serves it, if there is one.
+// host resolves the Host of a request against the sites (hostExist). Only valid names, and IP addresses for the site
+// "*", reach the sites and the placeholders of the rewrites.
 func host(hostHeader string) (bool, string, string, string) {
 	name := requestHostName(hostHeader)
 	if mayBeIPAddress(name) {
@@ -143,14 +135,12 @@ func host(hostHeader string) (bool, string, string, string) {
 	return hostExist(name)
 }
 
-// mayBeIPAddress says whether a name could be an IP address, which is worth parsing: an IPv6 has ":" and an IPv4
-// ends in a digit. Most hosts end in a letter, and parsing them on every request costs.
+// mayBeIPAddress spares most requests the parsing of an IP: an IPv6 has ":" and an IPv4 ends in a digit.
 func mayBeIPAddress(name string) bool {
 	return strings.IndexByte(name, ':') != -1 || name != "" && name[len(name)-1] >= '0' && name[len(name)-1] <= '9'
 }
 
-// requestHostName is the name of a Host header: without its port (also "[::1]:80" or "[::1]"), in lower case and
-// without a final dot.
+// requestHostName is the name of a Host without its port ("[::1]:80" too), in lower case and without a final dot.
 func requestHostName(hostHeader string) string {
 	name := hostHeader
 	if strings.HasPrefix(name, "[") {
@@ -163,14 +153,9 @@ func requestHostName(hostHeader string) string {
 	return strings.TrimSuffix(strings.ToLower(name), ".")
 }
 
-// canonicalHost is a Host as it chooses the site: the name in lower case and without a final dot, an IPv6 address in
-// brackets and in its canonical form, and ":" with the port when there is one (an empty port, which RFC 3986 allows,
-// is dropped). It reports false for what isn't a host: brackets that don't hold an IPv6 address at the start, or
-// text after "]" other than ":port"; an IPv6 address with a zone; more than one ":" outside brackets; a port that
-// isn't 1 to 5 digits, or is above 65535; no name; a name that, without its final dot, still ends in ".". It served
-// some of those as
-// another host (the name before a "]"), and a zone carried any text into the HTTP_HOST and SERVER_NAME of a CGI of
-// the site "*". An empty Host (HTTP/1.0) is left as it is.
+// canonicalHost is a Host as it chooses the site: in lower case, without a final dot, an IPv6 address canonical and in
+// brackets, and with its port unless it is empty. It reports false for what isn't a host. An IPv6 zone isn't allowed:
+// it could carry any text into the HTTP_HOST and SERVER_NAME of a CGI. An empty Host (HTTP/1.0) is left as it is.
 func canonicalHost(hostHeader string) (string, bool) {
 	if hostHeader == "" {
 		return "", true
@@ -210,14 +195,13 @@ func canonicalHost(hostHeader string) (string, bool) {
 	if len(port) > 5 || !onlyDigits(port) { // Another ":" falls here too
 		return "", false
 	}
-	if number, _ := strconv.Atoi(port); number > 65535 { // No port has it: "localhost:99999" was served
+	if number, _ := strconv.Atoi(port); number > 65535 {
 		return "", false
 	}
 	return name + ":" + port, true
 }
 
-// panelHostName is the name of the request's Host as "PA" lists the hosts (parsePanelAccess): requestHostName, and an
-// IP address in its canonical form and unmapped ("[::ffff:127.0.0.1]" is 127.0.0.1).
+// panelHostName is requestHostName as "PA" lists the hosts (parsePanelAccess): an IP address canonical and unmapped.
 func panelHostName(request *customNetHttp.Request) string {
 	name := requestHostName(request.Host)
 	if mayBeIPAddress(name) {
@@ -228,8 +212,8 @@ func panelHostName(request *customNetHttp.Request) string {
 	return name
 }
 
-// hostNameValid reports whether a lower case name is a host name: up to 220 bytes, of labels of 1 to 63
-// characters of [a-z0-9-] that don't start or end with "-" ("--" inside one, as in "xn--", is allowed).
+// hostNameValid reports whether a lower case name is a host name: up to 220 bytes, in labels of 1 to 63 characters of
+// [a-z0-9-] that don't start or end with "-".
 func hostNameValid(name string) bool {
 	if name == "" || len(name) > 220 {
 		return false
@@ -251,22 +235,20 @@ func hostNameValid(name string) bool {
 	return true
 }
 
-// hostExist resolves a host against the configured sites. It returns whether a site matches, the wildcard
-// pattern that matched (empty without wildcard), the subdomain part and the domain part.
+// hostExist resolves a host against the sites: whether one matches, the wildcard pattern that matched (or ""), the
+// subdomain part and the domain part.
 //
-// The closest name has the host, be it a site's or a subdomain's: the one that is the whole host and then, of the
-// wildcards, the one with the most written after its "*". So the subdomains "foo" and "*.dev" of example.com serve
-// foo.example.com and x.dev.example.com next to the sites *.example.com and dev.example.com, which took them: the site
-// was chosen without looking at the subdomains of the others, and served them as its own, or answered 404. The rest of
-// what is under the name of a site is that site's: 404 when none of its subdomains serves it. www.<site>, redirected to
-// the site, is its name too, unless another has it written.
+// The closest name of a site or subdomain wins: the whole host and then the wildcard with the most written after its
+// "*". So the subdomain "foo" of example.com serves foo.example.com next to a site *.example.com. The rest of what is
+// under a site's name is that site's, even if it answers 404. www.<site>, if redirected to the site, is its name too,
+// unless another has it written.
 func hostExist(hostHeader string) (found bool, pattern string, subdomain string, domain string) {
-	// How close is what was found: twice the bytes of the host that its name has written, and one more if it serves it
+	// Twice the bytes of the host that the name of what was found has written, plus one if it serves the host
 	closest := -1
-	for start := 0; ; { // The site named as the host, as the host without its first label…
+	for start := 0; ; { // name is the host, then the host without its first label…
 		labels, name, parent := hostHeader[:max(start-1, 0)], hostHeader[start:], ""
 		if dot := strings.IndexByte(name, '.'); dot != -1 {
-			parent = name[dot:] // With its dot
+			parent = name[dot:]
 		}
 		if existWildcards(name, "") {
 			served, key := detectWildcards(labels, name)
@@ -310,10 +292,8 @@ func hostExist(hostHeader string) (found bool, pattern string, subdomain string,
 	return found, pattern, subdomain, domain
 }
 
-// hostServedBySite reports whether a site serves hostHeader, for an alias of that name, which would hide it: the site
-// whose name ends it (hostExist), and, for that name itself, only the site's root, as a request finds it
-// (detectWildcards). A domain whose root is kept without its @, its subdomains served, answers 404 for its own name:
-// an alias of it was dropped, and lost from turbo.config at the next save. Callers hold the global lock.
+// hostServedBySite reports whether a site serves hostHeader, so that an alias of it would hide the site. A domain kept
+// without its root (@) doesn't serve its own name. Callers hold the global lock.
 func hostServedBySite(hostHeader string) bool {
 	served, pattern, labels, domain := hostExist(hostHeader)
 	if !served || labels != "" {
@@ -334,7 +314,7 @@ func hostParts(hostHeader string) (string, string, string, string) {
 	var part3 string
 	var subdomainsCombined string
 	dotIdx := len(hostHeader) - 1
-	if hostHeader[dotIdx] == '.' { // Dot chars on the right side causes an empty string on domain name
+	if hostHeader[dotIdx] == '.' { // With a final dot the TLD would be empty
 		for {
 			hostHeader = hostHeader[:dotIdx]
 			dotIdx -= 1
@@ -383,18 +363,12 @@ func hostDisposition(hostHeader string) bool {
 	return false
 }
 
-func hostOk(hostHeader string, checkExists bool) (bool, string) {
+func hostOk(hostHeader string) (bool, string) {
 	if hostDisposition(hostHeader) {
 		return false, "Invalid address"
 	}
 	if !hostChars(hostHeader) {
 		return false, "Invalid characters"
-	}
-	if checkExists {
-		exists, _, _, _ := hostExist(hostHeader)
-		if exists {
-			return false, "Site already exists"
-		}
 	}
 	upperSubdomains, subdomain, domainName, tld := hostParts(hostHeader)
 	if len(tld) > 63 {
@@ -406,9 +380,7 @@ func hostOk(hostHeader string, checkExists bool) (bool, string) {
 	if len(subdomain) > 63 {
 		return false, "Too long"
 	}
-	// Each label up to 63 bytes, as DNS limits them, and the name up to 220 (hostDisposition), as hostNameValid takes
-	// them from a request: the labels above the third level were limited to 63 bytes together (four of 20 were refused),
-	// and a name of one label, such as a host of a local network, to 31
+	// The limits of hostNameValid; the 220 bytes of the name are checked by hostDisposition
 	for label := range strings.SplitSeq(upperSubdomains, ".") {
 		if len(label) > 63 {
 			return false, "Too long"
@@ -417,8 +389,6 @@ func hostOk(hostHeader string, checkExists bool) (bool, string) {
 	return true, ""
 }
 
-// hostChars reports whether a host name, as the panel and turbo.config write it, has only lower case letters,
-// digits, "-", "." and "*".
 func hostChars(hostHeader string) bool {
 	for i := 0; i < len(hostHeader); i++ {
 		if c := hostHeader[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '*') {
@@ -435,7 +405,7 @@ func extChars(extension string) bool {
 	if extension == "" { // "." alone isn't an extension
 		return false
 	}
-	// A dot inside ("blade.php", "tar.gz") matches no file: the extension of a name is what follows its last dot (ext)
+	// What follows the last dot is the extension (ext): "tar.gz" would match no file
 	if extension[0] == '-' || extension[len(extension)-1] == '-' || strings.IndexByte(extension, '.') != -1 || strings.Contains(extension, "--") {
 		return false
 	}
@@ -447,12 +417,10 @@ func extChars(extension string) bool {
 	return true
 }
 
-// nameByte reports whether a byte can be in an extension or a header name: a letter, a digit, "-" or ".".
 func nameByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.'
 }
 
-// headerChars reports whether a header name has only letters, digits, "-" and ".".
 func headerChars(headerName string) bool {
 	for i := 0; i < len(headerName); i++ {
 		if !nameByte(headerName[i]) {
@@ -462,9 +430,8 @@ func headerChars(headerName string) bool {
 	return true
 }
 
-// replaceURIChars undoes the character replacements of §2.1 of the API ("-.-" back to ";" and the rest) in one
-// pass, the longest tokens first (then in alphabetical order), so the result never depends on the order of a map.
-// Callers hold the global lock (charReplacements).
+// replaceURIChars undoes the character replacements of §2.1 of the API ("-.-" back to ";") in one pass, the longest
+// tokens first, so the result doesn't depend on the order of the map. Callers hold the global lock.
 func replaceURIChars(uri string) string {
 	tokens := make([]string, 0, len(charReplacements))
 	chars := make(map[string]string, len(charReplacements))
@@ -491,19 +458,13 @@ func changeWildcards(input ...string) string {
 	}
 	return strings.ReplaceAll(input[0], "*", replacement)
 }
-func putWildcards(input ...string) string {
-	replacement := "#"
-	if len(input) == 2 {
-		replacement = input[1]
-	}
-	return strings.ReplaceAll(input[0], replacement, "*")
+func putWildcards(name string) string {
+	return strings.ReplaceAll(name, "#", "*")
 }
 
-// detectWildcards finds the subdomain of a site that serves the labels before its name, and returns its key: the one
-// written so or, of the wildcards that cover them, the one with the most labels written. A subdomain serves only its own
-// name, and deeper levels only through a wildcard ("*.api", "*"): "api" doesn't serve x.api. No labels is the domain
-// itself, which only its root ("") serves, never a wildcard: while the root was kept without its @ (its subdomains
-// still served), "*" served the domain, with its rewrites.
+// detectWildcards returns the key of the subdomain of a site that serves labels: the one written so or the wildcard
+// with the most labels written. "api" doesn't serve x.api, which needs a wildcard. No labels is the domain itself,
+// which only its root ("") serves, never a wildcard.
 func detectWildcards(labels string, site string) (bool, string) {
 	if existWildcards(labels, site) {
 		return true, labels
@@ -534,10 +495,9 @@ func existWildcards(pattern string, domain string) bool {
 	return false
 }
 
-// cleanRequestPath decodes a request path and cleans it into an absolute path without "." or ".."
-// segments, which can't leave the site's directory. It rejects (false): an invalid escape, an encoded "/" or
-// "\\" (which doesn't separate folders), a "..", a "\\", control characters (NUL among them) or invalid
-// UTF-8, and the segments that pathSegmentAllowed rejects. Rejected paths are answered with 404.
+// cleanRequestPath decodes a request path and cleans it into an absolute one that can't leave the site's directory. It
+// rejects (false: 404) invalid escapes, an encoded "/" or "\", "..", "\", control characters, invalid UTF-8 and what
+// pathSegmentAllowed rejects.
 func cleanRequestPath(raw string) (string, bool) {
 	if raw == "" || raw[0] != '/' {
 		return "", false
@@ -561,11 +521,10 @@ func cleanRequestPath(raw string) (string, bool) {
 	return clean, true
 }
 
-// pathSegmentAllowed reports whether a segment of a path can name a file of a site: not ending in "." or " "
-// (Windows drops them, so "x.php." would open "x.php" without its preprocessor) and, with windowsNames (always
-// on Windows), without ":" (alternate data streams), a reserved device name (CON, NUL, COM1...), "~" and a
-// digit (an 8.3 short name: "INDEX~1.PHT" opens "index.phtml" with another extension) nor a character Windows
-// doesn't allow in a name (<, >, ", |, ?, * and control characters).
+// pathSegmentAllowed reports whether a segment of a path can name a file of a site. Windows drops a final "." or " ":
+// "x.php." would open x.php without its preprocessor. windowsNames, always on Windows, also rejects ":" (alternate data
+// streams), device names, 8.3 names ("INDEX~1.PHT" opens index.phtml with another extension) and the characters that
+// Windows forbids.
 func pathSegmentAllowed(segment string, windowsNames bool) bool {
 	if segment == "" || segment == "." { // Removed by cleaning
 		return true
@@ -576,7 +535,6 @@ func pathSegmentAllowed(segment string, windowsNames bool) bool {
 	return !windowsNames || (strings.IndexByte(segment, ':') == -1 && !windowsReservedName(segment) && !shortNameMarker(segment) && !windowsForbiddenChar(segment))
 }
 
-// windowsForbiddenChar reports whether a name has a character Windows doesn't allow in file names.
 func windowsForbiddenChar(name string) bool {
 	for i := 0; i < len(name); i++ {
 		if c := name[i]; c < 0x20 || strings.IndexByte(`<>"|?*`, c) != -1 {
@@ -586,7 +544,7 @@ func windowsForbiddenChar(name string) bool {
 	return false
 }
 
-// shortNameMarker reports whether a name has "~" followed by a digit, as the 8.3 short names of Windows do.
+// shortNameMarker reports whether a name has "~" and a digit, as the 8.3 short names of Windows.
 func shortNameMarker(name string) bool {
 	for i := 0; i+1 < len(name); i++ {
 		if name[i] == '~' && name[i+1] >= '0' && name[i+1] <= '9' {
@@ -596,9 +554,8 @@ func shortNameMarker(name string) bool {
 	return false
 }
 
-// windowsReservedName reports whether Windows treats a file name as a device: CON, PRN, AUX, NUL, CONIN$,
-// CONOUT$, COM0-9 and LPT0-9 (also with the superscripts ¹, ² and ³), in any case, with any extension and with
-// dots or spaces after the name.
+// windowsReservedName reports whether Windows treats a file name as a device, whatever its case, its extension and the
+// dots or spaces after it.
 func windowsReservedName(name string) bool {
 	base, _, _ := strings.Cut(name, ".")
 	base = strings.ToUpper(strings.TrimRight(base, " "))
@@ -616,8 +573,8 @@ func windowsReservedName(name string) bool {
 	return false
 }
 
-// textProblem says why a text value can't be saved, or "" if it can: control characters (below 0x20 and
-// 0x7f; tab, CR and LF only if whitespace is true) or invalid UTF-8, which turbo.config couldn't keep as is.
+// textProblem says why a text can't be saved in turbo.config, or "": control characters (tab, CR and LF pass with
+// whitespace) or invalid UTF-8.
 func textProblem(value string, whitespace bool) string {
 	for i := 0; i < len(value); i++ {
 		if c := value[i]; (c < 0x20 || c == 0x7f) && !(whitespace && (c == '\t' || c == '\n' || c == '\r')) {
@@ -652,24 +609,19 @@ func reqMsg(responseWriter customNetHttp.ResponseWriter, statusCode int) {
 	customNetHttp.Error(responseWriter, "", statusCode)
 }
 
-// siteErrorMsg is reqMsg for an error page of Turbo once the site's headers are set (for a script, which then doesn't
-// run or doesn't answer): without those that withoutBodyHeaders takes out.
+// siteErrorMsg is reqMsg once the site's headers are set (withoutBodyHeaders).
 func siteErrorMsg(responseWriter customNetHttp.ResponseWriter, statusCode int) {
 	withoutBodyHeaders(responseWriter.Header())
 	customNetHttp.Error(responseWriter, "", statusCode)
 }
 
-// errorPageDroppedHeaders are the headers that a site's response may carry and that don't belong to an error page of
-// Turbo: they describe how to keep or decode another body. A site's "Cache-Control: max-age=3600" made a 503 of Turbo
-// stay an hour in the caches in front of it, and a "Content-Encoding: gzip" made its text unreadable. The site's other
-// headers (its security headers among them) stay; the panel's, which Turbo sets for its own pages, aren't touched. So
-// go those that tell the cache of a CDN how long to keep it, which it reads before Cache-Control: here, the ones that
-// came before RFC 9213, and with them those of it (withoutBodyHeaders).
+// errorPageDroppedHeaders are the site's headers that say how to keep or decode another body: a max-age would keep a
+// 503 of Turbo in caches, and a Content-Encoding make it unreadable. Some caches read Surrogate-Control and
+// X-Accel-Expires before Cache-Control. The rest, security headers among them, stay.
 var errorPageDroppedHeaders = []string{"Cache-Control", "Expires", "Surrogate-Control", "X-Accel-Expires", "Etag", "Last-Modified", "Content-Encoding", "Content-Disposition"}
 
-// withoutBodyHeaders takes errorPageDroppedHeaders out of header before an error of Turbo goes out: its page for a script,
-// or the 412 or the 416 of a file (fileResponse). And with them the headers for the caches of the CDNs, or of one of
-// them, whose names end so by convention (RFC 9213, 2.4): "CDN-Cache-Control", "Cloudflare-CDN-Cache-Control".
+// withoutBodyHeaders removes errorPageDroppedHeaders before an error page of Turbo, or the 412 or 416 of a file, and
+// the headers for the caches of CDNs, whose names end in "-Cache-Control" (RFC 9213, 2.4).
 func withoutBodyHeaders(header customNetHttp.Header) {
 	for _, name := range errorPageDroppedHeaders {
 		header.Del(name)
@@ -681,14 +633,13 @@ func withoutBodyHeaders(header customNetHttp.Header) {
 	}
 }
 
-// noWriteLimit is the time of a response that nothing limits: one that doesn't come. With no deadline at all (the zero
-// time), HTTP/2 starts another timer for the next limit, which nothing stops if the client has reset its stream already.
+// noWriteLimit stands for no limit. With the zero time, HTTP/2 starts another timer for the next limit, which nothing
+// stops if the client has already reset its stream.
 const noWriteLimit = 10 * 365 * 24 * time.Hour
 
-// writeWithin gives a response limit, from now, to be written (0: as long as it takes). The server gives it WT from when
-// the headers of its request came, whatever has to happen before it is written, and over HTTP/2 that time cuts the
-// request itself, also while its body is arriving, and can't be moved once it is over. What reads a body, or works for
-// long before it answers, moves it: a body has RT, and WT is for what is done with it, or for the answer.
+// writeWithin gives a response limit, from now, to be written (0: no limit). WT counts from the request's headers, and
+// over HTTP/2 its end cuts the request itself, also while its body arrives, and can't be moved any more: what reads a
+// body, or works for long, moves it first.
 func writeWithin(responseWriter customNetHttp.ResponseWriter, limit time.Duration) {
 	if limit <= 0 {
 		if serverTimeLimits.Load().WT == 0 {
@@ -699,8 +650,7 @@ func writeWithin(responseWriter customNetHttp.ResponseWriter, limit time.Duratio
 	_ = customNetHttp.NewResponseController(responseWriter).SetWriteDeadline(time.Now().Add(limit)) // Not supported only by test writers
 }
 
-// writeAfterBody is writeWithin for a request whose body is about to be read: RT is what limits that (nothing, at 0),
-// and what is written once it is over still has WT.
+// writeAfterBody is writeWithin before reading a body: RT limits the reading, and the answer has WT after it.
 func writeAfterBody(responseWriter customNetHttp.ResponseWriter, limits *customNetHttp.Timeouts) {
 	if limits.RT == 0 || limits.WT == 0 {
 		writeWithin(responseWriter, 0)
@@ -709,8 +659,8 @@ func writeAfterBody(responseWriter customNetHttp.ResponseWriter, limits *customN
 	writeWithin(responseWriter, limits.RT+limits.WT)
 }
 
-// unwrapped is the server's own response under what wraps it (panelAnswer), which MaxBytesReader has to be given: it
-// tells it of a body that is too large, and the connection is closed instead of waiting for the rest.
+// unwrapped is the server's own response under its wrappers. MaxBytesReader needs it to close the connection after a
+// body that is too large, instead of waiting for the rest.
 func unwrapped(responseWriter customNetHttp.ResponseWriter) customNetHttp.ResponseWriter {
 	for {
 		wrapper, wraps := responseWriter.(interface {
@@ -723,8 +673,8 @@ func unwrapped(responseWriter customNetHttp.ResponseWriter) customNetHttp.Respon
 	}
 }
 
-// respond writes text as the body of a response, as plain text unless the response already has a type. An error
-// means the client has gone away and there is no one left to tell, so it is not handled.
+// respond writes text as the body, as plain text unless the response has a type. An error means that the client has
+// gone.
 func respond(responseWriter customNetHttp.ResponseWriter, text string) {
 	if responseWriter.Header().Get(contentTypeHeader) == "" {
 		responseWriter.Header().Set(contentTypeHeader, "text/plain; charset=utf-8")
@@ -732,21 +682,19 @@ func respond(responseWriter customNetHttp.ResponseWriter, text string) {
 	_, _ = responseWriter.Write([]byte(text))
 }
 
-// jsonContentType is the type of the panel's JSON answers.
 const jsonContentType = "application/json; charset=utf-8"
 
-// respondJSON writes a JSON document as the body of a response.
 func respondJSON(responseWriter customNetHttp.ResponseWriter, document string) {
 	responseWriter.Header().Set(contentTypeHeader, jsonContentType)
 	respond(responseWriter, document)
 }
 
-func badReq(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, message string) {
+func badReq(responseWriter customNetHttp.ResponseWriter, message string) {
 	respondStatus(responseWriter, 400, message)
 }
 
-// respondStatus writes text as the body of a response with status code, as plain text unless the response already has
-// a type: set before the status, which fixes the headers (after it, the server guessed the type from the text).
+// respondStatus is respond with a status. The type goes first: once the status fixes the headers, the server guesses
+// it.
 func respondStatus(responseWriter customNetHttp.ResponseWriter, code int, text string) {
 	if responseWriter.Header().Get(contentTypeHeader) == "" {
 		responseWriter.Header().Set(contentTypeHeader, "text/plain; charset=utf-8")
@@ -755,8 +703,7 @@ func respondStatus(responseWriter customNetHttp.ResponseWriter, code int, text s
 	_, _ = responseWriter.Write([]byte(text))
 }
 
-// ext returns the extension of a path in lower case (preprocessors and MIME types are saved in lower case: a
-// ".PHP" is also run, never served).
+// ext returns the extension of a path in lower case, as preprocessors are saved: a ".PHP" is run, never served.
 func ext(path string) string {
 	path = strings.ToLower(pathpkg.Ext(path))
 	if path == "." {
@@ -795,9 +742,8 @@ func siteExists(domain string, subdomain string) bool {
 	return true
 }
 
-// The certificate of each site with HTTPS on, and the names those certificates cover. Handshakes choose the
-// certificate by SNI: a name no certificate covers, or no SNI (access by IP), is rejected, so there is
-// no default certificate and tlsConfig.Certificates stays empty.
+// The certificate of each site with HTTPS on, and the names they cover. Handshakes choose by SNI, and are rejected
+// without one that a certificate covers: tlsConfig.Certificates stays empty, as there is no default certificate.
 var (
 	siteCertificates   = make(map[string]*tls.Certificate)         // By site key; guarded by globalMutex
 	certificatesByName atomic.Pointer[map[string]*tls.Certificate] // By covered name ("*.example.com" for wildcards); read without locks
@@ -815,7 +761,7 @@ func certificateForHello(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return nil, errors.New("no certificate for \"" + hello.ServerName + "\"")
 }
 
-// certificateFor returns the certificate that covers a host name, exactly or with a wildcard, or nil.
+// certificateFor returns the certificate that covers a host name, with a wildcard or without, or nil.
 func certificateFor(name string) *tls.Certificate {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	byName := certificatesByName.Load()
@@ -831,9 +777,8 @@ func certificateFor(name string) *tls.Certificate {
 	return nil
 }
 
-// setSiteCertificate loads (or, with nil, removes) the certificate of a site and publishes the names covered.
-// Removing one doesn't affect the others. A certificate that doesn't cover the site's own name is used for the names
-// it covers, and the log says so. Callers hold the global lock.
+// setSiteCertificate puts in use (nil: removes) the certificate of a site and publishes the names covered. One that
+// doesn't cover the site's name is used only for those it covers. Callers hold the global lock.
 func setSiteCertificate(siteKey string, cert *tls.Certificate) {
 	delete(siteCertificateStamps, siteKey) // Its files are looked at again (refreshSiteCertificates)
 	if cert == nil {
@@ -849,12 +794,9 @@ func setSiteCertificate(siteKey string, cert *tls.Certificate) {
 	}
 }
 
-// publishCertificates publishes the names covered by the panel's certificate and by those of the sites, in this
-// order: the panel's; each site's own, while it is valid, for the site's name; the other names of the valid ones;
-// and the names still free of those that aren't (expired, or not valid yet). It went by the alphabetical order of
-// the sites alone: an expired certificate of example.com that also covered shop.example.com was served there
-// instead of shop's own, valid one. They are published again when one of them expires or becomes valid. Callers
-// hold the global lock.
+// publishCertificates chooses the certificate of each covered name, in this order: the panel's, if valid; each site's
+// own valid one for the site's name; the other names of the valid ones; and the invalid ones, for names that no valid
+// one covers. It is repeated when one expires or becomes valid. Callers hold the global lock.
 func publishCertificates() {
 	now := time.Now()
 	siteKeys := make([]string, 0, len(siteCertificates))
@@ -868,15 +810,13 @@ func publishCertificates() {
 			byName[name] = cert
 		}
 	}
-	// The panel's goes first while it is valid. Expired (one put by hand isn't renewed), it goes with the expired ones,
-	// first among them: it won over the valid certificate of a site for every name that both covered.
 	panelValid := certificateValid(panelCertificate, now)
 	if panelCertificate != nil && panelValid {
 		for _, name := range certificateNames(panelCertificate) {
 			take(name, panelCertificate)
 		}
 	}
-	for _, key := range siteKeys { // Each site's own certificate, valid, for the site's name
+	for _, key := range siteKeys {
 		if cert := siteCertificates[key]; certificateValid(cert, now) && certificateCovers(cert, key) {
 			take(key, cert)
 		}
@@ -885,7 +825,7 @@ func publishCertificates() {
 		if !valid && panelCertificate != nil && !panelValid {
 			for _, name := range certificateNames(panelCertificate) {
 				if _, parent, _ := strings.Cut(name, "."); parent != "" && certificateValid(byName["*."+parent], now) {
-					continue // As below: a valid wildcard keeps the name
+					continue
 				}
 				take(name, panelCertificate)
 			}
@@ -893,8 +833,8 @@ func publishCertificates() {
 		for _, key := range siteKeys {
 			if cert := siteCertificates[key]; certificateValid(cert, now) == valid {
 				for _, name := range certificateNames(cert) {
-					// A name that a valid wildcard covers stays with it: handshakes look for the exact name first,
-					// and an expired certificate of shop.example.com won over a valid one of *.example.com.
+					// Handshakes look for the exact name first: a valid wildcard would lose the name to this invalid
+					// certificate
 					if _, parent, _ := strings.Cut(name, "."); !valid && parent != "" && certificateValid(byName["*."+parent], now) {
 						continue
 					}
@@ -907,12 +847,12 @@ func publishCertificates() {
 	scheduleCertificatesPublish(now)
 }
 
-// certificatesPublishTimer publishes the certificates again (publishCertificates) when the first of the sites' ones
-// expires or becomes valid, which changes the names it gets. Guarded by globalMutex.
+// certificatesPublishTimer runs publishCertificates when a certificate in use expires or becomes valid. Guarded by
+// globalMutex.
 var certificatesPublishTimer *time.Timer
 
-// scheduleCertificatesPublish sets certificatesPublishTimer for the next NotBefore or NotAfter after now of the
-// sites' certificates. Callers hold the global lock.
+// scheduleCertificatesPublish sets certificatesPublishTimer for the next NotBefore or NotAfter of the certificates in
+// use. Callers hold the global lock.
 func scheduleCertificatesPublish(now time.Time) {
 	if certificatesPublishTimer != nil {
 		certificatesPublishTimer.Stop()
@@ -923,7 +863,7 @@ func scheduleCertificatesPublish(now time.Time) {
 	for _, cert := range siteCertificates {
 		certificates = append(certificates, cert)
 	}
-	if panelCertificate != nil { // Its place among the others changes when it expires
+	if panelCertificate != nil {
 		certificates = append(certificates, panelCertificate)
 	}
 	for _, cert := range certificates {
@@ -940,9 +880,8 @@ func scheduleCertificatesPublish(now time.Time) {
 	}
 }
 
-// certificatesPublishDelay is how long until the certificates are published again for a change at next: a second
-// after it, and a day at most. A certificate valid for centuries (a NotAfter of 9999, as RFC 5280 allows) made the
-// delay overflow into a negative one, and the timer published and rearmed itself in a loop, holding the global lock.
+// certificatesPublishDelay is how long until the certificates are published again: a second after next, and a day at
+// most, as a NotAfter of 9999 (RFC 5280) would overflow into a negative delay and a timer in a loop.
 func certificatesPublishDelay(next time.Time, now time.Time) time.Duration {
 	return min(next.Sub(now), 24*time.Hour) + time.Second
 }
@@ -959,14 +898,12 @@ func certificateLeaf(cert *tls.Certificate) *x509.Certificate {
 	return cert.Leaf
 }
 
-// certificateValid reports whether a certificate is valid at now: not expired, nor before its start.
 func certificateValid(cert *tls.Certificate, now time.Time) bool {
 	leaf := certificateLeaf(cert)
 	return leaf != nil && !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter)
 }
 
-// certificateCovers reports whether a certificate covers a site's name: one of its names is that one, or a wildcard
-// whose parent is the name's ("*.example.com" covers shop.example.com).
+// certificateCovers reports whether a certificate covers a site's name, exactly or with a wildcard of its parent.
 func certificateCovers(cert *tls.Certificate, siteKey string) bool {
 	_, parent, _ := strings.Cut(siteKey, ".")
 	for _, name := range certificateNames(cert) {
@@ -977,23 +914,20 @@ func certificateCovers(cert *tls.Certificate, siteKey string) bool {
 	return false
 }
 
-// sameCertificate reports whether two certificates are the same one (their first certificates are).
+// sameCertificate compares whole chains: the leaf alone would hide that a missing intermediate was added on disk.
 func sameCertificate(a *tls.Certificate, b *tls.Certificate) bool {
-	// The whole chain: with the leaf alone, a chain put right on disk (an intermediate that was missing) was taken
-	// for the one in use, and the incomplete one went on being served until a restart
 	return a != nil && b != nil && len(a.Certificate) > 0 && slices.EqualFunc(a.Certificate, b.Certificate, bytes.Equal)
 }
 
-// panelCertificate is the certificate of the panel's own host, read from <sites>/turbo.panel/ (nil without one),
-// and panelCertificateStamp the dates and sizes of its files when it was read. Guarded by globalMutex.
+// panelCertificate is the certificate of the panel's own host (nil without one), read from <sites>/turbo.panel/, and
+// panelCertificateStamp the dates and sizes of its files then. Guarded by globalMutex.
 var (
 	panelCertificate      *tls.Certificate
 	panelCertificateStamp string
 )
 
-// panelCertificateLook is what the files of <sites>/turbo.panel/ say: the dates and sizes of fullchain.pem and
-// privkey.pem and, if they changed from what was known when they were looked at, the certificate they hold. The zero
-// value is that they aren't there.
+// panelCertificateLook is what the files of <sites>/turbo.panel/ say: their dates and sizes and, if those changed, the
+// certificate. The zero value: they aren't there.
 type panelCertificateLook struct {
 	stamp  string
 	loaded bool
@@ -1001,16 +935,12 @@ type panelCertificateLook struct {
 	err    error
 }
 
-// unreadableStamp is the stamp of the panel's certificate files when neither can be looked at, which isn't that of files
-// that aren't there ("").
+// unreadableStamp is the stamp of files that can't be looked at; that of files that aren't there is "".
 const unreadableStamp = "unreadable"
 
-// lookAtPanelCertificate looks at the panel's certificate files, and loads them unless their stamp is knownStamp. It
-// doesn't need the global lock. Files that aren't there take the certificate out of use, so it has to be certain, as for
-// the folder of a site (siteFolderGone): their folder can be listed and has neither, or the sites directory doesn't have
-// it. Any other answer (permissions, I/O, a link that leads nowhere, a network share that doesn't answer, whose errors
-// Windows also gives as "not found") says nothing about them: it was taken as their absence, and left the panel without
-// HTTPS.
+// lookAtPanelCertificate looks at the panel's certificate files, and loads them unless their stamp is knownStamp.
+// Without files the certificate goes out of use, so the listings of the folders have to confirm that they aren't there:
+// Windows also gives "not found" for a network share that doesn't answer. It doesn't need the global lock.
 func lookAtPanelCertificate(baseDir string, knownStamp string) panelCertificateLook {
 	look := lookAtPanelCertificateWith(baseDir, knownStamp, siteDirStat, func(dir string) (*tls.Certificate, error) {
 		cert, err := certificatePairLoad(dir+certFileName, dir+keyFileName)
@@ -1027,8 +957,7 @@ func lookAtPanelCertificate(baseDir string, knownStamp string) panelCertificateL
 	return look
 }
 
-// panelCertificateListed reports whether the folder of the panel's certificate has any of its files, by its listing and
-// that of the sites directory.
+// panelCertificateListed reports whether the panel's certificate folder lists any of its files.
 func panelCertificateListed(baseDir string) (bool, error) {
 	listings := folderListings{}
 	if listed, err := listings.has(baseDir, panelCertDirName); err != nil || !listed {
@@ -1042,9 +971,8 @@ func panelCertificateListed(baseDir string) (bool, error) {
 	return false, nil
 }
 
-// lookAtPanelCertificateWith is lookAtPanelCertificate with stat and load, and without telling files that aren't there
-// from those that can't be looked at: diskStat and diskCertificate, with the global lock, take what the look of its
-// holder read before taking it.
+// lookAtPanelCertificateWith is lookAtPanelCertificate without that confirmation, and with stat and load: under the
+// global lock, diskStat and diskCertificate, which take what was read before it.
 func lookAtPanelCertificateWith(baseDir string, knownStamp string, stat func(string) (os.FileInfo, error), load func(string) (*tls.Certificate, error)) panelCertificateLook {
 	dir := baseDir + panelCertDirName + "/"
 	var look panelCertificateLook
@@ -1067,14 +995,7 @@ func lookAtPanelCertificateWith(baseDir string, knownStamp string, stat func(str
 	return look
 }
 
-// loadPanelCertificate puts in use the certificate in <sites>/turbo.panel/ (fullchain.pem and privkey.pem), read
-// again only when its files change. Callers hold the global lock.
-func loadPanelCertificate(baseDir string) {
-	applyPanelCertificate(baseDir, lookAtPanelCertificate(baseDir, panelCertificateStamp))
-}
-
-// applyPanelCertificate puts in use what look found in <sites>/turbo.panel/, if its files changed. Callers hold
-// the global lock.
+// applyPanelCertificate puts in use what look found, if the files changed. Callers hold the global lock.
 func applyPanelCertificate(baseDir string, look panelCertificateLook) {
 	dir := baseDir + panelCertDirName + "/"
 	if look.stamp != "" && look.stamp != panelCertificateStamp && !look.loaded { // The stamp in use changed after the look: read them now
@@ -1084,10 +1005,8 @@ func applyPanelCertificate(baseDir string, look panelCertificateLook) {
 		return
 	}
 	if look.err != nil {
-		// A pair that can't be loaded (a renewal half copied, a key that can't be read yet), or not even looked at
-		// (unreadableStamp), changes nothing: the certificate in use, if any, stays, as a site's does (it was dropped,
-		// and the panel left without HTTPS), and the files are read again at every look until they can be loaded
-		// (unloadableStampMark). Warned once.
+		// A pair that can't be loaded (a renewal half copied) or looked at leaves the certificate in use, and is read
+		// again at every look (unloadableStampMark)
 		if unloadable := unloadableStampMark + look.stamp; panelCertificateStamp != unloadable {
 			panelCertificateStamp = unloadable
 			switch unreadable := look.stamp == unreadableStamp; {
@@ -1115,7 +1034,7 @@ func applyPanelCertificate(baseDir string, look panelCertificateLook) {
 	}
 }
 
-// certificateNames returns the host names a certificate covers: its DNS names, or its common name without them.
+// certificateNames returns the DNS names of a certificate, or its common name without them.
 func certificateNames(cert *tls.Certificate) []string {
 	leaf := certificateLeaf(cert)
 	if leaf == nil {
@@ -1132,8 +1051,7 @@ func certificateNames(cert *tls.Certificate) []string {
 	return lowerNames
 }
 
-// loadSiteCertificate loads the certificate files of a site folder and puts them in use for the site.
-// Callers hold the global lock.
+// loadSiteCertificate puts in use the certificate files of a site folder. Callers hold the global lock.
 func loadSiteCertificate(siteKey string, siteDir string) error {
 	cert, err := diskCertificate(siteDir)
 	if err != nil {
@@ -1144,36 +1062,30 @@ func loadSiteCertificate(siteKey string, siteDir string) error {
 	return nil
 }
 
-// recordCertificate notes in the state of a site ("C") what its certificate files gave now that they were read (cert and
-// err), unless an error of Certbot waits there to be answered. The state was that of the files there were when
-// turbo.config was applied, and the panel went by it. Callers hold the global lock.
+// recordCertificate notes in the state of a site ("C") what reading its certificate files gave, unless an error of
+// Certbot waits there to be answered. Callers hold the global lock.
 func recordCertificate(siteKey string, cert *tls.Certificate, err error) {
 	if settings := siteSSLConfig[siteKey]; settings != nil && !settings.certificate.failed {
 		settings.certificate = certificateStateIn(cert, err)
 	}
 }
 
-// activeSiteFolders are the folders of the active sites and subdomains, by site key ("sub.example.com" for a
-// subdomain): an index made once, where looking for each key among the sites cost as many sites as there are.
-// Callers hold the global lock, or its read lock.
+// activeSiteFolders are the folders of the active sites and subdomains, by site key, so that each look-up doesn't go
+// through every site. Callers hold the global lock, or its read lock.
 func activeSiteFolders() map[string]string {
 	folders := make(map[string]string)
 	baseDir := sitesDir.Get()
 	for domain, subdomains := range sitesMap {
 		for subdomain := range subdomains {
-			siteKey := domain
-			if subdomain != "" {
-				siteKey = subdomain + "." + domain
-			}
+			siteKey := joinedSite(subdomain, domain)
 			folders[siteKey] = baseDir + siteFolder(domain, subdomain)
 		}
 	}
 	return folders
 }
 
-// loadPendingCertificates loads the certificates of the sites with HTTPS on whose files couldn't be loaded when
-// turbo.config was read (the "S" of a site whose folder came back before its .pem, or a key not readable yet). The
-// files are read without the global lock; each certificate is put in use if its site still wants it.
+// loadPendingCertificates loads the certificates of the sites with HTTPS on whose files couldn't be loaded before (a
+// key not readable yet). It reads them without the global lock, and uses each if its site still wants it.
 func loadPendingCertificates() {
 	pending := make(map[string]string) // Site key -> its folder
 	withReadLock(func() {
@@ -1199,27 +1111,24 @@ func loadPendingCertificates() {
 			setSiteCertificate(siteKey, &cert)
 			recordCertificate(siteKey, &cert, nil)
 			if servers[0] != nil && !httpsListening.Load() {
-				safeServerStart(servers[0], tlsConfig) // Opens httpsAddr (:443), as enabling HTTPS does
+				safeServerStart(servers[0], tlsConfig)
 			}
 			slog.Info("Certificate loaded: the site has HTTPS again", "site", siteKey)
 		})
 	}
 }
 
-// siteCertificateStamps are the dates and sizes of the certificate files of each site whose certificate is in use,
-// when refreshSiteCertificates last looked at them (none until it does, after each load). Guarded by globalMutex.
+// siteCertificateStamps are the dates and sizes of the certificate files of each site at the last look of
+// refreshSiteCertificates (none after a load). Guarded by globalMutex.
 var siteCertificateStamps = make(map[string]string)
 
-// unloadableStampMark starts the stamp kept for certificate files that couldn't be loaded: it is never the stamp of
-// the files themselves, so the next look reads them again.
+// unloadableStampMark starts the stamp of files that couldn't be loaded, so that the next look reads them again.
 const unloadableStampMark = "unloadable:"
 
-// missingStampMark is the stamp kept for the certificate files of a site that are no longer there, while its
-// certificate stays in use: nor is it the stamp of any files, so those that come back are read, also if they are the same.
+// missingStampMark is the stamp of files that are gone while their certificate stays in use, so that they are read if
+// they come back, even the same.
 const missingStampMark = "missing"
 
-// certificateFilesStamp is the dates and sizes of the certificate files (fullchain.pem and privkey.pem) of a folder,
-// "" without them.
 func certificateFilesStamp(dir string) string {
 	stamp := ""
 	for _, name := range []string{certFileName, keyFileName} {
@@ -1230,11 +1139,9 @@ func certificateFilesStamp(dir string) string {
 	return stamp
 }
 
-// refreshSiteCertificates reads again the certificate of each site with HTTPS on whose files changed since they
-// were looked at (a renewal outside Turbo, or files copied by hand), as the panel's: it was read only when
-// turbo.config was applied, and a renewal wasn't seen until Turbo restarted. The files are looked at, and read,
-// without the global lock. A pair that can't be loaded (a new chain whose key hasn't come yet), or that is no longer
-// there, leaves the certificate in use, and one is put in use only if nothing changed the site's certificate meanwhile.
+// refreshSiteCertificates puts in use the certificates whose files changed on disk (a renewal outside Turbo). A pair
+// that can't be loaded, or is gone, leaves the certificate in use. The files are read without the global lock, and
+// nothing is applied if the site's certificate changed meanwhile.
 func refreshSiteCertificates() {
 	type inUse struct {
 		folder, stamp string
@@ -1270,11 +1177,9 @@ func refreshSiteCertificates() {
 			switch {
 			case stamp == missingStampMark: // The one in use stays
 			case err != nil:
-				// Not kept as the stamp of files that were read: they are read again at every look until they can be
-				// loaded, as what makes them readable (the owner or the permissions of a key copied by a renewal
-				// hook) changes neither their date nor their size. Warned once for each state of the files: the
-				// stamp unloadableStampMark alone is of a certificate kept by a reload, which warned already
-				// (keepCertificatesInUseLocked).
+				// Read again at every look: what makes a key readable, its owner or permissions, changes neither its
+				// date nor its size. Warned once for each state of the files; after a reload that kept the certificate
+				// (the mark alone), it was warned already (keepCertificatesInUseLocked).
 				unloadable := unloadableStampMark + stamp
 				if site.stamp != "" && site.stamp != unloadableStampMark && site.stamp != unloadable {
 					slog.Warn("The certificate files of a site changed and can't be loaded: the certificate in use stays", "site", siteKey, "error", err)
@@ -1290,18 +1195,16 @@ func refreshSiteCertificates() {
 	}
 }
 
-// diskLook is what the disk said, looked at before taking the global lock, about the paths the validators look
-// at (the sites directory of M, the certificates of C and S, the executables of the preprocessors): under the
-// lock they take it from here, so a slow or network disk doesn't stop every request while a reload or a panel
-// action holds the lock. What wasn't looked at beforehand is looked at then.
+// diskLook is what the disk said, before taking the global lock, about the paths that the validators look at, so that a
+// slow disk doesn't stop every request. Anything else is looked at under the lock.
 type diskLook struct {
 	stats        map[string]lookedStat
 	certificates map[string]lookedCertificate // By site folder
 	made         map[string]error             // Folders made before taking the lock (makeDir)
-	away         string                       // Why Certbot isn't started, if the disk of the sites isn't there (sitesDirProblem)
-	expiries     map[string]lookedExpiry      // Expiry dates of certificate files, read before taking the lock
-	// Files that the lock's holder decided to delete: they are removed once the lock is released (removeDeferred). If
-	// one can't be, undo puts back, with the lock, what the holder changed, and failure is the answer.
+	away         string                       // Why Certbot can't be started (sitesDirProblem), or ""
+	expiries     map[string]lookedExpiry      // By certificate file
+	// Files to delete once the lock is released (removeDeferred). If they can't be, undo puts back, with the lock, what
+	// its holder changed, and failure is the answer.
 	removals []string
 	undo     func()
 	failure  string
@@ -1329,20 +1232,19 @@ func newDiskLook() *diskLook {
 	return &diskLook{stats: map[string]lookedStat{}, certificates: map[string]lookedCertificate{}, made: map[string]error{}, expiries: map[string]lookedExpiry{}}
 }
 
-// missing reports whether a path looked at isn't a folder (it doesn't exist, or can't be looked at).
 func (look *diskLook) missing(path string) bool {
 	looked, done := look.stats[path]
 	return !done || looked.err != nil || !looked.info.IsDir()
 }
 
-// makeDir makes a folder, and its parents, before taking the lock. Callers don't hold the global lock.
+// makeDir makes a folder, and its parents. Callers don't hold the global lock.
 func (look *diskLook) makeDir(path string, mode os.FileMode) {
 	if _, done := look.made[path]; !done {
 		look.made[path] = siteDirMake(path, mode)
 	}
 }
 
-// expiry reads the expiry date of a certificate file before taking the lock. Callers don't hold the global lock.
+// expiry reads the expiry date of a certificate file. Callers don't hold the global lock.
 func (look *diskLook) expiry(path string) {
 	if _, done := look.expiries[path]; !done {
 		expiry, err := certificateExpiry(path)
@@ -1350,10 +1252,8 @@ func (look *diskLook) expiry(path string) {
 	}
 }
 
-// removeDeferred removes the files that the lock's holder decided to delete, once the lock is released, and reports
-// the answer if they can't be (deleteTogether: none is then, and undo has already run).
-// lockedCheckLooking and withDiskLook call it when they release the lock: no caller of theirs has to remember.
-// Callers don't hold the global lock.
+// removeDeferred deletes, once the lock is released, what its holder decided to, and returns the answer if it can't.
+// lockedCheckLooking and withDiskLook call it. Callers don't hold the global lock.
 func (look *diskLook) removeDeferred() string {
 	if look == nil {
 		return ""
@@ -1369,12 +1269,9 @@ func (look *diskLook) removeDeferred() string {
 	return look.failure
 }
 
-// deleteTogether deletes files that are of no use apart, a certificate and its key: every one, or none, and then it
-// returns why. They are moved aside first, next to their place, and deleted once all have been; if one can't be moved or
-// deleted (another program has it open, on Windows; it is a mount of its own, on Linux), they go back. Deleted one after
-// the other, the certificate was gone when its key couldn't be deleted: the log said that nothing changed, and at the next
-// start there was no HTTPS. One already gone counts as deleted. What is left aside if Turbo is stopped meanwhile is
-// deleted at the next start, as any ".tmp" of a certificate (cleanInterruptedWork).
+// deleteTogether deletes a certificate and its key, or neither, and then it returns why. They are moved aside first,
+// and go back if one can't be moved or deleted (open in another program on Windows, a mount on Linux). One already gone
+// counts as deleted. What a stop of Turbo leaves aside goes at the next start (cleanInterruptedWork).
 func deleteTogether(paths ...string) error {
 	aside := "." + strconv.FormatInt(time.Now().UnixNano(), 36) + ".tmp"
 	var moved []string
@@ -1415,15 +1312,14 @@ func (look *diskLook) stat(path string) {
 	}
 }
 
-// certificate looks at a site folder's certificate files and, if both are there, loads them. Callers don't hold the
-// global lock.
+// certificate loads a site folder's certificate files, if both are there. Callers don't hold the global lock.
 func (look *diskLook) certificate(siteDir string) {
 	if _, done := look.certificates[siteDir]; done {
 		return
 	}
 	for _, path := range []string{siteDir + certFileName, siteDir + keyFileName} {
 		look.stat(path)
-		if err := look.stats[path].err; err != nil { // Not there, as in the sites without one: there is nothing to read
+		if err := look.stats[path].err; err != nil { // Most sites have none
 			look.certificates[siteDir] = lookedCertificate{err: err}
 			return
 		}
@@ -1432,7 +1328,6 @@ func (look *diskLook) certificate(siteDir string) {
 	look.certificates[siteDir] = lookedCertificate{&cert, err}
 }
 
-// siteFiles looks at the certificate files of a site folder, and loads them if withCertificate.
 func (look *diskLook) siteFiles(siteDir string, withCertificate bool) {
 	look.stat(siteDir + certFileName)
 	look.stat(siteDir + keyFileName)
@@ -1441,16 +1336,15 @@ func (look *diskLook) siteFiles(siteDir string, withCertificate bool) {
 	}
 }
 
-// siteFolders looks at the folder of a site and at its public folder (@), with the names that the check of its
-// existence (siteExistenceCheckers) gives them.
+// siteFolders looks at a site's folder and at its public one (@), named as in siteExistenceCheck.
 func (look *diskLook) siteFolders(baseDir string, domain string, subdomain string) {
 	folder := baseDir + siteFolder(domain, subdomain)
 	look.stat(strings.TrimSuffix(folder, "/"))
 	look.stat(folder + publicDirName)
 }
 
-// siteSection looks at what a site's section of turbo.config has the validators look at: its certificate, for "C" and
-// for HTTPS, and the executables of its preprocessors.
+// siteSection looks at what a site's section of turbo.config needs: its certificate, for "C" and HTTPS, and the
+// executables of its preprocessors.
 func (look *diskLook) siteSection(baseDir string, domain string, subdomain string, settings map[string]interface{}) {
 	if ssl, isMap := settings["!"].(map[string]interface{}); isMap {
 		_, withState := ssl["C"]
@@ -1466,8 +1360,7 @@ func (look *diskLook) siteSection(baseDir string, domain string, subdomain strin
 	}
 }
 
-// diskStat is os.Stat for the validators: what the look of the lock's holder says, if it looked at the path.
-// Callers hold the global lock.
+// diskStat is os.Stat, or what the look of the lock's holder says. Callers hold the global lock.
 func diskStat(path string) (os.FileInfo, error) {
 	if lookedDisk != nil {
 		if looked, done := lookedDisk.stats[path]; done {
@@ -1477,8 +1370,7 @@ func diskStat(path string) (os.FileInfo, error) {
 	return siteDirStat(path)
 }
 
-// diskCertificate loads a site folder's certificate files, or takes them from the look of the lock's holder.
-// Callers hold the global lock.
+// diskCertificate loads a site folder's certificate, as diskStat. Callers hold the global lock.
 func diskCertificate(siteDir string) (*tls.Certificate, error) {
 	if lookedDisk != nil {
 		if looked, done := lookedDisk.certificates[siteDir]; done {
@@ -1489,8 +1381,7 @@ func diskCertificate(siteDir string) (*tls.Certificate, error) {
 	return &cert, err
 }
 
-// diskAway is why Certbot isn't to be started now, or "", as the look of the lock's holder found it. Callers hold the
-// global lock.
+// diskAway is why Certbot can't be started now, or "", by the look of the lock's holder. Callers hold the global lock.
 func diskAway() string {
 	if lookedDisk == nil {
 		return ""
@@ -1498,14 +1389,13 @@ func diskAway() string {
 	return lookedDisk.away
 }
 
-// diskMakeDir makes a folder, and its parents, or takes what the look of the lock's holder did. Callers hold the
-// global lock.
+// diskMakeDir makes a folder and its parents, unless the look of the lock's holder did. Callers hold the global lock.
 func diskMakeDir(path string, mode os.FileMode) error {
 	if lookedDisk != nil {
 		if err, done := lookedDisk.made[path]; done {
 			return err
 		}
-		// There already, as the look saw: making it again would look at the disk with the lock held
+		// Making it again would use the disk with the lock held
 		if looked, done := lookedDisk.stats[path]; done && looked.err == nil && looked.info.IsDir() {
 			return nil
 		}
@@ -1513,8 +1403,7 @@ func diskMakeDir(path string, mode os.FileMode) error {
 	return siteDirMake(path, mode)
 }
 
-// diskCertificateExpiry reads the expiry date of a certificate file, or takes it from the look of the lock's holder.
-// Callers hold the global lock.
+// diskCertificateExpiry is certificateExpiry, as diskStat. Callers hold the global lock.
 func diskCertificateExpiry(path string) (time.Time, error) {
 	if lookedDisk != nil {
 		if looked, done := lookedDisk.expiries[path]; done {
@@ -1524,10 +1413,8 @@ func diskCertificateExpiry(path string) (time.Time, error) {
 	return certificateExpiry(path)
 }
 
-// removeFiles deletes files for the holder of the global lock, all or none (deleteTogether): with a look, once the lock
-// is released (by lockedCheckLooking or withDiskLook, with removeDeferred), and if they can't be, undo puts back what the
-// holder changed, and failure is the answer;
-// without one, at once, and the error is returned before anything changes. Files already gone count as removed.
+// removeFiles deletes files, all or none (deleteTogether): with a look, once the lock is released (removeDeferred),
+// with undo and failure for when they can't be; without one, at once, and the error comes before anything changes.
 // Callers hold the global lock.
 func removeFiles(failure string, undo func(), paths ...string) error {
 	if lookedDisk != nil {
@@ -1538,8 +1425,7 @@ func removeFiles(failure string, undo func(), paths ...string) error {
 	return deleteTogether(paths...)
 }
 
-// withDiskLook runs f holding the global lock, with look for the validators it calls. What they decided to delete,
-// if anything (none of its callers deletes today), is removed once the lock is released.
+// withDiskLook runs f with the global lock and look, and then deletes what was decided there.
 func withDiskLook(look *diskLook, f func()) {
 	withGlobalLock(func() {
 		lookedDisk = look
@@ -1549,7 +1435,7 @@ func withDiskLook(look *diskLook, f func()) {
 	look.removeDeferred()
 }
 
-// siteFolder is the folder of a site or subdomain in the sites directory, as the validators of C and S name it.
+// siteFolder is the folder of a site or subdomain in the sites directory, with a final "/".
 func siteFolder(domain string, subdomain string) string {
 	if subdomain != "" {
 		return changeWildcards(domain) + "/" + changeWildcards(subdomain) + "/"
@@ -1557,19 +1443,17 @@ func siteFolder(domain string, subdomain string) string {
 	return changeWildcards(domain) + "/"
 }
 
-// certificateRenewBefore is how long before a certificate expires, at most, that Turbo renews it (certificateDueAt),
-// certificateWarnBefore how long before, at most, that the log says that one in use expires and isn't being renewed
-// (certificateExpiresSoon), and certbotFilesMaxAge how old the files in Certbot's archive may be to be taken as the
-// certificate it just issued.
+// certificateRenewBefore and certificateWarnBefore are, at most, how long before a certificate expires it is renewed
+// (certificateDueAt) and the log warns that it isn't being renewed (certificateExpiresSoon). certbotFilesMaxAge is how
+// old a file in Certbot's archive may be to be taken as just issued.
 const (
 	certificateRenewBefore = 30 * 24 * time.Hour
 	certificateWarnBefore  = 14 * 24 * time.Hour
 	certbotFilesMaxAge     = 60 * time.Hour
 )
 
-// certificateDueAt is when a certificate is due for its renewal: when it has certificateRenewBefore left or, if that is
-// less, a third of its life (half, in one of less than ten days), as Let's Encrypt recommends and Certbot does. With 30
-// days for all, one of 45 was renewed two weeks after it was issued, and one of less than 30, in every daily pass.
+// certificateDueAt is when a certificate is due for renewal: with certificateRenewBefore left or, if less, a third of
+// its life (half, if it lasts less than ten days), as Let's Encrypt recommends.
 func certificateDueAt(leaf *x509.Certificate) time.Time {
 	life := max(0, leaf.NotAfter.Sub(leaf.NotBefore)) // Below 0 in one that never was valid
 	left := life / 3
@@ -1579,10 +1463,9 @@ func certificateDueAt(leaf *x509.Certificate) time.Time {
 	return leaf.NotAfter.Add(-min(certificateRenewBefore, left))
 }
 
-// renewCertificates asks Certbot, one site at a time, to renew the certificates issued by Turbo (the site has
-// an e-mail and a folder in turbo.certificates) that are due (certificateDueAt), and writes in the log the ones that
-// can't be read, which are never due, and those in use that expire without being renewed (warnCertificatesEnding). It
-// runs at the start and daily.
+// renewCertificates renews, one at a time, the certificates that Turbo issued (the site has an e-mail and a folder in
+// turbo.certificates) and that are due. It logs those that can't be read, which are never due, and those that expire
+// without being renewed. It runs at the start and daily.
 func renewCertificates() {
 	type renewal struct{ siteKey, certDir, siteDir, lineageDir string }
 	var candidates, due []renewal
@@ -1590,32 +1473,26 @@ func renewCertificates() {
 	var certificatesDir, panelDir string
 	var epoch uint64
 	panelCandidate := false
-	// The sites with an e-mail, with the folders of the sites directory that the lock shows with them (certSitesEpoch):
-	// with the directory read before, a setM in between gave an attempt of the new directory the folders of the one
-	// left. The disk is looked at after, without the lock.
+	// The epoch goes with these folders: no attempt starts with them if setM changes the sites directory meanwhile
 	withReadLock(func() {
 		base := sitesDir.Get()
 		epoch = certSitesEpoch
 		certificatesDir, panelDir = base+putSlash(certificatesDirName), base+panelCertDirName+"/"
 		for domain := range sitesMap {
 			for subdomain := range sitesMap[domain] {
-				siteKey, siteDir := domain, base+changeWildcards(domain)+"/"
-				lineageDir := ""
+				siteKey, lineageDir := joinedSite(subdomain, domain), ""
 				if subdomain != "" {
-					siteKey = subdomain + "." + domain
-					siteDir += changeWildcards(subdomain) + "/"
 					lineageDir = certificatesDir + changeWildcards(domain) + "/archive/" + siteKey
 				}
 				if settingsOf(siteKey).email != "" {
-					candidates = append(candidates, renewal{siteKey, certificatesDir + changeWildcards(siteKey), siteDir, lineageDir}) // certDir as in the "C" validator
+					candidates = append(candidates, renewal{siteKey, certificatesDir + changeWildcards(siteKey), base + siteFolder(domain, subdomain), lineageDir}) // certDir as in the "C" validator
 				}
 			}
 		}
 		panelCandidate = panelCertEmail != "" && len(panelOwnHosts()) > 0
 	})
 	for _, site := range candidates {
-		// Issued by Turbo: its own folder, or (subdomains issued before each site had one) its lineage in the
-		// folder of the domain, which gets a folder of its own before an attempt of the domain empties that one
+		// Issued by Turbo: it has its folder or, a subdomain issued by v2.3, its lineage in the domain's
 		// (keepSubdomainLineages)
 		if !dirExists(site.certDir) && (site.lineageDir == "" || !dirExists(site.lineageDir)) {
 			continue
@@ -1655,10 +1532,9 @@ func renewCertificates() {
 	}
 }
 
-// warnCertificatesEnding writes in the log the certificates in use that have expired, and those that expire soon
-// (certificateExpiresSoon) and aren't in renewing, the keys of the attempts of this pass, whose failure is written as it
-// comes (certificateNotIssued): one put by hand, or of a site whose e-mail was removed, expired without a word. One
-// whose names are all served with another certificate (publishCertificates) isn't in use.
+// warnCertificatesEnding logs the certificates in use that have expired, and those that expire soon and aren't in
+// renewing, the attempts of this pass, which log their own failure. One whose names are all served with another
+// certificate isn't in use.
 func warnCertificatesEnding(renewing map[string]bool) {
 	now := time.Now()
 	ending := make(map[string]time.Time) // Site key, or panelCertDirName -> when its certificate expires
@@ -1693,14 +1569,13 @@ func warnCertificatesEnding(renewing map[string]bool) {
 	}
 }
 
-// certificateExpiresSoon reports whether a certificate is so near its end that whoever renews it should have done it:
-// it has less than certificateWarnBefore left, or than a quarter of its life if that is less, as one of a few days is
-// renewed later.
+// certificateExpiresSoon reports whether a certificate should have been renewed by now: it has less than
+// certificateWarnBefore left or, if less, a quarter of its life.
 func certificateExpiresSoon(leaf *x509.Certificate, now time.Time) bool {
 	return leaf.NotAfter.Sub(now) < min(certificateWarnBefore, leaf.NotAfter.Sub(leaf.NotBefore)/4)
 }
 
-// expiryAttributes say in the log when a certificate expires, and the whole days left until then (below 0 once it has).
+// expiryAttributes are the log attributes of an expiry date, with the whole days left (below 0 once expired).
 func expiryAttributes(expiry time.Time) []any {
 	return []any{"expires", expiry.UTC().Format(time.RFC3339), "daysLeft", int(math.Floor(time.Until(expiry).Hours() / 24))}
 }
@@ -1723,7 +1598,6 @@ func certificateInFile(path string) (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
-// certificateExpiry returns when the first certificate of a PEM file expires.
 func certificateExpiry(path string) (time.Time, error) {
 	leaf, err := certificateInFile(path)
 	if err != nil {
@@ -1732,14 +1606,11 @@ func certificateExpiry(path string) (time.Time, error) {
 	return leaf.NotAfter, nil
 }
 
-// servingSite returns the key of the site that serves hostname, as resolveRequest and serve find it (aliases and
-// wildcards included), or "" if no site does. Callers hold the global lock.
+// servingSite returns the key of the site that serves hostname (aliases and wildcards included), as resolveRequest
+// finds it, or "". Callers hold the global lock.
 func servingSite(hostname string) string {
 	valid, wildcardDomain, subdomain, domain := host(hostname)
-	fullHost := domain
-	if subdomain != "" {
-		fullHost = subdomain + "." + domain
-	}
+	fullHost := joinedSite(subdomain, domain)
 	if target, isAlias := domainAliases[fullHost]; isAlias { // A site key ("*.example.com"), not a Host: as resolveRequest takes it
 		valid, wildcardDomain, subdomain, domain = hostExist(target)
 	}
@@ -1759,7 +1630,6 @@ func servingSite(hostname string) string {
 	return subdomainKey + "." + domain
 }
 
-// hostWithoutPort returns the host of a request without its port.
 func hostWithoutPort(request *customNetHttp.Request) string {
 	if hostname, _, err := net.SplitHostPort(request.Host); err == nil {
 		return hostname
@@ -1767,12 +1637,11 @@ func hostWithoutPort(request *customNetHttp.Request) string {
 	return request.Host
 }
 
-// httpsRedirect sends an HTTP request to HTTPS, on the host it asked for, when the site has HTTPS on and a
-// certificate covers that host. An alias without a certificate keeps being served by HTTP under its own name.
-// Callers hold the global read lock.
+// httpsRedirect sends an HTTP request to HTTPS if the site has it on and a certificate covers the host it asked for: an
+// alias without one is still served by HTTP. Callers hold the global read lock.
 func httpsRedirect(siteKey string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) bool {
 	if !httpsEnabled(siteKey) || !httpsListening.Load() { // Never to an HTTPS that isn't open
-		return false // Before reading the Host: most sites served by HTTP have no HTTPS to go to
+		return false
 	}
 	hostname := hostWithoutPort(request)
 	if certificateFor(hostname) == nil {
@@ -1782,16 +1651,15 @@ func httpsRedirect(siteKey string, responseWriter customNetHttp.ResponseWriter, 
 	return true
 }
 
-// The panel's own certificate: the e-mail (saved as "PCE") and the DNS adapter ("PCA") that Certbot uses for it,
-// and the result of the last attempt (true, false or why it failed). Guarded by globalMutex.
+// The panel's own certificate: the e-mail ("PCE") and DNS adapter ("PCA") for Certbot, and the result of the last
+// attempt (true, false or why it failed). Guarded by globalMutex.
 var (
 	panelCertEmail   string
 	panelCertAdapter string
 	panelCertStatus  interface{} = false
 )
 
-// loadPanelCertSettings takes PCE and PCA from "." of turbo.config; one that can't be used is dropped with a
-// warning.
+// loadPanelCertSettings takes PCE and PCA from "." of turbo.config, without those that can't be used.
 func loadPanelCertSettings(settings map[string]interface{}) {
 	panelCertEmail, panelCertAdapter = "", ""
 	if value, present := settings["PCE"]; present {
@@ -1810,10 +1678,9 @@ func loadPanelCertSettings(settings map[string]interface{}) {
 	}
 }
 
-// panelCertSettingsJSON is PCE and PCA for "." of turbo.config and, for the panel (withStatus), "PCC": true with a
-// certificate in use that isn't due for its renewal and that its files still give, "WAIT" while Certbot issues it, or
-// else false. With one that had expired it was true too, and the panel offered to delete it, never to create it again.
-// Callers hold the global lock.
+// panelCertSettingsJSON is PCE and PCA for "." of turbo.config and, for the panel (withStatus), "PCC": "WAIT" while
+// Certbot issues the certificate, true if it is in use, loadable and not due for renewal, or else false. Callers hold
+// the global lock.
 func panelCertSettingsJSON(withStatus bool) string {
 	settings := ""
 	if panelCertEmail != "" {
@@ -1834,7 +1701,7 @@ func panelCertSettingsJSON(withStatus bool) string {
 	return settings
 }
 
-// panelOwnHosts returns, sorted, the host names in PA (not the IP addresses): those a certificate can cover.
+// panelOwnHosts returns, sorted, the host names in PA: a certificate can't cover its IP addresses.
 func panelOwnHosts() []string {
 	var hosts []string
 	for host := range panelAccess.Load().hosts {
@@ -1846,15 +1713,14 @@ func panelOwnHosts() []string {
 	return hosts
 }
 
-// panelCertificateAction is cfgPC: a="1" issues with Certbot a certificate for the hosts of PA, which goes to
-// turbo.panel/, and a="0" deletes it; z sets the e-mail first and y, if sent (setAdapter), the DNS adapter, where
-// an empty one goes back to webroot. While Certbot runs, and when another certificate is being issued, it
-// answers WAIT (202). The error of the last attempt is answered once. Callers hold the global lock.
+// panelCertificateAction is cfgPC: a="1" issues a certificate for the hosts of PA and a="0" deletes it; z sets the
+// e-mail first and y (setAdapter) the DNS adapter, empty for webroot. It answers WAIT (202) while Certbot runs, and the
+// error of the last attempt once. Callers hold the global lock.
 func panelCertificateAction(action string, email string, adapter string, setAdapter bool) (bool, string) {
 	if action != "0" && action != "1" {
 		return false, "Invalid value"
 	}
-	// Both checked before either is kept: an e-mail was saved by a request that was then refused for its adapter
+	// Checked before either is kept
 	if email != "" {
 		if problem := certbotEmailProblem(email); problem != "" {
 			return false, problem
@@ -1874,8 +1740,7 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 		return false, certificateBeingIssued
 	}
 	if action == "0" {
-		// Files that can't be looked at (permissions, an I/O error) are there to be deleted, and the deletion says why it
-		// can't be done: the answer was that there were none, and the certificate was taken out of use
+		// Files that can't be looked at count as there: their deletion says why
 		_, certErr := diskStat(panelDir + certFileName)
 		_, keyErr := diskStat(panelDir + keyFileName)
 		if os.IsNotExist(certErr) && os.IsNotExist(keyErr) {
@@ -1884,8 +1749,7 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 			publishCertificates()
 			return false, "No panel certificate"
 		}
-		// Removed once the lock is released (removeFiles). One that couldn't be was counted as removed if the other
-		// was, and the certificate was taken out of use anyway: now it stays, and the answer says so.
+		// If the files can't be deleted once the lock is released (removeFiles), the certificate goes back in use
 		previous, previousStamp, previousStatus := panelCertificate, panelCertificateStamp, panelCertStatus
 		undo := func() {
 			if panelCertificate == nil {
@@ -1934,8 +1798,7 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 	return false, certificateWait("Please wait, certificate in process")
 }
 
-// panelCertificateCovers reports whether the panel's certificate covers every one of hosts. Callers hold the
-// global lock.
+// panelCertificateCovers reports whether the panel's certificate covers all of hosts. Callers hold the global lock.
 func panelCertificateCovers(hosts []string) bool {
 	names := make(map[string]bool)
 	for _, name := range certificateNames(panelCertificate) {
@@ -1949,10 +1812,9 @@ func panelCertificateCovers(hosts []string) bool {
 	return true
 }
 
-// panelACMEChallenge serves, on a host of PA, the ACME challenges that Certbot leaves in turbo.panel/webroot/
-// while it issues the panel's certificate: only /.well-known/acme-challenge/<token>, only regular files, opened
-// through os.Root. Nothing else of turbo.panel/ is served. One that is there and can't be read gets 503, and the log says
-// why (contentUnreadable): Certbot's own error was the 404 of the challenge. It reports whether it answered.
+// panelACMEChallenge serves, on a host of PA, the ACME challenges that Certbot leaves in turbo.panel/webroot/, and
+// nothing else of turbo.panel/: only regular files, opened through os.Root. One that can't be read gets 503, and the
+// log says why. It reports whether it answered.
 func panelACMEChallenge(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) bool {
 	const challengePrefix = "/.well-known/acme-challenge/"
 	if !strings.HasPrefix(request.RequestURI, challengePrefix) || !panelAccess.Load().hosts[panelHostName(request)] {
@@ -1996,16 +1858,16 @@ func panelACMEChallenge(responseWriter customNetHttp.ResponseWriter, request *cu
 	return true
 }
 
-// certificateBeingIssued is the answer to deleting a certificate while Certbot issues or renews it, or waits to: its
-// files would be installed afterwards, or the certificate put in use without them.
+// certificateBeingIssued is the answer to deleting a certificate that Certbot is issuing, or waits to: its files would
+// be installed afterwards.
 const certificateBeingIssued = "The certificate is being issued or renewed: delete it once Certbot is done"
 
 // acmeToken is an ACME http-01 token: base64url (RFC 8555).
 var acmeToken = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 
-// certbotJob is what a Certbot attempt needs: the names to cover, the e-mail, the DNS adapter or else the webroot
-// folder, Certbot's own folder (emptied first) and the folder where fullchain.pem and privkey.pem end up. site is
-// true for a site's attempt, whose folder may hold the lineages of its subdomains (keepSubdomainLineages).
+// certbotJob is what a Certbot attempt needs. certDir is Certbot's own folder, emptied first except for its ACME
+// accounts, and destDir that of fullchain.pem and privkey.pem. The webroot is used without an adapter. site is true for
+// a site's attempt, whose certDir may hold lineages of its subdomains (keepSubdomainLineages).
 type certbotJob struct {
 	names   []string
 	email   string
@@ -2024,7 +1886,7 @@ func obtainCertificate(domain string, certDir string, siteDir string) {
 			slog.Warn("Certificate issuance interrupted: the site was deleted", "site", domain)
 			return certbotJob{}, false
 		}
-		if settings.email == "" { // Removed while it waited for its turn, which stops the renewal (cfgE): Certbot ran with an empty one
+		if settings.email == "" { // The e-mail was removed (cfgE) while it waited for its turn
 			slog.Warn("Certificate issuance interrupted: the site's e-mail was removed", "site", domain)
 			return certbotJob{}, false
 		}
@@ -2037,7 +1899,7 @@ func obtainCertificate(domain string, certDir string, siteDir string) {
 			certificateNotIssued("Certificate not issued", status, siteDir, "site", domain)
 			return
 		}
-		if httpsEnabled(domain) { // A renewed certificate replaces the one in use, without restarting
+		if httpsEnabled(domain) {
 			if err := loadSiteCertificate(domain, siteDir); err != nil {
 				slog.Error("Can't load the certificate", "site", domain, "error", err)
 			}
@@ -2046,8 +1908,7 @@ func obtainCertificate(domain string, certDir string, siteDir string) {
 	})
 }
 
-// obtainPanelCertificate starts a Certbot attempt for the hosts of PA, whose certificate goes to turbo.panel/.
-// Callers hold the global lock.
+// obtainPanelCertificate starts a Certbot attempt for the hosts of PA. Callers hold the global lock.
 func obtainPanelCertificate(certDir string, panelDir string) {
 	startCertbot(panelCertDirName, func() (certbotJob, bool) {
 		hosts := panelOwnHosts()
@@ -2056,7 +1917,7 @@ func obtainPanelCertificate(certDir string, panelDir string) {
 			slog.Warn("Panel certificate issuance interrupted: PA no longer has hosts of its own for the panel")
 			return certbotJob{}, false
 		}
-		if panelCertEmail == "" { // PCE was removed from turbo.config while it waited for its turn: as in obtainCertificate
+		if panelCertEmail == "" { // PCE was removed while it waited for its turn
 			slog.Warn("Panel certificate issuance interrupted: its e-mail was removed")
 			return certbotJob{}, false
 		}
@@ -2073,11 +1934,10 @@ func obtainPanelCertificate(certDir string, panelDir string) {
 	})
 }
 
-// certificateStateAfter is the state that an attempt of Certbot leaves (status, as finish of startCertbot gets it) for
-// the certificate of dir: why it failed or, with the new one in place, until when it counts. One that doesn't count even
-// then, as where the clock is months ahead, is answered as an error: the panel asks for a certificate every 5 s until it
-// has an answer, and each time another one would have been issued, up to the limit of Let's Encrypt. Callers hold the
-// global lock, with a look at the certificate.
+// certificateStateAfter is the state that an attempt of Certbot (status, as finish of startCertbot gets it) leaves for
+// the certificate of dir. A new one that is already due, by a clock months ahead, counts as an error: the panel asks
+// every 5 s until it has an answer, and would issue another each time, up to the limit of Let's Encrypt. Callers hold
+// the global lock, with a look at the certificate.
 func certificateStateAfter(status interface{}, dir string) certificateState {
 	if status != true {
 		return certificateStateOf(status)
@@ -2095,10 +1955,9 @@ func certificateStateAfter(status interface{}, dir string) certificateState {
 	return certificateStateOf(reason)
 }
 
-// certificateNotIssued writes in the log (message) that an attempt of Certbot for the certificate of dir failed, why
-// (status, as finish of startCertbot gets it), and when the one there expires, if there is one. It was written nowhere: a
-// renewal could fail every day for the month that it has, and it was known once the certificate had expired. An attempt
-// that Turbo cancels because it stops hasn't failed. Callers hold the global lock, with a look at the certificate.
+// certificateNotIssued logs why an attempt of Certbot failed (status, as finish of startCertbot gets it) and when the
+// certificate in dir expires, unless Turbo cancelled it to stop. Callers hold the global lock, with a look at the
+// certificate.
 func certificateNotIssued(message string, status interface{}, dir string, attributes ...any) {
 	if certbotStopping.Load() {
 		return
@@ -2110,12 +1969,10 @@ func certificateNotIssued(message string, status interface{}, dir string, attrib
 	slog.Warn(message, append(attributes, "reason", logLine(reason))...)
 }
 
-// startCertbot starts a Certbot attempt for key (a site, or the panel) if none is running. prepare reads, with
-// the lock, what the attempt needs (false: it is no longer wanted), and finish records the result, also with the
-// lock: true, or why it failed. While another key's attempt runs, there is a single retry after certRetryDelay,
-// whose delay doesn't grow. The attempt and its retry belong to the sites directory in use (certSitesEpoch): the
-// folders they were given are its own, and after setM neither applies anything. Nothing starts while Turbo stops
-// (certbotStopping), and the attempt in progress is cancelled then. Callers hold the global lock.
+// startCertbot starts a Certbot attempt for key (a site, or the panel), or a single retry every certRetryDelay while
+// another key's runs. prepare reads what it needs (false: no longer wanted) and finish records the result (true, or why
+// it failed), both with the global lock. After setM (certSitesEpoch) neither the attempt nor its retry applies
+// anything. Nothing starts while Turbo stops (certbotStopping). Callers hold the global lock.
 func startCertbot(key string, prepare func() (certbotJob, bool), finish func(status interface{})) {
 	if certbotStopping.Load() {
 		return
@@ -2144,11 +2001,11 @@ func startCertbot(key string, prepare func() (certbotJob, bool), finish func(sta
 			certbotContextMutex.Unlock()
 			timeoutCtx, cancelFn := context.WithTimeout(stopped, certbotTimeLimitFor(job))
 			defer cancelFn()
-			// Cancelled when Turbo stops; a certificate it puts in place is put whole, as installCertificate doesn't look at
-			// the context
+			// A stop cancels it, but not installCertificate, which doesn't look at the context: a certificate is put in
+			// place whole
 			status := runCertbot(timeoutCtx, job)
-			// Read before taking the lock: the files just installed, to put them in use or, after a failure, when the
-			// certificate that stays there expires, for the log
+			// Read before taking the lock: the new files or, after a failure, the expiry of the ones that stay, for the
+			// log
 			look := newDiskLook()
 			if status == true {
 				look.siteFiles(job.destDir, true)
@@ -2174,8 +2031,7 @@ func startCertbot(key string, prepare func() (certbotJob, bool), finish func(sta
 	certPending[key] = true
 	var retry func()
 	retry = func() {
-		// While another attempt runs, looked at with the read lock: the write lock emptied the views of every site
-		// (siteViews), for each key waiting, every certRetryDelay of a batch of renewals
+		// The write lock would empty the views of every site (siteViews)
 		busy := false
 		withReadLock(func() { busy = currentCertDomain != "" && epoch == certSitesEpoch && !certbotStopping.Load() })
 		if busy {
@@ -2193,16 +2049,14 @@ func startCertbot(key string, prepare func() (certbotJob, bool), finish func(sta
 	time.AfterFunc(certRetryDelay, retry)
 }
 
-// certbotBusyWith reports whether the attempt of Certbot in progress is that of key in the sites directory in use: one
-// of the directory left (setM) applies nothing here, and took "Create SSL" for being processed (nothing was queued)
-// and refused "Delete SSL". Callers hold the global lock.
+// certbotBusyWith reports whether Certbot is running for key in the sites directory in use: an attempt of a directory
+// left (setM) applies nothing here. Callers hold the global lock.
 func certbotBusyWith(key string) bool {
 	return currentCertDomain == key && currentCertEpoch == certSitesEpoch
 }
 
-// stopCertbot keeps any attempt of Certbot from starting, and cancels the one in progress, when Turbo stops: a retry
-// waiting could start Certbot during the wait of the requests, and nothing ended the one in progress. Without the
-// global lock: shutdown doesn't wait for it.
+// stopCertbot cancels the attempt of Certbot in progress and lets no other start, when Turbo stops. It doesn't take the
+// global lock, which shutdown doesn't wait for.
 func stopCertbot() {
 	certbotStopping.Store(true)
 	certbotContextMutex.Lock()
@@ -2210,9 +2064,9 @@ func stopCertbot() {
 	certbotContextMutex.Unlock()
 }
 
-// waitCertbot waits, up to wait, for the attempt of Certbot in progress to end, with the certificate it may be
-// putting in place (two renames: Turbo stopped between them left the new key with the old chain). An attempt is
-// counted (certbotAttempts) from before it starts until after it has recorded its result; without the global lock.
+// waitCertbot waits for the attempt of Certbot in progress to end: a stop between the two renames of installCertificate
+// would leave the new key with the old chain. certbotAttempts counts it from before it starts until its result is
+// recorded. It doesn't take the global lock.
 func waitCertbot(wait time.Duration) {
 	for deadline := time.Now().Add(wait); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if certbotAttempts.Load() == 0 {
@@ -2222,19 +2076,17 @@ func waitCertbot(wait time.Duration) {
 	slog.Warn("Certbot didn't end in time while Turbo stops: it isn't waited for any more")
 }
 
-// certbotStopWait is how long shutdown waits for the attempt of Certbot that stopCertbot cancelled: it is killed, with
-// whatever it started, and its output is waited for certbotWaitDelay at most.
+// certbotStopWait is how long shutdown waits for the cancelled attempt: Certbot is killed, with whatever it started,
+// and its output is waited for certbotWaitDelay at most.
 func certbotStopWait() time.Duration { return certbotWaitDelay + 5*time.Second }
 
-// certbotTimeLimit is how long a Certbot attempt may take, and certbotDNSTimeLimit how long with a DNS adapter,
-// which waits for its records to propagate: with the 3 minutes of the others, an issuance for several hosts could
-// run out of time before Let's Encrypt saw them. Variables so that tests can shorten them.
+// How long a Certbot attempt may take, and one with a DNS adapter, which waits for its records to propagate. Variables
+// for the tests.
 var (
 	certbotTimeLimit    = 3 * time.Minute
 	certbotDNSTimeLimit = 10 * time.Minute
 )
 
-// certbotTimeLimitFor is how long the Certbot attempt of job may take.
 func certbotTimeLimitFor(job certbotJob) time.Duration {
 	if job.adapter != "" {
 		return certbotDNSTimeLimit
@@ -2242,14 +2094,12 @@ func certbotTimeLimitFor(job certbotJob) time.Duration {
 	return certbotTimeLimit
 }
 
-// certbotWaitDelay is how long the output of Certbot is waited for once it has ended, or been killed: something it
-// started that keeps it open (left running when Certbot ended by itself, or outside its process group) held the
-// attempt, and with it every later one, until Turbo was restarted. A variable so that tests can shorten it.
+// certbotWaitDelay is how long the output of Certbot is waited for once it has ended: something it started may keep it
+// open, and would hold every later attempt. A variable for the tests.
 var certbotWaitDelay = 10 * time.Second
 
-// certbotCommand is Certbot with args, ended with ctx and with certbotWaitDelay, and with Turbo's environment
-// without its own variables (certbotEnvironment). It is run by customNetHttp.TurboCombinedOutput, which ends whatever it
-// started with it: a hook, or Certbot itself where certbot is a script that starts it, went on when it was killed.
+// certbotCommand is Certbot with args. It has to be run by customNetHttp.TurboCombinedOutput, which also ends whatever
+// Certbot started (a hook).
 func certbotCommand(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "certbot", args...) // #nosec G204 -- fixed program; arguments checked by runCertbot (hostOk, parsePanelAccess, certbotEmailProblem, validCertbotAdapter)
 	cmd.WaitDelay = certbotWaitDelay
@@ -2257,9 +2107,8 @@ func certbotCommand(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// certbotEnvironment is Turbo's environment without the variables of Turbo (TURBO_*, in any case, as Windows
-// doesn't tell them apart): TURBO_PASSWORD is the panel's password, and Certbot and its hooks, which may run
-// programs of a DNS provider's plugin, don't need any of them.
+// certbotEnvironment is Turbo's environment without TURBO_* (in any case, as Windows ignores it): TURBO_PASSWORD is the
+// panel's password, and Certbot runs hooks and plugins.
 func certbotEnvironment() []string {
 	environment := os.Environ()
 	kept := environment[:0:0]
@@ -2272,11 +2121,9 @@ func certbotEnvironment() []string {
 	return kept
 }
 
-// keepSubdomainLineages gives a folder of its own, next to certDir, to each subdomain of site whose certificate Turbo
-// issued in certDir, the Certbot folder of site (v2.3, before each site had its own), before an attempt of site empties
-// it: renewCertificates renews a subdomain that Turbo issued, known by its folder or by its lineage there, and once that
-// attempt took the lineage, the subdomain was renewed no more. renewCertificates gave it its folder at its pass, and an
-// issuance of site by hand before the pass (after the start, or after setM) still took the lineage. Without the lock.
+// keepSubdomainLineages gives a folder of its own, next to certDir (Certbot's folder of site), to each subdomain that
+// v2.3 issued in certDir, before an attempt of site empties it: renewCertificates knows by them what Turbo issued. It
+// runs without the global lock.
 func keepSubdomainLineages(certDir string, site string) {
 	entries, err := os.ReadDir(certDir + "/archive")
 	if err != nil {
@@ -2295,9 +2142,8 @@ func keepSubdomainLineages(certDir string, site string) {
 	}
 }
 
-// certbotFailure is why a run of Certbot that ended with err failed: what Certbot wrote, or that it wrote nothing, and
-// whether its time (limit) ran out. It is the answer of the panel and what the log says: one whose time ran out before
-// it wrote anything gave an empty one.
+// certbotFailure is why a run of Certbot failed, for the panel and the log: what it wrote, or that it wrote nothing,
+// and whether its time (limit) ran out. Never empty.
 func certbotFailure(timeoutCtx context.Context, limit time.Duration, output []byte, err error) string {
 	written := strings.TrimSpace(string(output))
 	if errors.Is(timeoutCtx.Err(), context.DeadlineExceeded) {
@@ -2313,8 +2159,8 @@ func certbotFailure(timeoutCtx context.Context, limit time.Duration, output []by
 	return string(output)
 }
 
-// certificateFolderProblem is what keeps new certificate files from being put in dir, the folder of a site or the
-// panel's, or nil: a file of more bytes than a long chain has is written there, next to their place, and removed.
+// certificateFolderProblem is why new certificate files can't be put in dir, or nil: it writes a file larger than a
+// long chain there, and removes it.
 func certificateFolderProblem(dir string) error {
 	file, err := createTempFile(dir, certFileName+".*.tmp") // Created anew (O_EXCL, 0600): an existing file or link is never used
 	if err != nil {
@@ -2330,54 +2176,50 @@ func certificateFolderProblem(dir string) error {
 	return err
 }
 
-// runCertbot runs Certbot for job and moves the new certificate to job.destDir. It returns true, or why it
-// failed (Certbot's output when Certbot fails), never an empty text.
+// runCertbot runs Certbot for job and moves the new certificate to job.destDir. It returns true, or why it failed.
 func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 	limit := certbotTimeLimitFor(job)
 	if output, err := customNetHttp.TurboCombinedOutput(certbotCommand(timeoutCtx, "--version")); err != nil {
 		switch {
 		case errors.Is(err, exec.ErrNotFound):
 			return "Certbot is not installed"
-		case len(output) == 0 && timeoutCtx.Err() == nil: // It didn't even start: the Python of its folder is gone…
+		case len(output) == 0 && timeoutCtx.Err() == nil:
 			return "Certbot can't be run: " + err.Error()
 		}
 		return "Certbot can't be run: " + certbotFailure(timeoutCtx, limit, output, err) // As the one of snap, under the reference unit of systemd
 	}
-	// Before asking for a certificate: that its files can't be written was found out once it was issued, it was thrown
-	// away, and each daily renewal issued another one, up to Let's Encrypt's limit of certificates for the same names.
+	// Before asking for a certificate: if its files couldn't be written, each daily renewal would issue another, up to
+	// Let's Encrypt's limit for the same names
 	if err := certificateFolderProblem(job.destDir); err != nil {
 		return "The certificate wasn't asked for, as its files can't be written in their folder: " + err.Error()
 	}
 	if job.site {
 		keepSubdomainLineages(job.certDir, job.names[0])
 	}
-	// The certificate of an earlier attempt goes (the new one is found below by its date), but not the ACME account
-	// (accounts/): with a new account on each attempt, Let's Encrypt, which allows 10 new accounts per IP every 3
-	// hours, refused the next sites issued in a row.
+	// Not the ACME account (accounts/): Let's Encrypt allows 10 new ones per IP every 3 hours. The new certificate is
+	// found below by its date.
 	for _, previous := range []string{"archive", "live", "renewal"} {
 		if err := os.RemoveAll(job.certDir + "/" + previous); err != nil {
 			return "Error emptying the previous certificate directory: " + err.Error()
 		}
 	}
-	// Nor one for each site: Certbot's folder of each site gets the account of its e-mail that another site's Certbot
-	// made (R2-03), and Let's Encrypt still refused the tenth new site issued within 3 hours.
+	// For that limit too, the sites with the same e-mail share an account
 	shared := acmeAccountsDir(job.email)
 	copyACMEAccounts(shared, job.certDir+"/accounts/")
-	// Names checked by hostOk (sites) or parsePanelAccess (PA), the e-mail by certbotEmailProblem and the
-	// adapter by validCertbotAdapter.
+	// Checked by hostOk or parsePanelAccess (names), certbotEmailProblem and validCertbotAdapter
 	args := []string{"certonly"}
 	for _, name := range job.names {
 		args = append(args, "-d", name)
 	}
-	if job.adapter != "" { // For wildcards, or --dns-route53
+	if job.adapter != "" {
 		args = append(args, "--"+job.adapter)
 	} else {
 		args = append(args, "--webroot", "--webroot-path", job.webroot)
 	}
 	args = append(args,
-		"-n", // Not interactive
+		"-n",
 		"--agree-tos",
-		"-m", job.email, // Email for expiring notifications
+		"-m", job.email,
 		"--no-eff-email",
 		"--config-dir", job.certDir,
 		"--work-dir", job.certDir+"/work",
@@ -2385,16 +2227,14 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 	cmd := certbotCommand(timeoutCtx, args...)
 	cmdOutput, err := customNetHttp.TurboCombinedOutput(cmd)
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
-		// Certbot ended well, and something it started (a hook) kept its output open: the certificate is there.
-		// Discarding it, an issuance retried every day ran into Let's Encrypt's limit of duplicate certificates.
+		// Something it started (a hook) kept its output open, but the certificate is there: issuing it again would run
+		// into Let's Encrypt's limit of duplicates
 		slog.Warn("Certbot ended well, but something it started kept its output open: its certificate is used", "names", strings.Join(job.names, ","))
 		err = nil
 	}
 	if err != nil {
 		if acmeAccountRefused(string(cmdOutput)) {
-			// Shared, an account the server no longer takes would be copied into every new site's folder, and their
-			// issuances would fail until someone removed it by hand: it goes, with the site's, and the next attempt
-			// makes a new one.
+			// Also the shared one, which would be copied into every new site's folder and make its issuance fail
 			slog.Warn("The ACME server refused Certbot's account: it is removed, and the next attempt makes a new one", "names", strings.Join(job.names, ","))
 			os.RemoveAll(job.certDir + "/accounts")       // #nosec G104 -- best effort: Certbot's own error is the answer
 			os.RemoveAll(strings.TrimSuffix(shared, "/")) // #nosec G104 -- as above
@@ -2431,7 +2271,7 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 				}
 			}
 		}
-		break // Because is only one dir
+		break // There is only one: the archive was emptied above
 	}
 	if fullchainPath == "" || privkeyPath == "" {
 		return "Certificate files missing when obtaining it"
@@ -2439,13 +2279,11 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 	return installCertificate(fullchainPath, privkeyPath, job.destDir)
 }
 
-// renameFile is os.Rename, a variable so that tests can make one fail.
+// Variable for the tests
 var renameFile = os.Rename
 
-// moveFile moves a file with renameFile and, where a rename can't (the folder of the site is in another volume than
-// Certbot's: a mount point, or a link to another disk), copies it there (written whole next to its place, 0600, and
-// then renamed: writeFileAtomic) and removes the original. Every new certificate was lost there, each attempt issuing
-// another one. The error is the copy's: that of the rename may be only that the volume is another one.
+// moveFile moves a file, or copies it whole (0600) and removes the original where a rename can't: the site's folder may
+// be in another volume than Certbot's. The error is the copy's, as that of the rename may be only this.
 func moveFile(from string, to string) error {
 	if renameFile(from, to) == nil {
 		return nil
@@ -2461,13 +2299,10 @@ func moveFile(from string, to string) error {
 	return nil
 }
 
-// installCertificate puts a new certificate, its chain and its key from Certbot's archive, in place of the
-// fullchain.pem and privkey.pem of dir: next to them first (".new"), loaded as a pair, and then over them, the key
-// first and the chain after it; if the chain can't follow, the previous key comes back. It was two renames, and when
-// the second failed (an antivirus holding privkey.pem, on Windows), the folder kept the new chain with the old key,
-// which no handshake can use. A stop of Turbo between those two (a power cut, a kill) leaves the new key with the old
-// chain: the next start puts the new one, which is still next to them, in its place (finishInstallation). It returns
-// true, or why it failed.
+// installCertificate puts a new chain and key from Certbot's archive in dir: next to fullchain.pem and privkey.pem
+// first (".new"), loaded as a pair, and then over them, the key first. If the chain can't follow, the previous key
+// comes back: no handshake can use a pair that doesn't match. If Turbo stops between those two renames, the next start
+// finishes it (finishInstallation). It returns true, or why it failed.
 func installCertificate(chainPath string, keyPath string, dir string) interface{} {
 	chain, key := dir+certFileName, dir+keyFileName
 	newChain, newKey := chain+".new", key+".new"
@@ -2486,7 +2321,7 @@ func installCertificate(chainPath string, keyPath string, dir string) interface{
 		discard()
 		return "The new certificate can't be loaded: " + err.Error()
 	}
-	// What Certbot has just written may be only in memory, and a power cut would leave it empty in the place of a good one
+	// A power cut could leave empty, in the place of a good one, what is only in memory
 	for _, path := range []string{newChain, newKey} {
 		if err := syncFile(path); err != nil {
 			slog.Warn("A new certificate is put in place without being sure that it was written to the disk: a power cut now could leave it empty", "file", path, "error", err)
@@ -2507,7 +2342,7 @@ func installCertificate(chainPath string, keyPath string, dir string) interface{
 		}
 		if backErr == nil {
 			discard()
-		} else { // The new key stays there, and so does its chain, next to it: it was deleted, and no other one matches
+		} else { // The new key stays there, and its chain next to it: no other matches
 			slog.Error("A new certificate can't be put in place, nor its key taken back: the certificate files of the folder don't match until Turbo starts again, which finishes it, or it is issued again", "folder", dir, "error", backErr)
 		}
 		return "'Fullchain' can't be put in place when obtaining it: " + err.Error()
@@ -2515,11 +2350,9 @@ func installCertificate(chainPath string, keyPath string, dir string) interface{
 	return true
 }
 
-// finishInstallation puts in place the new chain of dir where a stop of Turbo cut installCertificate between its two
-// renames: the key there is already the new one, and its chain is still fullchain.pem.new. Nothing looked at it, and the
-// site, or the panel, had no HTTPS from the next start until the certificate was issued again: by hand, or once the old
-// chain was due, which may be months away. It reports whether it did, or why it couldn't. Anything else is left as it is:
-// a certificate that can be loaded, and a chain that isn't the one of the key there. It is only for the start, with no
+// finishInstallation puts in place the new chain of dir (fullchain.pem.new) where a stop of Turbo cut
+// installCertificate between its two renames, with the new key already there. It reports whether it did, or why it
+// couldn't. A pair that can be loaded, or a chain of another key, is left as it is. Only for the start, with no
 // installation in progress.
 func finishInstallation(dir string) (bool, error) {
 	chain, key := dir+certFileName, dir+keyFileName
@@ -2535,28 +2368,25 @@ func finishInstallation(dir string) (bool, error) {
 	return true, nil
 }
 
-// acmeAccountRefused reports whether Certbot's output says that the ACME server refused its account (deactivated, or
-// unknown to it).
+// acmeAccountRefused reports whether Certbot's output says that the ACME server doesn't take its account.
 func acmeAccountRefused(output string) bool {
 	lower := strings.ToLower(output)
 	return strings.Contains(lower, "accountdoesnotexist") || strings.Contains(lower, "account is not valid") || strings.Contains(lower, "account has been deactivated")
 }
 
-// acmeAccountsDirName is the folder of the certificates directory where the ACME accounts that Certbot makes are
-// kept, one folder per e-mail, for every site's Certbot folder (copyACMEAccounts). Site names have no "_".
+// acmeAccountsDirName is the folder of the certificates directory with the ACME accounts that sites share, one folder
+// per e-mail. Site names have no "_".
 const acmeAccountsDirName = "_acme-accounts"
 
-// acmeAccountsDir is the folder of the ACME accounts of an e-mail (acmeAccountsDirName): each e-mail keeps its own,
-// as Certbot registers it with the account.
+// acmeAccountsDir is the folder of the ACME accounts of an e-mail, which Certbot registers with them.
 func acmeAccountsDir(email string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(email)))
 	return sitesDir.Get() + putSlash(certificatesDirName) + acmeAccountsDirName + "/" + hex.EncodeToString(sum[:8]) + "/"
 }
 
-// copyACMEAccounts copies the accounts of each ACME server of from (a Certbot "accounts" folder, or the shared one of
-// an e-mail) that to doesn't have: the server's folder whole, only folders and regular files, private (0700, 0600),
-// and put in place at once. Certbot uses an account it finds there instead of making one. What fails is logged, and
-// Certbot makes one, as before.
+// copyACMEAccounts copies the accounts of from for each ACME server that to has none for, each put in place whole:
+// Certbot uses them instead of making new ones. from and to are a Certbot "accounts" folder and the shared one of an
+// e-mail.
 func copyACMEAccounts(from string, to string) {
 	servers, err := os.ReadDir(from)
 	if err != nil {
@@ -2585,8 +2415,8 @@ func copyACMEAccounts(from string, to string) {
 	}
 }
 
-// copyPrivateTree copies the folders and regular files of from to a new folder to, readable only by Turbo: symbolic
-// links and anything else are left out.
+// copyPrivateTree copies the folders and regular files of from (no symbolic links) to a new folder to, readable only by
+// Turbo.
 func copyPrivateTree(from string, to string) error {
 	if err := os.MkdirAll(to, 0700); err != nil {
 		return err

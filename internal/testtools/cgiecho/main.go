@@ -1,24 +1,20 @@
-// Echo CGI: it returns the relevant environment variables and the bytes read from the body.
-// With sleep=<ms> in the query it waits before responding and, if it also carries
-// mark=<path>, creates that file when the wait ends. With header=<line>
-// (repeatable) it writes that header line before Content-Type, and with
-// bigheader=<bytes>, a header line of that size. With after=<ms> it keeps
-// running that long after writing, with its output open. With raw=1 it
-// only writes, as is, the content of the requested script (SCRIPT_FILENAME):
-// any CGI response, headers included; and with again=<n>, n lines more after
-// it, 20 ms apart, or every=<ms>. With done=<path> it creates that file when it
-// gets to its end, after= included. With big=<bytes> it responds with that many
-// bytes, in chunks (a large streaming output, for the tests of the CGIs' output
-// and the manual stability test). With child=<ms> it leaves a child
-// that inherits its output, waits that long and creates the file childmark=<path>;
-// with childstdin=<ms>, one that inherits its input (not its output); with
-// childstderr=<ms>, one that inherits its standard error alone, and writes a line
-// to it before the file. With
-// procstatus=1 it writes the Cap* lines of /proc/self/status (Linux). With
-// env=<NAME,NAME…> it also writes those variables. With stderr=<n> it writes n
-// lines to its standard error, as a PHP with log_errors. With early=1 it writes
-// its headers and a line before it reads its body. With whole=<path> it creates
-// that file when its input ends: it takes what it read for the whole body.
+// Echo CGI: it answers the relevant environment variables and the size of the body it read. Its query changes that:
+//
+//	sleep=<ms>          waits before responding; with mark=<path>, creates that file after the wait
+//	header=<line>       writes that header line before Content-Type (repeatable)
+//	bigheader=<bytes>   writes a header line of that size
+//	after=<ms>          keeps running that long after writing, with its output open
+//	raw=1               only writes the content of the requested script (SCRIPT_FILENAME): any CGI response;
+//	                    with again=<n>, n lines more, every=<ms> (20) apart, and with done=<path>, that file at its end
+//	big=<bytes>         responds with that many bytes, in chunks
+//	child=<ms>          leaves a child that inherits its output, waits that long and creates the file childmark=<path>
+//	childstdin=<ms>     the same, with a child that inherits its input instead
+//	childstderr=<ms>    the same, with one that inherits its standard error, and writes a line to it before the file
+//	procstatus=1        writes the Cap* lines of /proc/self/status (Linux)
+//	env=<NAME,NAME…>    also writes those variables
+//	stderr=<n>          writes n lines to its standard error, as a PHP with log_errors
+//	early=1             writes its headers and a line before it reads its body
+//	whole=<path>        creates that file when its input ends, taking what it read for the whole body
 package main
 
 import (
@@ -34,7 +30,7 @@ import (
 )
 
 func main() {
-	if ms, err := strconv.Atoi(os.Getenv("CGIECHO_CHILD")); err == nil { // The child of child=: it keeps stdout open
+	if ms, err := strconv.Atoi(os.Getenv("CGIECHO_CHILD")); err == nil { // The child of child=, childstdin= or childstderr=
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		if os.Getenv("CGIECHO_CHILDSTDERR") != "" { // On a pipe closed meanwhile, the line ends the process (SIGPIPE)
 			fmt.Fprintln(os.Stderr, "cgiecho: a line of the process that the CGI left")
@@ -45,7 +41,7 @@ func main() {
 		return
 	}
 	q, _ := url.ParseQuery(os.Getenv("QUERY_STRING"))
-	if q.Get("raw") != "" { // The script's file is the whole response
+	if q.Get("raw") != "" {
 		if script, err := os.Open(os.Getenv("SCRIPT_FILENAME")); err == nil {
 			io.Copy(os.Stdout, script)
 			script.Close()
@@ -69,7 +65,7 @@ func main() {
 		}
 		return
 	}
-	if size, err := strconv.Atoi(q.Get("big")); err == nil { // A large answer, written as it goes
+	if size, err := strconv.Atoi(q.Get("big")); err == nil {
 		io.Copy(io.Discard, os.Stdin)
 		fmt.Print("Content-Type: application/octet-stream\r\n\r\n")
 		chunk := []byte(strings.Repeat("x", 32<<10))
@@ -78,31 +74,31 @@ func main() {
 				return // The client went away
 			}
 		}
-		if ms, err := strconv.Atoi(q.Get("after")); err == nil { // And it keeps running, its output open
+		if ms, err := strconv.Atoi(q.Get("after")); err == nil {
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
 		return
 	}
-	if ms := q.Get("child"); ms != "" { // Leaves a child that inherits stdout, sleeps ms and then writes childmark
+	if ms := q.Get("child"); ms != "" {
 		child := exec.Command(os.Args[0])
 		child.Env = append(os.Environ(), "CGIECHO_CHILD="+ms, "CGIECHO_CHILDMARK="+q.Get("childmark"))
 		child.Stdout = os.Stdout
 		child.Start()
 	}
-	if ms := q.Get("childstderr"); ms != "" { // Leaves a child that inherits stderr alone, sleeps ms, writes a line to it and then childmark
+	if ms := q.Get("childstderr"); ms != "" {
 		child := exec.Command(os.Args[0])
 		child.Env = append(os.Environ(), "CGIECHO_CHILD="+ms, "CGIECHO_CHILDMARK="+q.Get("childmark"), "CGIECHO_CHILDSTDERR=1")
 		child.Stderr = os.Stderr
 		child.Start()
 	}
-	if ms := q.Get("childstdin"); ms != "" { // Leaves a child that inherits stdin (not stdout), sleeps ms and then writes childmark
+	if ms := q.Get("childstdin"); ms != "" {
 		child := exec.Command(os.Args[0])
 		child.Env = append(os.Environ(), "CGIECHO_CHILD="+ms, "CGIECHO_CHILDMARK="+q.Get("childmark"))
 		child.Stdin = os.Stdin
 		child.Start()
 	}
 	early := q.Get("early") != ""
-	if early { // Its answer starts before it reads its body
+	if early {
 		fmt.Print("Content-Type: text/plain\r\n\r\nearly\n")
 	}
 	if ms, err := strconv.Atoi(q.Get("sleep")); err == nil {
@@ -122,11 +118,11 @@ func main() {
 	for _, line := range q["header"] {
 		fmt.Print(line + "\r\n")
 	}
-	if size, err := strconv.Atoi(q.Get("bigheader")); err == nil { // One header line of that many bytes
+	if size, err := strconv.Atoi(q.Get("bigheader")); err == nil {
 		fmt.Print("X-Big: " + strings.Repeat("a", max(size-len("X-Big: "), 0)) + "\r\n")
 	}
 	fmt.Print("Content-Type: text/plain\r\n\r\n")
-	if q.Get("procstatus") != "" { // The capabilities the CGI got (Linux)
+	if q.Get("procstatus") != "" {
 		status, _ := os.ReadFile("/proc/self/status")
 		for _, line := range strings.Split(string(status), "\n") {
 			if strings.HasPrefix(line, "Cap") {
@@ -134,7 +130,7 @@ func main() {
 			}
 		}
 	}
-	if n, err := strconv.Atoi(q.Get("stderr")); err == nil { // Lines on the standard error, as a PHP with log_errors
+	if n, err := strconv.Atoi(q.Get("stderr")); err == nil {
 		for i := 0; i < n; i++ {
 			fmt.Fprintf(os.Stderr, "PHP Warning:  Undefined variable $x%d in /site/x.php on line %d\n", i, i)
 		}

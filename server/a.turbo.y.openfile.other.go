@@ -1,7 +1,7 @@
 //go:build !unix
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -29,13 +29,12 @@ import (
 	"syscall"
 )
 
-// siteOpenFlags is how a name of a site is opened to be served. A folder of Windows has no FIFO to wait for (those of
-// Unix: a.turbo.y.openfile.unix.go).
+// siteOpenFlags is how a name of a site is opened to be served. Windows has no FIFO in its folders.
 const siteOpenFlags = os.O_RDONLY
 
-// missingContentErrors are the errors of opening a name of a site that say that it isn't content of it (contentMissing):
-// there is nothing, or a file where the name needs a folder, or Windows takes no such name. Go calls "not found" also that
-// of a network share whose server doesn't answer (ERROR_BAD_NETPATH), which isn't one of them.
+// missingContentErrors are the errors of opening a name of a site that say that there is no content by that name
+// (contentMissing). ERROR_BAD_NETPATH isn't one, though Go calls it "not found": the server of a network share doesn't
+// answer.
 var missingContentErrors = []syscall.Errno{
 	2,              // ERROR_FILE_NOT_FOUND
 	3,              // ERROR_PATH_NOT_FOUND
@@ -43,8 +42,8 @@ var missingContentErrors = []syscall.Errno{
 	161,            // ERROR_BAD_PATHNAME
 	206,            // ERROR_FILENAME_EXCED_RANGE
 	267,            // ERROR_DIRECTORY
-	syscall.EINVAL, // Go's, of a name with a NUL
-	syscall.ELOOP,  // Go's, of a link that leads to itself
+	syscall.EINVAL, // Go's, for a name with a NUL
+	syscall.ELOOP,  // Go's, for a link to itself
 }
 
 const logOpenFlags = 0

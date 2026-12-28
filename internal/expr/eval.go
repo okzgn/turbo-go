@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -23,7 +23,7 @@ For commercial licensing, please visit one of the following:
 package expr
 
 // The evaluation of a compiled expression for a request. Each element is evaluated at most once, and ? : only the
-// branch it takes: the work follows the size of the expression and of the texts, each of them within MaxText.
+// branch it takes: the work follows the size of the expression and of the texts, each within MaxText.
 
 import "strings"
 
@@ -96,7 +96,7 @@ func evaluateText(n *node, r Request) ([]Part, error) {
 		}
 		parts, err := single(urlEncode(value), Clean, "")
 		for i := range parts {
-			parts[i].Encoded = true // Placed as it is in a target: encoded again, "%20" was "%2520"
+			parts[i].Encoded = true // Not encoded again in a target
 		}
 		return parts, err
 	case opLower, opUpper:
@@ -111,7 +111,7 @@ func evaluateText(n *node, r Request) ([]Part, error) {
 			} else {
 				part.Text = asciiUpper(part.Text)
 			}
-			changed[i] = part // With its name and whether urlencode made it: a rewrite places them by those, in any capitals
+			changed[i] = part // With its Name and its Encoded
 		}
 		return changed, nil
 	}
@@ -300,8 +300,8 @@ func urlEncode(value string) string {
 	return encoded.String()
 }
 
-// asciiLower and asciiUpper change only the letters of ASCII, byte by byte: every other byte stays, also where the
-// text isn't UTF-8 (strings.Map would turn those into U+FFFD).
+// asciiLower and asciiUpper change only the letters of ASCII: every other byte stays, where strings.Map would turn
+// those that aren't UTF-8 into U+FFFD.
 func asciiLower(value string) string { return asciiCase(value, 'A', 'a') }
 
 func asciiUpper(value string) string { return asciiCase(value, 'a', 'A') }

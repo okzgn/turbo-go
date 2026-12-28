@@ -1,7 +1,5 @@
 package server
 
-// Review of v2.5.5: what the answer of a file carries.
-
 import (
 	"crypto/tls"
 	"io"
@@ -16,10 +14,10 @@ import (
 
 // r255KeepingHeaders are headers of a site that say how long its answers are to be kept, or how to take their body.
 var r255KeepingHeaders = map[string]string{
-	"Cache-Control":             "=EXT in ['css', 'html'] ? 'public, max-age=3600' : 'no-cache'", // Computed for each request
+	"Cache-Control":             "=EXT in ['css', 'html'] ? 'public, max-age=3600' : 'no-cache'",
 	"Expires":                   "Thu, 31 Dec 2037 23:55:55 GMT",
 	"CDN-Cache-Control":         "max-age=3600",
-	"ExampleCDN-Cache-Control":  "max-age=3600", // Of one CDN, by its name
+	"ExampleCDN-Cache-Control":  "max-age=3600", // Of one CDN
 	"Surrogate-Control":         "max-age=3600",
 	"X-Accel-Expires":           "3600",
 	"Content-Disposition":       "inline",
@@ -27,7 +25,7 @@ var r255KeepingHeaders = map[string]string{
 	"X-Example-Of-Another-Kind": "1",
 }
 
-// r255CheckKeeping checks which of r255KeepingHeaders an answer carries: all of them, or only those that an error keeps.
+// r255CheckKeeping checks which of r255KeepingHeaders an answer carries: all, or only those that an error keeps.
 func r255CheckKeeping(t *testing.T, what string, header http.Header, all bool) {
 	t.Helper()
 	for name := range r255KeepingHeaders {
@@ -45,8 +43,8 @@ func r255CheckKeeping(t *testing.T, what string, header http.Header, all bool) {
 	}
 }
 
-// r255FilesSite leaves localhost with files that are served in each of the ways there are (as they are, by their
-// precompressed copy, and an index.html that isn't the index of its folder by its name), and r255KeepingHeaders.
+// r255FilesSite leaves localhost with r255KeepingHeaders and files served in each way: as they are, by their compressed
+// copy, and an index.html that isn't the index of its folder.
 func r255FilesSite(t *testing.T) {
 	t.Helper()
 	dir := initForTest(t)
@@ -70,10 +68,9 @@ func r255FilesSite(t *testing.T) {
 	addSiteHeaders(t, r255KeepingHeaders)
 }
 
-// M2: an error of a file went out with the headers of its site that say how long to keep the file. A request with
-// "If-Match: "x"", which anyone can make, was answered with an empty 412 that carried them all, and a cache in front of
-// Turbo could keep it in the place of the file, for every visitor; a range outside the file, with a 416 that carried
-// those that Go doesn't take out. The answers that are the file, or that say that it hasn't changed, carry them.
+// An error of a file, as the 412 of a false "If-Match" or the 416 of a range outside it, doesn't carry the headers of
+// the site that say how long to keep it: a cache would give it to every visitor in place of the file. The file, and the
+// answers that say that it hasn't changed, do.
 func TestR255_M2_AnErrorOfAFileIsNotToBeKept(t *testing.T) {
 	r255FilesSite(t)
 	base := startServer(t)
@@ -143,8 +140,7 @@ func TestR255_M2_AnErrorOfAFileIsNotToBeKept(t *testing.T) {
 	}
 }
 
-// M2: neither is an error page of Turbo in the place of a script's answer: it did without those headers already, but not
-// without those that name one CDN.
+// Neither does an error page of Turbo in place of a script's answer.
 func TestR255_M2_AnErrorPageOfAScriptIsNotToBeKept(t *testing.T) {
 	r255FilesSite(t)
 	dir := sitesDir.Get()

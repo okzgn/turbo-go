@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// loadConfig writes turbo.config in dir and forces it to be read.
+// loadConfig writes turbo.config in dir and has it read.
 func loadConfig(t *testing.T, dir, cfg string) {
 	t.Helper()
 	if err := os.WriteFile(dir+"turbo.config", []byte(cfg), 0600); err != nil {
@@ -36,9 +36,8 @@ func savedConfig(t *testing.T, dir string) map[string]map[string]interface{} {
 	return raw
 }
 
-// A turbo.config of v2.3.rc3 (schema 1, without "^") loads with CIL and
-// CIS migrated to milliseconds; saving creates turbo.config.v1.bak with the
-// original and writes "^"; the saved file isn't migrated again.
+// A turbo.config of schema 1 (without "^") loads with CIL and CIS migrated to milliseconds; saving creates
+// turbo.config.v1.bak with the original and writes "^", and the saved file isn't migrated again.
 func TestC_ConfigMigrationV1(t *testing.T) {
 	dir := initForTest(t)
 	orig, err := os.ReadFile("testdata/config/v1-example.json")
@@ -63,7 +62,7 @@ func TestC_ConfigMigrationV1(t *testing.T) {
 		t.Errorf("CII = %d; expected 100", serverRequestLimits.CII.Load())
 	}
 
-	ok := saveDefaultConfig() // Takes the locks itself (T20)
+	ok := saveDefaultConfig()
 	if !ok {
 		t.Fatal("could not save")
 	}
@@ -116,9 +115,8 @@ func TestC_ConfigFutureSchema(t *testing.T) {
 	}
 }
 
-// §5.1, #58 (review of T1.7): when the minimal turbo.config with M is left in
-// the startup directory, the original is first copied to
-// turbo.config.v<schema>.bak; a pointer already written isn't copied again.
+// When the minimal turbo.config with M is left in the startup directory, the original is first copied to
+// turbo.config.v<schema>.bak; a pointer already written isn't copied again (§5.1).
 func TestC_SitesDirPointerBackup(t *testing.T) {
 	start := initForTest(t)
 	original := `{"localhost":{"":{}},".":{"CIL":"1000"}}`
@@ -148,8 +146,7 @@ func TestC_SitesDirPointerBackup(t *testing.T) {
 	}
 }
 
-// T44 (N61): the turbo.config example, now in testdata (git ignores it at the
-// root), is still a valid file of the current schema.
+// The turbo.config example in testdata is a valid file of the current schema.
 func TestN61_ExampleConfigValid(t *testing.T) {
 	config, err := parseSiteConfig("testdata/config/v2-example.json")
 	if err != nil {

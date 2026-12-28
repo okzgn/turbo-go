@@ -1,8 +1,6 @@
 package server
 
-// A7 (H8, D3): the panel is kept apart from the sites with a dedicated host in
-// PA. PA's hosts and networks combine with AND; PA doesn't accept a host that
-// serves a site, and a new site, subdomain or alias can't serve PA's host.
+// The panel is kept apart from the sites with a dedicated host in PA, whose hosts and networks combine with AND.
 
 import (
 	"bytes"
@@ -52,8 +50,7 @@ func captureLog(t *testing.T) *syncBuffer {
 	return logBuffer
 }
 
-// H8: with hosts and networks in PA, both are required: from an allowed
-// network, the panel doesn't answer on a site's host.
+// With hosts and networks in PA, both are required: from an allowed network, the panel doesn't answer on a site's host.
 func TestA7_HostsAndNetworksBothRequired(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -77,8 +74,7 @@ func TestA7_HostsAndNetworksBothRequired(t *testing.T) {
 	}
 }
 
-// H8, D3: setPA rejects a host that serves a site; with a dedicated host, the
-// panel stops answering on the sites' hosts.
+// setPA rejects a host that serves a site; with a dedicated host, the panel stops answering on the sites' hosts.
 func TestA7_SetPARejectsSiteHost(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -101,8 +97,8 @@ func TestA7_SetPARejectsSiteHost(t *testing.T) {
 	}
 }
 
-// D3: with PA=panel.test,www.localhost, no new site, wildcard, subdomain or
-// alias can serve those hosts; what is rejected leaves no folders.
+// With PA=panel.test,www.localhost, no new site, wildcard, subdomain or alias can serve those hosts; what is rejected
+// leaves no folders.
 func TestA7_SitesCannotServePanelHost(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -112,7 +108,7 @@ func TestA7_SitesCannotServePanelHost(t *testing.T) {
 	if !ok {
 		t.Fatalf("PA: %q", msg)
 	}
-	tok := panelToken(t, base, "panel.test") // login() uses Host localhost, where PA no longer lets the panel answer
+	tok := panelToken(t, base, "panel.test") // login() uses Host localhost, where the panel doesn't answer with this PA
 	req := func(path string) (int, string) { return postHost(t, base, "panel.test", path, tok) }
 	for _, c := range []struct{ path, folder string }{
 		{"/admin:inside:addSite?s=panel.test", "panel.test"},
@@ -154,9 +150,8 @@ func panelToken(t *testing.T, base, hostName string) string {
 	return string(b[2:])
 }
 
-// D3: a turbo.config with a PA that clashes with a site loads all the same
-// (the configuration isn't broken), with a warning; and with an empty PA there
-// is a warning that the panel shares its origin with the sites.
+// A turbo.config with a PA that clashes with a site loads all the same, with a warning; and with an empty PA there is a
+// warning that the panel shares its origin with the sites.
 func TestA7_ConfigWarnings(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -173,8 +168,7 @@ func TestA7_ConfigWarnings(t *testing.T) {
 	}
 }
 
-// H61: a site that appears on disk and serves the panel host is activated, as
-// from turbo.config, but with the warning that it shares the origin.
+// A site that appears on disk and serves the panel host is activated, with the warning that it shares the origin.
 func TestH61_DiskSiteServingPanelHostWarns(t *testing.T) {
 	dir := initForTest(t)
 	globalMutex.Lock()
@@ -192,9 +186,8 @@ func TestH61_DiskSiteServingPanelHostWarns(t *testing.T) {
 	}
 }
 
-// N89: an error template is HTML that the panel's session can set without the password. On the panel's origin
-// (its paths, and every path of its own host) it must not run scripts: there, everything but the panel's own
-// pages carries a Content-Security-Policy without scripts. The panel's pages keep theirs.
+// An error template may be HTML. On the panel's origin (its paths, and every path of its own host) it must not run
+// scripts: everything there but the panel's own pages carries a Content-Security-Policy without scripts.
 func TestN89_ErrorTemplateWithoutScriptsOnPanelOrigin(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -236,11 +229,9 @@ func TestN89_ErrorTemplateWithoutScriptsOnPanelOrigin(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, M1: the errors that the fork answers before Turbo's handler (a URI or headers too long, a
-// malformed request, an unknown Transfer-Encoding, a plain HTTP request to the TLS port; over HTTP/1 and over
-// HTTP/2) carry a Content-Security-Policy without scripts too. Their host may be the panel's, and the error
-// template, which the panel's session can set without the password, may be HTML: before, its scripts ran on the
-// panel's origin, which N89 only covered for the errors of Turbo's handler.
+// The errors that the fork answers before Turbo's handler (a URI or headers too long, a malformed request, an unknown
+// Transfer-Encoding, a plain HTTP request to the TLS port; over HTTP/1 and over HTTP/2) carry a Content-Security-Policy
+// without scripts too, as their host may be the panel's.
 func TestRM1_ErrorsBeforeHandlerWithoutScripts(t *testing.T) {
 	initForTest(t)
 	withLimit(t, &customNetHttp.TurboMaxURILength, 40)
@@ -252,7 +243,7 @@ func TestRM1_ErrorsBeforeHandlerWithoutScripts(t *testing.T) {
 	if !ok {
 		t.Fatal(msg)
 	}
-	withoutScripts := func(what string, policy string) { // Nor, with sandbox, a meta refresh, forms or windows (R6-06)
+	withoutScripts := func(what string, policy string) { // Nor, with sandbox, a meta refresh, forms or windows
 		t.Helper()
 		if !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "script-src") || !strings.HasSuffix(policy, "; sandbox") {
 			t.Errorf("%s: Content-Security-Policy %q; expected one that allows no scripts, sandboxed", what, policy)
@@ -289,7 +280,7 @@ func TestRM1_ErrorsBeforeHandlerWithoutScripts(t *testing.T) {
 	} else {
 		withoutScripts("HTTP/2, headers too long", fields["content-security-policy"])
 	}
-	for _, c := range []struct{ what, name, value, status string }{ // R2-07
+	for _, c := range []struct{ what, name, value, status string }{
 		{"te other than trailers", "te", "gzip", "400"},
 	} {
 		h = dialH2(t, tlsAddr)
@@ -301,8 +292,8 @@ func TestRM1_ErrorsBeforeHandlerWithoutScripts(t *testing.T) {
 	}
 }
 
-// Production review, M-02: an error page never runs scripts, on any host. With PA empty (the default) the panel shares
-// its origin with the sites, and a template with a script would run there and reach the panel.
+// An error page never runs scripts, on any host: with PA empty (the default) the panel shares its origin with the
+// sites, and the script of a template would reach it.
 func TestRP_M02_ErrorTemplatesWithoutScriptsOnAnyHost(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -322,8 +313,8 @@ func TestRP_M02_ErrorTemplatesWithoutScriptsOnAnyHost(t *testing.T) {
 	}
 }
 
-// R6 V-02: a host that an alias of a wildcard subdomain serves is a host that serves a site: it can't be the
-// panel's. The target of an alias is a site key ("*.example.com"), which servingSite read as a Host and refused.
+// A host that an alias of a wildcard subdomain ("*.example.com") serves is a host that serves a site: it can't be the
+// panel's.
 func TestR6_V02_PanelHostServedThroughAWildcardAlias(t *testing.T) {
 	dir := initForTest(t)
 	os.MkdirAll(dir+"example.com/@", 0755)

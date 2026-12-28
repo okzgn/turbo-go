@@ -1,9 +1,5 @@
 package server
 
-// Review of 6046dbe (R6), 7.6: the periodic work of Main() (the renewal of certificates, the reload, the cleanup) is
-// a function that takes its ticks, so that a test can give them. It was a loop inside Main(), which no test could
-// run: what each tick did was tested, and that the tick did it was not.
-
 import (
 	"os"
 	"strings"
@@ -12,7 +8,8 @@ import (
 	"time"
 )
 
-// R6 7.6: each tick does its work, one after another, and a signal stops the servers and ends the loop.
+// The periodic work of Main() (the renewal of certificates, the reload, the cleanup): each tick does its work, one
+// after another, and a signal stops the servers and ends the loop.
 func TestR6_M76_MaintenanceDoesTheWorkOfEachTick(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -98,8 +95,8 @@ func TestR6_M76_MaintenanceDoesTheWorkOfEachTick(t *testing.T) {
 	}
 }
 
-// R6 7.6: a variable of Turbo that a test changes and doesn't put back is noticed, by its name, and put back: a
-// function replaced, and a wait moved. The ones changed before the call that looks aren't that call's to judge.
+// A variable of Turbo that a test changes and doesn't put back is noticed, by its name, and put back. The ones changed
+// before the call that looks aren't that call's to judge.
 func TestR6_M76_AHookLeftChangedIsNoticed(t *testing.T) {
 	if left := restoreTestHooks(nil); len(left) != 0 {
 		t.Fatalf("changed before this test: %v", left)

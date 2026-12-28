@@ -1,7 +1,5 @@
 package server
 
-// Review of 6046dbe (R6): the panel's credentials, sessions, uploads and what the session alone may do.
-
 import (
 	"crypto/tls"
 	"net/url"
@@ -14,8 +12,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// R6 P-01: while TURBO_PASSWORD or TURBO_USER set the credential, setP and setU are refused. They answered "changed",
-// the new one was saved, and the next start brought the one of the environment back.
+// While TURBO_PASSWORD or TURBO_USER set the credential, setP and setU are refused: the next start would bring the one
+// of the environment back.
 func TestR6_P01_CredentialsOfTheEnvironmentAreNotChanged(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -41,7 +39,7 @@ func TestR6_P01_CredentialsOfTheEnvironmentAreNotChanged(t *testing.T) {
 	}
 }
 
-// R6 P-09: a subdomain can't be called as the certificate files of its site, whose folder would take their place.
+// A subdomain can't be called as the certificate files of its site, whose place its folder would take.
 func TestR6_P09_SubdomainNamedAsACertificateFile(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -66,8 +64,8 @@ func TestR6_P09_SubdomainNamedAsACertificateFile(t *testing.T) {
 	}
 }
 
-// R6 P-10: the message of a turbo.config that is broken at its "P" or "PH" never shows their value, also when the
-// colon is missing or the key isn't written as JSON asks.
+// The message of a turbo.config that is broken at its "P" or "PH" never shows their value, also when the colon is
+// missing or the key isn't written as JSON asks.
 func TestR6_P10_PasswordHiddenInABrokenKey(t *testing.T) {
 	dir := t.TempDir() + "/"
 	for _, content := range []string{
@@ -95,8 +93,7 @@ func TestR6_P10_PasswordHiddenInABrokenKey(t *testing.T) {
 	}
 }
 
-// R6 P-11: the cookie of HTTP, which has no Secure, is no session over TLS; the one of TLS is, and by HTTP nothing
-// changes.
+// The cookie of HTTP, which has no Secure, is no session over TLS; the one of TLS is.
 func TestR6_P11_PlainCookieIsNoSessionOverTLS(t *testing.T) {
 	initForTest(t)
 	const ip = "127.0.0.1"
@@ -132,7 +129,7 @@ func TestR6_P11_PlainCookieIsNoSessionOverTLS(t *testing.T) {
 	}
 }
 
-// R6 V-03: a fixed replacement can't be replaced by writing its character with blanks around it.
+// A fixed replacement can't be replaced by writing its character with blanks around it.
 func TestR6_V03_FixedReplacementWithBlanks(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -150,8 +147,7 @@ func TestR6_V03_FixedReplacementWithBlanks(t *testing.T) {
 	}
 }
 
-// R6 P-14: an uploaded file whose name has control characters or isn't valid UTF-8 is discarded: no request could
-// ever name it.
+// An uploaded file whose name has control characters or isn't valid UTF-8 is discarded: no request could ever name it.
 func TestR6_P14_UploadedNamesThatCanNotBeServed(t *testing.T) {
 	for name, accepted := range map[string]bool{
 		"site/a b.txt":      true,
@@ -167,9 +163,9 @@ func TestR6_P14_UploadedNamesThatCanNotBeServed(t *testing.T) {
 	}
 }
 
-// R6 P-03: what takes a site down or sends its visitors away needs the current password, not the session alone: a
-// rewrite to another address, denying an IP, and turning a site's HTTPS off. What stays inside the site, or only
-// restores, still needs only the session.
+// What takes a site down or sends its visitors away needs the current password, not the session alone: a rewrite to
+// another address, denying an IP, and turning a site's HTTPS off. What stays inside the site, or only restores, needs
+// only the session.
 func TestR6_P03_ActionsThatNeedTheCurrentPassword(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -211,7 +207,7 @@ func TestR6_P03_ActionsThatNeedTheCurrentPassword(t *testing.T) {
 			t.Errorf("%s with the current password: %d %q; expected 200", name, code, body)
 		}
 	}
-	// With the session alone, as before: a rewrite inside the site, and what gives back what those take
+	// With the session alone: a rewrite inside the site, and what gives back what those take
 	for name, path := range map[string]string{
 		"a rewrite inside the site": "/admin:inside:addRewrite?" + url.Values{"s": {"localhost"}, "d": {""}, "a": {"/old"}, "b": {"/new.html"}}.Encode(),
 		"turning HTTPS on":          "/admin:inside:cfgS?" + with(site, "a", "1"),
@@ -224,8 +220,8 @@ func TestR6_P03_ActionsThatNeedTheCurrentPassword(t *testing.T) {
 	}
 }
 
-// R6 P-03: the target of a rewrite is read for the password as its validator reads it, with the character
-// replacements undone: one that only spells "https://" once they are undone is a rewrite to another address too.
+// To know whether a rewrite needs the password, its target is read with the character replacements undone: one may
+// spell "https://" only then.
 func TestR6_P03_ExternalRewriteThroughAReplacement(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -245,9 +241,9 @@ func TestR6_P03_ExternalRewriteThroughAReplacement(t *testing.T) {
 	}
 }
 
-// V2.5 review S-1: the value of cfgS is read as the panel sends it, 0 or 1: any other way of writing 0 ("00", "-0",
-// "+0") is refused, with or without the current password, instead of taking a site's HTTPS off as 0 does, which needs
-// the password. turbo.config keeps any integer (older versions saved an index). cfgC deletes only with "0" as it is.
+// The value of cfgS is 0 or 1: any other way of writing 0 ("00", "-0", "+0") is refused, with or without the password,
+// as it would take a site's HTTPS off without asking for it. turbo.config accepts any integer (older versions saved an
+// index). cfgC deletes only with "0" as it is.
 func TestV25R_S1_OffOnlyWithZeroAsThePanelWritesIt(t *testing.T) {
 	dir := initForTest(t)
 	writeTestCertificate(t, dir+"localhost/", time.Hour, "localhost")
@@ -293,7 +289,7 @@ func TestV25R_S1_OffOnlyWithZeroAsThePanelWritesIt(t *testing.T) {
 	if _, err := os.Stat(dir + "localhost/" + certFileName); err != nil {
 		t.Errorf("the certificate's files: %v", err)
 	}
-	// 0 as the panel writes it still turns HTTPS off with the password, and 1 back on
+	// 0 turns HTTPS off with the password, and 1 back on
 	if code, body, _ := post(base, "/admin:inside:cfgS?"+with(site, "a", "0", "b", "Admin"), tok); code != 200 {
 		t.Errorf("cfgS a=0 with the password: %d %q", code, body)
 	}

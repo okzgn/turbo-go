@@ -1,7 +1,5 @@
 package server
 
-// Blocking caused by slow responses, and performance (#5, #6, #63, #64).
-
 import (
 	"bytes"
 	"fmt"
@@ -17,8 +15,8 @@ import (
 	"time"
 )
 
-// slowDownload opens a large download and reads it very slowly, keeping the
-// response in progress. It returns a channel that is closed when it ends.
+// slowDownload opens a large download and reads it very slowly, keeping the response in progress. It returns a channel
+// that is closed when it ends.
 func slowDownload(t *testing.T, base string) <-chan struct{} {
 	t.Helper()
 	conn, err := net.Dial("tcp", base[len("http://"):])
@@ -43,8 +41,7 @@ func slowDownload(t *testing.T, base string) <-chan struct{} {
 	return done
 }
 
-// #6, #63: without turbo.visits, a client that downloads slowly must not leave
-// the others without a response.
+// Without turbo.visits, a client that downloads slowly must not leave the others without a response.
 func TestP06_SlowDownloadBlocks(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/big.bin", bytes.Repeat([]byte("x"), 64<<20), 0644)
@@ -57,8 +54,7 @@ func TestP06_SlowDownloadBlocks(t *testing.T) {
 	}
 }
 
-// #5: with a panel change pending, a normal GET must not wait for the slow
-// download either.
+// With a panel change pending, a normal GET must not wait for the slow download either.
 func TestP05_SlowDownloadWithVisits(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
@@ -117,17 +113,16 @@ func load(url, host string, conc int, d time.Duration) (float64, time.Duration) 
 	return float64(ok) / d.Seconds(), p99
 }
 
-// #6, #64: without turbo.visits, Turbo must be as fast as with it, or faster.
-// The stdlib reference is logged too.
+// Without turbo.visits, Turbo must be as fast as with it, or faster. The stdlib reference is logged too.
 func TestP06_Throughput(t *testing.T) {
 	if testing.Short() || raceEnabled || runtime.NumCPU() < 4 {
 		t.Skip("performance measurement: not measured with -short, -race or fewer than 4 CPUs")
 	}
 	dir := initForTest(t)
-	serverRequestLimits.CII.Store(1 << 40) // high, so as not to measure the limiter
+	serverRequestLimits.CII.Store(1 << 40) // So as not to measure the limiter
 	os.WriteFile(dir+"localhost/@/hello.txt", []byte("hello"), 0644)
 	base := startServer(t)
-	load(base+"/hello.txt", "localhost", 32, 2*time.Second) // warmup: the first, cold measurement comes out slower
+	load(base+"/hello.txt", "localhost", 32, 2*time.Second) // A cold first measurement comes out slower
 	rps, p99 := load(base+"/hello.txt", "localhost", 32, 4*time.Second)
 	t.Logf("Turbo without turbo.visits: %.0f req/s, p99 %v", rps, p99)
 	os.WriteFile(dir+"turbo.visits", nil, 0644)
@@ -149,8 +144,6 @@ func TestP06_Throughput(t *testing.T) {
 	}
 }
 
-// BenchmarkServeStatic measures serving a small file, to detect performance
-// regressions.
 func BenchmarkServeStatic(b *testing.B) {
 	dir := initForTest(b)
 	serverRequestLimits.CII.Store(1 << 40)

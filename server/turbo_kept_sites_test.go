@@ -1,13 +1,8 @@
 package server
 
-// V4, V5 and V12 (production review of 775a809): what Turbo keeps of a site without its folder.
-// - V4: creating such a site, or subdomain, from the panel is refused. With the session alone, it dropped what was
-//   kept of it, and its folder came back with the defaults, its scripts served as text.
-// - V5: deleting it from "Sites without their folder" forgets what is kept of that one entry and deletes no folder:
-//   it ran RemoveAll on its folder, which may be there (only its @ missing), with the content of its subdomains, its
-//   certificates and anything outside @.
-// - V12: delSite waits for a reload in progress, which could bring the site back with the defaults afterwards.
-// Since the external review of v2.5.2 (GGCH H-14), a site without its @ goes alone: its subdomains are still served.
+// What Turbo keeps of a site without its folder. Creating such a site, or subdomain, from the panel is refused: its
+// folder would come back with the defaults, its scripts served as text. Deleting it from "Sites without their folder"
+// forgets that one entry and deletes no folder. A site without its @ goes alone: its subdomains are still served.
 
 import (
 	"io/fs"
@@ -20,7 +15,7 @@ import (
 
 // keptSitesSetup gives localhost its settings (configureLocalhost) and a subdomain www with a preprocessor for "cgi"
 // and a script, and then takes away the @ of localhost (a deploy in progress): localhost is kept without its folder,
-// and www, whose own folder is intact, is still served.
+// and www is still served.
 func keptSitesSetup(t *testing.T) (dir, base, tok string) {
 	t.Helper()
 	dir = initForTest(t)
@@ -143,8 +138,8 @@ func TestRP2_V5_ForgettingKeptSiteDeletesNoFolder(t *testing.T) {
 	if code, _, _ := post(base, "/admin:inside:delSite?s=localhost&d=&b=wrong-password", tok); code == 200 {
 		t.Error("delSite without the current password answered 200")
 	}
-	// While its folder is there (only its @ is missing), the settings stay: forgotten, the folder would come back as a
-	// new site with the defaults, its scripts served as text.
+	// While its folder is there (only its @ is missing), the settings stay: without them the folder would come back as
+	// a new site with the defaults, its scripts served as text.
 	code, body, err := post(base, "/admin:inside:delSite?s=localhost&d=&b=Admin", tok)
 	if err != nil || code != 400 || !strings.Contains(body, "still has its folder") {
 		t.Errorf("forgetting localhost while its folder is there: %d %q %v; expected 400", code, body, err)
@@ -152,8 +147,8 @@ func TestRP2_V5_ForgettingKeptSiteDeletesNoFolder(t *testing.T) {
 	if root, _, wwwActive := listed(); !root || !wwwActive {
 		t.Fatalf("after the refusal: kept localhost %v, www active %v; expected both", root, wwwActive)
 	}
-	// The folder of localhost goes (moved out of the sites directory): forgetting localhost forgets www too, whose
-	// folder went with it, and deletes nothing.
+	// The folder of localhost is moved out of the sites directory: forgetting localhost forgets www too, whose folder
+	// went with it, and deletes nothing.
 	away := t.TempDir() + "/localhost"
 	if err := os.Rename(dir+"localhost", away); err != nil {
 		t.Fatal(err)
@@ -206,7 +201,7 @@ func TestRP2_V5_ForgettingKeptSubdomain(t *testing.T) {
 }
 
 // A site kept without its folder isn't forgotten while its folder can't be looked at (permissions, I/O): it may be
-// there. Its settings stay until it can.
+// there.
 func TestRP2_V5_ForgettingNeedsAFolderThatCanBeLookedAt(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -236,8 +231,8 @@ func TestRP2_V5_ForgettingNeedsAFolderThatCanBeLookedAt(t *testing.T) {
 	}
 }
 
-// V12: a reload that has looked at the disk, and is about to activate the sites it found, is waited for by delSite:
-// otherwise it brought the site back, with the defaults, after delSite had deleted it.
+// delSite waits for a reload that has looked at the disk and is about to activate the sites it found, which would bring
+// the site back with the defaults.
 func TestRP2_V12_DelSiteWaitsForReload(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -286,8 +281,8 @@ func TestRP2_V12_DelSiteWaitsForReload(t *testing.T) {
 	}
 }
 
-// V12, after the independent review: the folder of a deleted site is put aside while the reloads are held, and
-// removed once they aren't: deleting a large site held every reload, and Turbo's stop, for as long as it took.
+// The folder of a deleted site is put aside while the reloads are held, and removed once they aren't: a large one would
+// hold every reload, and Turbo's stop, for as long as it took.
 func TestRP2_V12_FolderRemovedWithoutHoldingReloads(t *testing.T) {
 	dir := initForTest(t)
 	if err := os.MkdirAll(dir+"other.test/@", 0755); err != nil {
@@ -308,7 +303,7 @@ func TestRP2_V12_FolderRemovedWithoutHoldingReloads(t *testing.T) {
 	if fileExists(dir+"other.test") || !fileExists(moved+"/@/index.html") {
 		t.Errorf("the folder of other.test: still there %v, put aside %v", fileExists(dir+"other.test"), fileExists(moved+"/@/index.html"))
 	}
-	updateSettings(true) // A look at the disk doesn't take the folder put aside for a site
+	updateSettings(true) // A reload doesn't take the folder put aside for a site
 	globalMutex.RLock()
 	for name := range sitesMap {
 		if strings.Contains(name, "turbo-deleted") {

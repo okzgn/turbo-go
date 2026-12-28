@@ -1,9 +1,8 @@
 package server
 
-// T28 (I17, D28 (a)): addPreprocessor, hardUpload, delSite and cfgC a=0 ask
-// for the current password besides the session (in c for addPreprocessor,
-// whose b is the executable; in b for the others). Without it, 400; wrong, it
-// counts for the session, which the fifth closes.
+// addPreprocessor, hardUpload, delSite and cfgC a=0 ask for the current password besides the session (in c for
+// addPreprocessor, whose b is the executable; in b for the others). Without it, 400; wrong, it counts for the session,
+// which the fifth closes.
 
 import (
 	"bytes"
@@ -70,7 +69,7 @@ func TestI17_DangerousActionsNeedPassword(t *testing.T) {
 			t.Errorf("%s without a password: %d; expected 400", action.name, code)
 		}
 	}
-	for i := 0; i < loginMaxFailures; i++ { // Five wrong ones: the session is closed, and the IP isn't blocked (V14)
+	for i := 0; i < loginMaxFailures; i++ { // Five wrong ones: the session is closed, and the IP isn't blocked
 		action := actions[i%len(actions)]
 		send(action.name, action.path, action.passed, "Bad")
 	}
@@ -84,7 +83,7 @@ func TestI17_DangerousActionsNeedPassword(t *testing.T) {
 	}
 	tok = login(t, base)
 	for _, action := range actions[:3] {
-		// cfgC a=0 answers 400 "No certificate" here: what matters is that the reason is no longer the password
+		// cfgC a=0 answers 400 "No certificate" here
 		if code := send(action.name, action.path, action.passed, "Admin"); code == 400 && action.name != "cfgC a=0" {
 			t.Errorf("%s with the password: 400", action.name)
 		}
@@ -100,8 +99,7 @@ func TestI17_DangerousActionsNeedPassword(t *testing.T) {
 	}
 }
 
-// The current password of the dangerous actions is used as it arrives, like
-// that of the settings: a password with a replacement token ("-.-") works the
+// The current password of the dangerous actions is used as it arrives: one with a replacement token ("-.-") works the
 // same in addPreprocessor (c), cfgC a=0 and delSite (b).
 func TestI17_DangerousActionsPasswordKeepsTokens(t *testing.T) {
 	initForTest(t)
@@ -123,8 +121,7 @@ func TestI17_DangerousActionsPasswordKeepsTokens(t *testing.T) {
 	}
 }
 
-// Deleting the panel certificate (cfgPC a=0) is like deleting a site's
-// (cfgC a=0): it asks for the current password in b, used as it arrives.
+// Deleting the panel certificate (cfgPC a=0) asks for the current password in b, used as it arrives.
 func TestI17_PanelCertificateDeleteNeedsPassword(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -135,15 +132,14 @@ func TestI17_PanelCertificateDeleteNeedsPassword(t *testing.T) {
 	if code, body, _ := post(base, "/admin:inside:cfgPC?a=0&b=Bad", tok); code != 400 || !strings.Contains(body, "Wrong current password") {
 		t.Errorf("cfgPC a=0 with a wrong password: %d %q", code, body)
 	}
-	// With the password, the reason is no longer the password: without a certificate, "No panel certificate"
+	// With the password, the reason is another one: without a certificate, "No panel certificate"
 	if code, body, _ := post(base, "/admin:inside:cfgPC?a=0&b=Admin", tok); code == 429 || strings.Contains(body, "assword") {
 		t.Errorf("cfgPC a=0 with the password: %d %q", code, body)
 	}
 }
 
-// N96: without its preprocessor, an extension's files are served as text, their source included (the keys of a
-// database, for example). Deleting one needs the current password (b), as adding one: without it, 400; wrong,
-// it counts for the session and the preprocessor stays.
+// Without its preprocessor, an extension's files are served as text, their source included. Deleting one needs the
+// current password (b), as adding one: without it, 400; wrong, it counts for the session and the preprocessor stays.
 func TestN96_DeletePreprocessorNeedsPassword(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)

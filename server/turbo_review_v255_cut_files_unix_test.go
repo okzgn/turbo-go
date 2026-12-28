@@ -2,8 +2,7 @@
 
 package server
 
-// The tests of I30 of the review of v2.5.5 with a file of the system that opens and can't be read: the speed of a network
-// interface that has none (Linux).
+// A file of the system that opens and can't be read: the speed of a network interface that has none (Linux).
 
 import (
 	"os"
@@ -27,7 +26,7 @@ func r255Speed(t *testing.T) {
 	}
 }
 
-// I30: it gets 503, as one that doesn't open, whatever the system says of why, with any protocol.
+// It gets a 503 with any protocol, whatever the system says of why.
 func TestR255_I30_AFileOfTheSystemThatCantBeRead(t *testing.T) {
 	r255Speed(t)
 	c := r255ContentsSite(t)
@@ -54,8 +53,8 @@ func TestR255_I30_AFileOfTheSystemThatCantBeRead(t *testing.T) {
 	}
 }
 
-// I30: the same for the challenge of the certificate of the panel, also when what the system says is, of opening a file, that
-// there is none.
+// So does the challenge of the panel's certificate, also when the error is the one that opening gives for a missing
+// file.
 func TestR255_I30_AChallengeThatCantBeRead(t *testing.T) {
 	r255Speed(t)
 	c := r255ContentsSite(t)

@@ -1,8 +1,5 @@
 package server
 
-// The tests of the findings about the engine of the review of v2.5 (_revision/INFORME_REVISION_4cb626c.md, block 4):
-// each failed before its fix.
-
 import (
 	"net/http"
 	"net/url"
@@ -39,9 +36,9 @@ func v25ReviewHead(t *testing.T, base string, path string) (int, http.Header) {
 	return response.StatusCode, response.Header
 }
 
-// V2.5 review E-5: an error page of Turbo goes without the site's headers that describe how to keep or decode a body
-// (a 504 kept an hour in the caches in front, with the site's Cache-Control); its other headers, the security ones
-// among them, stay, and a script's own error keeps them all.
+// An error page of Turbo goes without the site's headers that describe how to keep or decode a body (a cache would keep
+// a 504 as the site's Cache-Control says); its other headers, the security ones among them, stay, and a script's own
+// error keeps them all.
 func TestV25R_E5_TurbosErrorsWithoutTheSitesCaching(t *testing.T) {
 	_, base := v25ReviewSiteWithCGI(t)
 	addSiteHeaders(t, map[string]string{"Cache-Control": "public, max-age=3600", "X-Frame-Options": "DENY"})
@@ -57,8 +54,8 @@ func TestV25R_E5_TurbosErrorsWithoutTheSitesCaching(t *testing.T) {
 	}
 }
 
-// V2.5 review E-6: what CGIs and workers write to their standard error goes to the log grouped, as Turbo's own error
-// lines: a line of each kind at once, and the rest counted. Each line went to Turbo's standard error as it was.
+// What CGIs and workers write to their standard error goes to the log grouped: a line of each kind at once, and the
+// rest counted.
 func TestV25R_E6_TheStandardErrorOfScriptsIsGrouped(t *testing.T) {
 	_, base := v25ReviewSiteWithCGI(t)
 	logs := captureLog(t)
@@ -92,8 +89,8 @@ func TestV25R_E6_TheStandardErrorOfScriptsIsGrouped(t *testing.T) {
 	}
 }
 
-// V2.5 review E-7: {REWRITE_COMPLEMENT} is what follows what the key matched in the path, also where names fold and the
-// path writes the key with other characters of another length (a kelvin sign of three bytes for a k).
+// {REWRITE_COMPLEMENT} is what follows what the key matched in the path, also where names fold and the path writes the
+// key with characters of another length (a kelvin sign of three bytes for a k).
 func TestV25R_E7_TheComplementOfAKeyWrittenOtherwise(t *testing.T) {
 	initForTest(t)
 	previous := foldRewrites
@@ -136,7 +133,7 @@ func TestV25R_E7_TheComplementOfAKeyWrittenOtherwise(t *testing.T) {
 	}
 }
 
-// V2.5 review E-9: each line of turbo.denials says when, as those of turbo.visits.
+// Each line of turbo.denials says when, as those of turbo.visits.
 func TestV25R_E9_DenialsWithTheirTime(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"turbo.denials", nil, 0644)
@@ -154,8 +151,8 @@ func TestV25R_E9_DenialsWithTheirTime(t *testing.T) {
 	}
 }
 
-// V2.5 review E-11: on macOS, a name written with a letter and its accent apart (NFD) and the same name with them in one
-// character (NFC) are one name for the rewrites, as the file system opens the same folder for both.
+// On macOS, a name written with a letter and its accent apart (NFD) and the same name with them in one character (NFC)
+// are one name for the rewrites, as the file system opens the same folder for both.
 func TestV25R_E11_NFCAndNFDAreOneNameOnMacOS(t *testing.T) {
 	previous := foldNormalizes
 	foldNormalizes = true
@@ -172,8 +169,7 @@ func TestV25R_E11_NFCAndNFDAreOneNameOnMacOS(t *testing.T) {
 	}
 }
 
-// V2.5 review E-14: a CGI's status in another case ("status: 404") is its status, as the names of the headers of a CGI
-// are in any case: the response went out 200, with a header Status.
+// A CGI's status in another case ("status: 404") is its status: the names of the headers of a CGI are in any case.
 func TestV25R_E14_AStatusInOtherCase(t *testing.T) {
 	_, base := v25ReviewSiteWithCGI(t)
 	for _, line := range []string{"status:%20404%20Not%20Found", "STATUS:%20404"} {
@@ -181,8 +177,8 @@ func TestV25R_E14_AStatusInOtherCase(t *testing.T) {
 			t.Errorf("%s: %d, Status header %q; expected 404 without the header", line, code, header.Get("Status"))
 		}
 	}
-	// Read by the CGI host, as "Status" is (second pass, M-5): with a Location it isn't the host's 302, and one that
-	// is no status is the 500 that "Status: 999" gets. Read after the host, it was 302, and 200.
+	// As "Status": with a Location it isn't the CGI host's 302, and one that is no status is the 500 that "Status: 999"
+	// gets.
 	request, _ := http.NewRequest("GET", base+"/x.cgi?header=status:%20301&header=Location:%20https://other.test/", nil)
 	request.Host = "localhost"
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -199,8 +195,8 @@ func TestV25R_E14_AStatusInOtherCase(t *testing.T) {
 	}
 }
 
-// waitForScriptLines waits until scriptLines has counted lines (those that the log hasn't written yet): the goroutines
-// that read the standard error of the scripts may still be reading when their answers have gone out.
+// waitForScriptLines waits until scriptLines has counted lines (those that the log hasn't written yet): the standard
+// error of the scripts may still be being read when their answers have gone out.
 func waitForScriptLines(t *testing.T, lines int) {
 	t.Helper()
 	counted := func() (total int) {
@@ -218,9 +214,8 @@ func waitForScriptLines(t *testing.T, lines int) {
 	}
 }
 
-// V2.5 review, second pass, M-1: a CGI that leaves a process running with its standard error doesn't hold its answer
-// nor its slot, and that process keeps its standard error. Read through a pipe of exec's, the answer waited a second
-// for the pipe to close, and the pipe was then closed under the process, which its next line ended.
+// A CGI that leaves a process running with its standard error doesn't hold its answer nor its slot, and that process
+// keeps its standard error.
 func TestV25R_M1_AProcessLeftWithTheStandardErrorHoldsNothing(t *testing.T) {
 	base, mark := childCGISetup(t, "10s")
 	timed := func(query string) time.Duration {
@@ -240,8 +235,7 @@ func TestV25R_M1_AProcessLeftWithTheStandardErrorHoldsNothing(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, M-7: a higher limit of CGIs (CGP) gives its slots at once to the requests that wait: they
-// got them only when another request came or a CGI ended, and with neither, 503 with slots free.
+// A higher limit of CGIs (CGP) gives its slots at once to the requests that wait.
 func TestV25R_M7_AHigherLimitServesThoseThatWait(t *testing.T) {
 	_, base := v25ReviewSiteWithCGI(t)
 	if ok, message := setting("CGP", "1"); !ok {
@@ -259,7 +253,7 @@ func TestV25R_M7_AHigherLimitServesThoseThatWait(t *testing.T) {
 		code, _, _ := get(base, "/x.cgi", nil)
 		waiting <- code
 	}()
-	time.Sleep(300 * time.Millisecond) // And the second request waits for it
+	time.Sleep(300 * time.Millisecond) // The second request waits for it
 	if ok, message := setting("CGP", "4"); !ok {
 		t.Fatal(message)
 	}
@@ -271,8 +265,8 @@ func TestV25R_M7_AHigherLimitServesThoseThatWait(t *testing.T) {
 	}
 }
 
-// V2.5 review, second pass, D-10: a line of a script's standard error isn't given the name of its program twice, and
-// its kind tells the scripts, and the sites, with a digit in their names apart.
+// A line of a script's standard error isn't given the name of its program twice, and its kind tells apart the scripts,
+// and the sites, with a digit in their names.
 func TestV25R_D10_TheLinesOfAScript(t *testing.T) {
 	initForTest(t)
 	logs := captureLog(t)

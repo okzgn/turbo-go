@@ -1,7 +1,6 @@
 package server
 
-// Crashes and hangs: panics with the global mutex held and validations that
-// dereference a nil FileInfo (#1, #2, #35, #62).
+// Crashes and hangs: panics with the global mutex held and validations that dereference a nil FileInfo.
 
 import (
 	"io"
@@ -16,7 +15,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// #1, #2: extChars(".") must not panic and must reject the extension.
+// extChars(".") must not panic and must reject the extension.
 func TestP01_ExtCharsDot(t *testing.T) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -28,7 +27,7 @@ func TestP01_ExtCharsDot(t *testing.T) {
 	}
 }
 
-// #1: a panic in addMIME must not leave the global mutex locked.
+// A panic in addMIME must not leave the global mutex locked.
 func TestP01_AddMIMEDotHangs(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -44,7 +43,7 @@ func TestP01_AddMIMEDotHangs(t *testing.T) {
 	}
 }
 
-// #2: a turbo.config with the extension "." must not crash the loading.
+// A turbo.config with the extension "." must not crash the loading.
 func TestP02_ConfigDotPanics(t *testing.T) {
 	dir := initForTest(t)
 	cfg := `{"localhost":{"":{"$":{".":"image/png"}}}}`
@@ -58,8 +57,7 @@ func TestP02_ConfigDotPanics(t *testing.T) {
 	updateSettings(false)
 }
 
-// #62: a preprocessor path that the system rejects must not leave the
-// global mutex locked.
+// A preprocessor path that the system rejects must not leave the global mutex locked.
 func TestS_PreprocessorBadPathHangs(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -72,7 +70,7 @@ func TestS_PreprocessorBadPathHangs(t *testing.T) {
 	}
 }
 
-// #62: the same with the sites directory.
+// The same with the sites directory.
 func TestS_SetMBadPathHangs(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -85,8 +83,7 @@ func TestS_SetMBadPathHangs(t *testing.T) {
 	}
 }
 
-// #62: fileExists with a path that the system rejects (an invalid character
-// on Windows) or that goes through a file (Linux).
+// fileExists with a path that the system rejects (an invalid character on Windows) or that goes through a file (Linux).
 func TestS_FileExistsBadPath(t *testing.T) {
 	file := t.TempDir() + "/file"
 	os.WriteFile(file, []byte("x"), 0644)
@@ -104,8 +101,7 @@ func TestS_FileExistsBadPath(t *testing.T) {
 	}
 }
 
-// #35: a rewrite whose target is left empty after the placeholders must not
-// panic: it is rejected when it is added, or it answers 404.
+// A rewrite whose target is left empty after the placeholders must not panic: it is rejected when it is added.
 func TestP35_EmptyRewrite(t *testing.T) {
 	initForTest(t)
 	ok, msg := subdomainContentCheckers["="](true, map[string]interface{}{"/x": "{EXT}"}, false, "localhost", "")
@@ -115,8 +111,7 @@ func TestP35_EmptyRewrite(t *testing.T) {
 	if err != nil || code != 404 {
 		t.Fatalf("GET /x -> code=%d body=%q err=%v; expected 404", code, body, err)
 	}
-	// A rewrite like this, saved before this fix (an old turbo.config), is
-	// served as "/".
+	// One of an old turbo.config is served as "/".
 	globalMutex.Lock()
 	sitesMap["localhost"][""]["/y"] = "N{EXT}"
 	globalMutex.Unlock()
@@ -129,9 +124,7 @@ func TestP35_EmptyRewrite(t *testing.T) {
 	}
 }
 
-// #1, #2, #62 (T0.1): a panic in a panel validator answers 500 and does not
-// leave the global mutex locked. It is injected, because T0.2 already
-// prevents the known panics.
+// A panic in a panel validator (here, injected) answers 500 and does not leave the global mutex locked.
 func TestP01_PanicInValidatorUnlocks(t *testing.T) {
 	initForTest(t)
 	original := defaultSettingValidators["."]["CII"]
@@ -153,8 +146,7 @@ func TestP01_PanicInValidatorUnlocks(t *testing.T) {
 	globalMutex.Unlock()
 }
 
-// T0.1: a periodic task of Main() that panics does not end the process or
-// leave the global mutex held.
+// A periodic task of Main() that panics does not end the process or leave the global mutex held.
 func TestP01_PeriodicTaskPanic(t *testing.T) {
 	runRecovering("test", func() { withGlobalLock(func() { panic("broken task") }) })
 	if !globalMutex.TryLock() {
@@ -163,8 +155,7 @@ func TestP01_PeriodicTaskPanic(t *testing.T) {
 	globalMutex.Unlock()
 }
 
-// #11: the SSL validators (E, A, C, S, R, W) reject a number of arguments
-// outside 3-5 instead of indexing out of range.
+// The SSL validators (E, A, C, S, R, W) reject a number of arguments outside 3-5 instead of indexing out of range.
 func TestP11_SSLValidatorArgCount(t *testing.T) {
 	initForTest(t)
 	for key, check := range siteSSLSettingCheckers {
@@ -185,9 +176,8 @@ func TestP11_SSLValidatorArgCount(t *testing.T) {
 	}
 }
 
-// #17: a preprocessor extension that is too long, read from turbo.config
-// (without showing errors), never runs the preprocessor. Since T04 (N7) the
-// entry is kept, so that its extension answers 500.
+// A preprocessor extension that is too long, read from turbo.config, never runs the preprocessor: the entry is kept,
+// and its extension answers 500.
 func TestP17_PreprocessorLongExtension(t *testing.T) {
 	initForTest(t)
 	globalMutex.Lock()
@@ -199,9 +189,8 @@ func TestP17_PreprocessorLongExtension(t *testing.T) {
 	}
 }
 
-// Review of 57cbb3c, S16: a CGI still running when the grace of a stop runs out is ended, with what it started, and
-// Turbo waits for it to be gone. Before, without systemd (which kills the service's processes), it went on after
-// Turbo.
+// A CGI still running when the grace of a stop runs out is ended, with what it started, and Turbo waits for it to be
+// gone.
 func TestRL_S16_ShutdownEndsRunningCGIs(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/x.cgi", []byte("x"), 0644)
@@ -224,7 +213,7 @@ func TestRL_S16_ShutdownEndsRunningCGIs(t *testing.T) {
 		server.Close()
 	})
 
-	// A client that waits as long as it takes: one that went away would end the CGI itself.
+	// A client that waits as long as it takes: one that goes away would end the CGI itself.
 	mark := dir + "cgi-done"
 	client, err := net.Dial("tcp", listener.Addr().String())
 	if err != nil {
@@ -253,7 +242,7 @@ func TestRL_S16_ShutdownEndsRunningCGIs(t *testing.T) {
 	if n := running(); n != 0 {
 		t.Errorf("%d CGIs running after the stop", n)
 	}
-	if markAppears(mark, 5*time.Second) || markAppears(mark+"-child", 100*time.Millisecond) { // Alive, they'd have written them at 4 s
+	if markAppears(mark, 5*time.Second) || markAppears(mark+"-child", 100*time.Millisecond) { // Alive, they would write them at 4 s
 		t.Error("the CGI, or what it started, went on after the stop")
 	}
 }

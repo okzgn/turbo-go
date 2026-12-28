@@ -1,8 +1,5 @@
 package server
 
-// Review of 6046dbe (R6): folders named without their final "/", "/index.html" where it isn't the index, and the
-// names that a file system takes for another file's.
-
 import (
 	"net/http"
 	"os"
@@ -37,8 +34,8 @@ func requestTo(t *testing.T, base, method, path string) (*http.Response, string)
 	return res, body.String()
 }
 
-// R6 M-02: a folder named without its final "/" is redirected to the same path with it, and the same query. It was
-// answered there with its index, whose relative links then led to the folder above.
+// A folder named without its final "/" is redirected to the same path with it, and the same query: the relative links
+// of its index would lead to the folder above.
 func TestR6_M02_FolderWithoutItsFinalSlash(t *testing.T) {
 	dir := initForTest(t)
 	for folder, index := range map[string]string{"docs": "docs", "docs/deep": "deep", "a b": "spaces", "empty": ""} {
@@ -77,7 +74,7 @@ func TestR6_M02_FolderWithoutItsFinalSlash(t *testing.T) {
 			t.Errorf("GET %s: %d %q Location=%q; expected 200 %q", path, res.StatusCode, got, res.Header.Get("Location"), body)
 		}
 	}
-	// A folder without an index is still 404, with or without the "/"
+	// A folder without an index is 404, with or without the "/"
 	for _, path := range []string{"/empty", "/empty/"} {
 		if res, _ := requestTo(t, base, "GET", path); res.StatusCode != 404 {
 			t.Errorf("GET %s: %d; expected 404", path, res.StatusCode)
@@ -85,15 +82,14 @@ func TestR6_M02_FolderWithoutItsFinalSlash(t *testing.T) {
 	}
 }
 
-// R6 M-03: "/index.html" is redirected to its folder only where index.html is the index that the folder serves.
-// Where it isn't an index of the site, the redirection led to another file, or to 404, and index.html was never
-// served; and a rewrite of a URL that ends in "/index.html" was never applied.
+// "/index.html" is redirected to its folder only where index.html is the index that the folder serves. Where it isn't,
+// it is served, and a rewrite of a URL that ends in "/index.html" is applied.
 func TestR6_M03_IndexHTMLThatIsNotTheIndex(t *testing.T) {
 	dir := initForTest(t)
 	os.WriteFile(dir+"localhost/@/start.html", []byte("start"), 0644)
 	os.WriteFile(dir+"localhost/@/note.txt", []byte("note"), 0644)
 	base := startServer(t)
-	// index.html is the index: as Go's file server does, and as the README says
+	// index.html is the index
 	if res, _ := requestTo(t, base, "GET", "/index.html"); res.StatusCode != 301 || res.Header.Get("Location") != "./" {
 		t.Errorf("GET /index.html, the site's index: %d %q; expected 301 to ./", res.StatusCode, res.Header.Get("Location"))
 	}
@@ -122,10 +118,9 @@ func TestR6_M03_IndexHTMLThatIsNotTheIndex(t *testing.T) {
 	}
 }
 
-// R6 V-04: with preprocessors, a name that some file system takes for another file's is never served: a short name
-// ("~" and a digit), a stream (":") or an extension outside ASCII. The extension asked for chooses the preprocessor,
-// and the file that opens could be a script under another name, served as text: with the Linux binary on a volume of
-// Windows, "/LONGNA~1.PHT" gave the source of longname.phtml.
+// With preprocessors, a name that some file system takes for another file's is never served: a short name ("~" and a
+// digit), a stream (":") or an extension outside ASCII. The extension asked for chooses the preprocessor, and the file
+// that opens could be a script under another name, served as text (the Linux binary on a volume of Windows).
 func TestR6_V04_NamesOfOtherFilesWithPreprocessors(t *testing.T) {
 	for path, ambiguous := range map[string]bool{
 		"/LONGNA~1.PHT": true, "/dir~2/x.txt": true, "/x.php:$DATA": true, "/x.jſp": true, "/x.js\u200cp": true, "/x.\uff4asp": true,
@@ -166,9 +161,8 @@ func TestR6_V04_NamesOfOtherFilesWithPreprocessors(t *testing.T) {
 	}
 }
 
-// R6 V-04: where the sites directory takes a name in other capitals for the same file, on whatever system, the
-// rewrites and the paths are treated as Windows and macOS always are. With the Linux binary on a volume of Windows,
-// "/PRIVATE/x" opened the file that the rewrite of "/private/" covers.
+// Where the sites directory takes a name in other capitals for the same file, on whatever system, the rewrites and the
+// paths are treated as on Windows and macOS: "/PRIVATE/x" opens the file that the rewrite of "/private/" covers.
 func TestR6_V04_SitesDirectoryThatFoldsNames(t *testing.T) {
 	dir := initForTest(t)
 	if folds, expected := probeNameFolding(dir, []diskSite{{"localhost", ""}}), namesIgnoreCaseIn(t, dir); folds != expected {

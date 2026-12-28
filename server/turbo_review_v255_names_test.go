@@ -1,8 +1,7 @@
 package server
 
-// The tests of B24 of the review of v2.5.5: a rewrite takes every path that opens what it is for, whichever names the disk
-// of the site takes for the same one. Turbo only knew of the capitals and, on macOS, of the letters with their accent
-// apart: where a disk takes more, or takes them where Turbo didn't expect it, a folder closed by a rewrite was served.
+// A rewrite takes every path that opens what it is for, by any name that the disk of the site takes for the same:
+// otherwise a folder closed by a rewrite would be served.
 
 import (
 	"maps"
@@ -21,8 +20,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// foldsToMore are the characters that Unicode folds to more than one (the status F of its CaseFolding.txt), each with what
-// it folds to. APFS and the folders with casefold of Linux compare names so, and Go has no table of them.
+// foldsToMore are the characters that Unicode folds to more than one (status F of CaseFolding.txt), as APFS and the
+// casefold folders of Linux do, each with its folding. Go has no table of them.
 const foldsToMore = "\u00df:ss \u0130:i\u0307 \u0149:\u02bcn \u01f0:j\u030c \u0390:\u03b9\u0308\u0301 " +
 	"\u03b0:\u03c5\u0308\u0301 \u0587:\u0565\u0582 \u1e96:h\u0331 \u1e97:t\u0308 \u1e98:w\u030a " +
 	"\u1e99:y\u030a \u1e9a:a\u02be \u1e9e:ss \u1f50:\u03c5\u0313 \u1f52:\u03c5\u0313\u0300 " +
@@ -46,9 +45,8 @@ const foldsToMore = "\u00df:ss \u0130:i\u0307 \u0149:\u02bcn \u01f0:j\u030c \u03
 	"\ufb03:ffi \ufb04:ffl \ufb05:st \ufb06:st \ufb13:\u0574\u0576 \ufb14:\u0574\u0565 \ufb15:\u0574\u056b " +
 	"\ufb16:\u057e\u0576 \ufb17:\u0574\u056d"
 
-// B24: a character and whatever a file system takes it for have the same lookalikeKey: another case of it, its letter and
-// its accent apart, what it folds to, or nothing, for those that aren't looked at. And a key goes character by character,
-// so that two names that a file system takes for one have the same key.
+// A character and whatever a file system takes it for have the same lookalikeKey: its other case, its letter and accent
+// apart, what it folds to, or nothing if it is ignored. The key goes character by character, so whole names do too.
 func TestR255_B24_WhatDisksTakeForTheSameLooksAlike(t *testing.T) {
 	failures := 0
 	alike := func(why string, r rune, other string) {
@@ -103,13 +101,13 @@ func TestR255_B24_WhatDisksTakeForTheSameLooksAlike(t *testing.T) {
 	for r := rune(0x10a0); r <= 0x10c5; r++ {
 		alike("Georgian, for HFS+", r, string(r+0x30))
 	}
-	// Those that nobody takes for the same, among them the ones that a key could join by mistake
+	// Names that nobody takes for the same, some of which a key could join by mistake
 	for _, names := range []string{"/a/ /b/", "/a/b /ab", "/a /a/", "/é/ /o/", "/c:o/ /c/o/", "/a.b /ab", "/0/ /o/", "/l/ /1/", "/ñ/ /m/", "/ /x"} {
 		if a, b, _ := strings.Cut(names, " "); lookalikeKey(a) == lookalikeKey(b) {
 			t.Errorf("%q and %q have the same key, %q", a, b, lookalikeKey(a))
 		}
 	}
-	// A path of nothing but what is made of many characters doesn't take more work than the longest rewrite needs
+	// A path of characters that each fold to many takes no more work than the longest rewrite needs
 	if key := appendLookalikeKey(nil, strings.Repeat("ﷺ", 1000), 50); len(key) < 50 || len(key) > 50+64 {
 		t.Errorf("the key of a long path up to 50 bytes has %d", len(key))
 	}
@@ -122,7 +120,7 @@ func TestR255_B24_WhatDisksTakeForTheSameLooksAlike(t *testing.T) {
 	}
 	initForTest(t)
 	addSiteRewrites(t, map[string]string{"/a/": "/x", "/b/": "/y"})
-	check := keptViewCheck // It makes again what is kept, to compare it
+	check := keptViewCheck // It makes anew what is kept, to compare it
 	keptViewCheck = nil
 	defer func() { keptViewCheck = check }()
 	withReadLock(func() {
@@ -132,8 +130,8 @@ func TestR255_B24_WhatDisksTakeForTheSameLooksAlike(t *testing.T) {
 	})
 }
 
-// B24: the key of a text is that of its parts, one after the other, and it has as many "/": rewriteLookalikes makes that of
-// each folder of a path from that of the folder that contains it.
+// The key of a text is that of its parts, one after the other, and has as many "/": rewriteLookalikes makes the key of
+// each folder from that of its parent.
 func FuzzLookalikeKey(f *testing.F) {
 	for i, sample := range foldSamples {
 		f.Add(sample, foldSamples[(i+1)%len(foldSamples)])
@@ -161,8 +159,8 @@ func FuzzLookalikeKey(f *testing.F) {
 	})
 }
 
-// B24: rewriteLookalikes finds the rewrites that looking at each of them for each folder of the path finds, in the same
-// order, whatever the names are made of. Of some, nothing is left in the key.
+// rewriteLookalikes finds, in order, the rewrites that comparing each one with each folder of the path finds, whatever
+// the names are made of. Some leave nothing in the key.
 func TestR255_B24_EveryFolderIsLookedAt(t *testing.T) {
 	initForTest(t)
 	foldForTest(t, false)
@@ -234,8 +232,8 @@ var namesOfTheSame = map[string][]string{
 	"\u1fc3":  {"η\u0345", "ηι", "Ηι"},
 }
 
-// askedDisk says how the disk of the tests takes each name of namesOfTheSame: whether it opens the file of the name. The
-// tests pass whatever it says, and it is what tells which disks do what: go test -v -run TestR255_B24_TheDiskIsAsked.
+// askedDisk says whether the disk of the tests opens name by other. The tests pass whatever it says: see it with go
+// test -v -run TestR255_B24_TheDiskIsAsked.
 func askedDisk(t *testing.T, root string, name string, other string) bool {
 	content, err := os.ReadFile(root + other + "/secret.txt")
 	opens := err == nil && string(content) == "SECRET"
@@ -243,8 +241,8 @@ func askedDisk(t *testing.T, root string, name string, other string) bool {
 	return opens
 }
 
-// B24: the rewrite of a folder takes the paths that open it by any of its names, on the disk of the tests as it is and with
-// links to the folder, which do what the disks that aren't here do. A path that opens another folder doesn't take it.
+// The rewrite of a folder takes the paths that open it by any of its names, on the disk of the tests and through links,
+// which stand for other disks. A path that opens another folder isn't taken.
 func TestR255_B24_TheDiskIsAsked(t *testing.T) {
 	dir := initForTest(t)
 	serverRequestLimits.CII.Store(1 << 40) // It asks more at once than a client may
@@ -285,7 +283,7 @@ func TestR255_B24_TheDiskIsAsked(t *testing.T) {
 	if linked == 0 && runtime.GOOS != "windows" { // Windows only lets an administrator make a link
 		t.Error("no folder got a second name through a link")
 	}
-	// Folders that only look like that of a rewrite: they are others, and stay as they are
+	// Folders that only look like that of a rewrite are others, and stay as they are
 	for _, name := range []string{"cafe", "stra\u00dfen", "privates"} {
 		if err := os.Mkdir(root+name, 0755); err != nil {
 			t.Fatal(err)
@@ -297,7 +295,7 @@ func TestR255_B24_TheDiskIsAsked(t *testing.T) {
 	}
 }
 
-// B24: the same for the rewrite of a file, with a second name for it on every system (a hard link).
+// The same for the rewrite of a file, with a second name for it on every system (a hard link).
 func TestR255_B24_AFileByAnotherName(t *testing.T) {
 	dir := initForTest(t)
 	root := dir + "localhost/@/"
@@ -314,7 +312,7 @@ func TestR255_B24_AFileByAnotherName(t *testing.T) {
 	base := startServer(t)
 	for path, want := range map[string]string{
 		"/key.txt": "denied", "/k%E2%80%8Bey.txt": "denied", "/k%C3%A9y.txt": "denied", "/k%C3%A9y.txt?x=1": "denied",
-		"/%C3%B3p%C2%ADen.txt": "another", // It looks like open.txt, and is another file
+		"/%C3%B3p%C2%ADen.txt": "another", // Looks like open.txt, and is another file
 	} {
 		if res, body := requestTo(t, base, "GET", path); res.StatusCode != 200 || body != want {
 			t.Errorf("GET %s: %d %q; expected %q", path, res.StatusCode, body, want)
@@ -323,7 +321,7 @@ func TestR255_B24_AFileByAnotherName(t *testing.T) {
 }
 
 // aDiskThat makes opensTheSame answer as a disk that takes some names for the same, and returns what it was asked. It
-// fails if a question comes with the global lock held.
+// fails if the global lock is held.
 func aDiskThat(t *testing.T, same func(asked, source string) bool) *[]string {
 	t.Helper()
 	previous := opensTheSame
@@ -341,8 +339,8 @@ func aDiskThat(t *testing.T, same func(asked, source string) bool) *[]string {
 	return questions
 }
 
-// B24: which rewrite goes first, what it is given and what the disk is asked: only of those that look like the path and go
-// before the one that it has as it is written, the longest first, and of nothing for the rest of the paths.
+// Which rewrite goes first, what it is given and what the disk is asked: only for those that look like the path and go
+// before the one that matches as written, the longest first.
 func TestR255_B24_WhatIsAskedAndWhatGoesFirst(t *testing.T) {
 	dir := initForTest(t)
 	foldForTest(t, false) // As in Linux
@@ -368,7 +366,7 @@ func TestR255_B24_WhatIsAskedAndWhatGoesFirst(t *testing.T) {
 		want  string
 		asked []string
 	}{
-		// As they are written, or without anything that looks like them: nothing is asked
+		// As written, or with nothing that looks like them: nothing is asked
 		{"/private/x", no, "https://private.test/x", nil},
 		{"/private", no, "https://private.test/", nil},
 		{"/private/deep/x?q=1", no, "https://deep.test/x?q=1", nil},
@@ -377,7 +375,7 @@ func TestR255_B24_WhatIsAskedAndWhatGoesFirst(t *testing.T) {
 		{"/strasse/x", yes, "https://ss.test/x", nil},
 		{"/Straße/x", yes, "https://eszett.test/x", nil},
 		{"/", yes, "https://root.test/", nil},
-		// What is after the folder looks like nothing: what follows is what was asked for
+		// What follows the folder is what was asked for
 		{"/private/DEEP%20x/Y", yes, "https://private.test/DEEP%20x/Y", nil},
 		// The same, for the disk
 		{"/PRIVATE/x/Y?q=1", yes, "https://private.test/x/Y?q=1", []string{"/PRIVATE/ /private/"}},
@@ -386,7 +384,7 @@ func TestR255_B24_WhatIsAskedAndWhatGoesFirst(t *testing.T) {
 		{"/private/DEEP/x", yes, "https://deep.test/x", []string{"/private/DEEP/ /private/deep/"}},
 		{"/some/OLD.html", yes, "https://old.test/x", []string{"/some/OLD.html /some/old.html"}}, // Nothing follows a file
 		{"/File.txt?q=1", yes, "https://file.test/File.txt#/file.txt", []string{"/File.txt /file.txt"}},
-		// A name that leaves nothing has its folder all the same
+		// A name with an empty key has its folder all the same
 		{"/PRIVATE/\u200c", func(asked, _ string) bool { return asked == "/PRIVATE/" }, "https://private.test/%E2%80%8C", []string{"/PRIVATE/\u200c /private/", "/PRIVATE/ /private/"}},
 		// Another folder, and those that contain it
 		{"/PRIVATE/x", no, "https://root.test/PRIVATE/x", []string{"/PRIVATE/ /private/"}},
@@ -396,7 +394,7 @@ func TestR255_B24_WhatIsAskedAndWhatGoesFirst(t *testing.T) {
 		// Two that look alike, in byte order: the first that is the same
 		{"/STRASSE/x", yes, "https://eszett.test/x", []string{"/STRASSE/ /Straße/"}},
 		{"/STRASSE/x", func(_, source string) bool { return source == "/strasse/" }, "https://ss.test/x", []string{"/STRASSE/ /Straße/", "/STRASSE/ /strasse/"}},
-		// The expression of a folder that gives nothing for a request, with a longer rewrite and without it
+		// A folder whose expression gives nothing, with a longer rewrite and without it
 		{"/some/x", no, "https://some.test/x", nil},
 		{"/SOME/more/y", yes, "https://more.test/y", []string{"/SOME/more/ /some/more/"}},
 		{"/SOME/x", yes, "https://some.test/x", []string{"/SOME/ /some/"}},
@@ -432,8 +430,8 @@ func TestR255_B24_WhatIsAskedAndWhatGoesFirst(t *testing.T) {
 	}
 }
 
-// B24: a rewrite that changes while the disk is asked counts as it is afterwards, and what can't be known closes the folder:
-// one that was added meanwhile, and a disk that doesn't answer.
+// A rewrite that changes while the disk is asked counts as it is afterwards. What can't be known closes the folder: a
+// rewrite added meanwhile, a disk that doesn't answer.
 func TestR255_B24_WhatCannotBeKnown(t *testing.T) {
 	dir := initForTest(t)
 	foldForTest(t, false)
@@ -471,8 +469,8 @@ func TestR255_B24_WhatCannotBeKnown(t *testing.T) {
 		}
 	}
 
-	// The host is of another site meanwhile, with the same rewrites: what the disk said of the first folder says nothing of
-	// the other one's
+	// The host is of another site meanwhile, with the same rewrites: what the disk said of the first folder doesn't
+	// count
 	os.MkdirAll(dir+"second.test/@", 0755)
 	withGlobalLock(func() {
 		constructSiteWithoutIndex("second.test", "")
@@ -492,7 +490,7 @@ func TestR255_B24_WhatCannotBeKnown(t *testing.T) {
 		t.Errorf("the host is of another site meanwhile: %v, %v, asking the disk %d times; expected the target of its rewrite, asking twice", res, err, len(*questions))
 	}
 
-	// The disk itself: what isn't there isn't the same, and neither is another folder; an error says nothing
+	// The disk itself: what isn't there isn't the same, nor is another folder; an error says nothing
 	os.MkdirAll(dir+"localhost/@/private", 0755)
 	os.MkdirAll(dir+"localhost/@/other", 0755)
 	content, err := os.OpenRoot(dir + "localhost/@")
@@ -526,9 +524,8 @@ func TestR255_B24_WhatCannotBeKnown(t *testing.T) {
 // opensTheSameForReal is opensTheSame as Turbo has it, whatever a test left in its place.
 var opensTheSameForReal = opensTheSame
 
-// B24: some disks give each name of a file a number of its own (a network share mounted with noserverino, the shared folders
-// of VirtualBox), and the numbers alone said that no two names were the same file. There, a name is another file only if its
-// folder lists it, for the rewrites and for the directory of the sites, whose names in capitals Turbo looks at.
+// Some disks give each name of a file its own number (a share mounted with noserverino, the shared folders of
+// VirtualBox). There, a name is another file only if its folder lists it, for the rewrites and for the sites directory.
 func TestR255_B24_ADiskWithANumberForEachName(t *testing.T) {
 	dir := initForTest(t)
 	foldForTest(t, false)
@@ -579,7 +576,7 @@ func TestR255_B24_ADiskWithANumberForEachName(t *testing.T) {
 		}
 	}
 
-	// The directory of the sites
+	// The sites directory
 	previousStat, previousRead := siteDirStat, siteDirRead
 	t.Cleanup(func() { siteDirStat, siteDirRead = previousStat, previousRead })
 	probe := func(what string, folds bool, known bool) {
@@ -601,7 +598,7 @@ func TestR255_B24_ADiskWithANumberForEachName(t *testing.T) {
 	probe("a directory that can't be listed", false, false)
 }
 
-// B24: while the disk of a site is asked, and it doesn't answer, the settings can change and the other sites are served.
+// While the disk of a site doesn't answer, the settings can change and the other sites are served.
 func TestR255_B24_ASlowDiskHoldsOnlyItsRequest(t *testing.T) {
 	dir := initForTest(t)
 	foldForTest(t, false)
@@ -643,9 +640,8 @@ func TestR255_B24_ASlowDiskHoldsOnlyItsRequest(t *testing.T) {
 	}
 }
 
-// B24: with preprocessors, a name with a character that stands for the "." of its extension isn't served if the site runs
-// that extension: a file system that takes one for the other opens the script, and its source went out as a text. The names
-// that have such a character without looking like a script stay as they are.
+// With preprocessors, a name with a character that stands for the "." of a script's extension isn't served: a file
+// system that takes one for the other would give its source as text. Names that don't look like a script are.
 func TestR255_B24_AScriptByANameWithAnotherDot(t *testing.T) {
 	dir := initForTest(t)
 	root := dir + "localhost/@/"
@@ -684,9 +680,9 @@ func TestR255_B24_AScriptByANameWithAnotherDot(t *testing.T) {
 	}
 }
 
-// B24, on Linux: a site whose folder is on a disk of Windows, which ignores capitals, while the one of the sites tells them
-// apart: the rewrites of the site are asked of its own disk. TURBO_TEST_OTHER_DISK is a folder on such a disk (in WSL, one
-// under /mnt/c), where the test makes its own and removes it.
+// On Linux, the rewrites of a site on a disk that ignores capitals, unlike the sites directory, are asked of its own
+// disk. TURBO_TEST_OTHER_DISK is a folder on such a disk (in WSL, one under /mnt/c), where the test makes its own and
+// removes it.
 func TestR255_B24_ASiteOnAnotherDisk(t *testing.T) {
 	other := os.Getenv("TURBO_TEST_OTHER_DISK")
 	if other == "" {

@@ -1,9 +1,8 @@
 package server
 
-// V3 and V10 (production review of 775a809): the "M" of turbo.config is read the same way everywhere
-// (configSitesDir), and a turbo.config that only points to another directory, with an "M" that isn't a directory
-// name, can't be used: applied as an empty configuration, it left the default credentials, the panel on any host and
-// the sites without their preprocessors, their scripts served as text.
+// The "M" of turbo.config is read the same way everywhere (configSitesDir), and a turbo.config that only points to
+// another directory, with an "M" that isn't a directory name, can't be used: applied as an empty configuration, it
+// would leave the default credentials, the panel on any host and the sites without their preprocessors.
 
 import (
 	"os"
@@ -63,7 +62,7 @@ func TestRP2_V3_PointerWithUnusableM(t *testing.T) {
 	}
 }
 
-// The same with the pointer one step further: a pointer to a directory whose turbo.config is such a pointer.
+// The same with a pointer to a directory whose turbo.config is such a pointer.
 func TestRP2_V3_UnusableMOnTheWay(t *testing.T) {
 	hash, err := hashPassword("Another-password")
 	if err != nil {
@@ -84,7 +83,7 @@ func TestRP2_V3_UnusableMOnTheWay(t *testing.T) {
 	checkWholeConfigInUse(t, base, "pointer on the way")
 }
 
-// Without "M" ({} or only "^"), a turbo.config is still an empty configuration (N115).
+// Without "M" ({} or only "^"), a turbo.config is an empty configuration.
 func TestRP2_V3_WithoutMStillEmpty(t *testing.T) {
 	for _, config := range []string{`{}`, `{"^":{"v":"2"}}`, `{"^":{"v":"2"},".":{}}`} {
 		dir := initForTest(t)
@@ -98,9 +97,7 @@ func TestRP2_V3_WithoutMStillEmpty(t *testing.T) {
 	}
 }
 
-// V10: a numeric "M" names a directory as the setting reads it (its digits), and it is checked and followed like a
-// string: before, it was applied without checking where it led, and a turbo.config there that couldn't be used, or
-// none at all, emptied the configuration in use.
+// A numeric "M" names a directory as the setting reads it (its digits), and it is checked and followed like a string.
 func TestRP2_V10_NumericM(t *testing.T) {
 	work := t.TempDir()
 	t.Chdir(work) // "M": 7 is the folder 7 of the working directory
@@ -143,9 +140,8 @@ func TestRP2_V10_NumericM(t *testing.T) {
 	}
 }
 
-// V3, after the independent review: an "M" with control characters makes turbo.config invalid. It was dropped
-// before "M" was checked: a pointer was applied as an empty configuration, and a whole one in the start directory.
-// In JSON a backslash starts an escape: the Windows path "D:\turbo", written so, holds a tab.
+// An "M" with control characters makes turbo.config invalid. In JSON a backslash starts an escape: the Windows path
+// "D:\turbo", written so, holds a tab.
 func TestRP2_V3_MWithControlCharacters(t *testing.T) {
 	hash, err := hashPassword("Another-password")
 	if err != nil {

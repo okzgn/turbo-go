@@ -1,7 +1,7 @@
 package server
 
-// Review of 6046dbe (R6), O-2: what a site serves its requests with (its MIME types, preprocessors, headers and
-// indexes) is copied once after each change of the shared state, not for each request.
+// What a site serves its requests with (its MIME types, preprocessors, headers and indexes) is copied once after each
+// change of the shared state, not for each request.
 
 import (
 	"reflect"
@@ -18,7 +18,7 @@ func viewSite(t *testing.T) func() *servePlan {
 	initForTest(t)
 	withGlobalLock(func() {
 		constructSiteWithoutIndex("view.test", "")
-		constructSiteWithoutIndex("bare.test", "") // Without settings
+		constructSiteWithoutIndex("bare.test", "")
 		for kind, entry := range map[string][2]string{"$": {"css", "text/x-view"}, ".": {"X-View", "first"}, "?": {"cgi", toolPath("cgiecho")}, "-": {"index.html", "1"}} {
 			if ok, msg := subdomainContentCheckers[kind](true, map[string]interface{}{entry[0]: entry[1]}, true, "view.test", ""); !ok {
 				t.Fatalf("%s: %s", kind, msg)
@@ -45,8 +45,8 @@ func samePlanMaps(a, b *servePlan) bool {
 	return same(a.mimeTypes, b.mimeTypes) && same(a.headers, b.headers) && same(a.preprocessors, b.preprocessors) && &a.indexes[0] == &b.indexes[0]
 }
 
-// R6 O-2: the requests of a site between two changes of the state share what the site serves with; a change, of that
-// site or of anything else, makes the next request copy it again, with what the state says then.
+// The requests of a site between two changes of the state share what the site serves with; a change, of that site or of
+// anything else, makes the next request copy it again.
 func TestR6_O2_SiteViewKeptBetweenWriteLocks(t *testing.T) {
 	resolve := viewSite(t)
 	first, second := resolve(), resolve()
@@ -73,12 +73,12 @@ func TestR6_O2_SiteViewKeptBetweenWriteLocks(t *testing.T) {
 	if fourth := resolve(); !reflect.DeepEqual(fourth.indexes, []string{"index.html"}) || samePlanMaps(third, fourth) {
 		t.Errorf("after removing an index: %v; expected it gone, in a new copy", fourth.indexes)
 	}
-	withGlobalLock(func() {}) // Nothing changed: copied again all the same, as nothing says what a write lock did
+	withGlobalLock(func() {}) // Nothing changed: copied again all the same, as a write lock doesn't say what it did
 	if a, b := resolve(), resolve(); !samePlanMaps(a, b) || !reflect.DeepEqual(a.indexes, []string{"index.html"}) {
 		t.Errorf("after a write lock that changed nothing: %v, shared %v", a.indexes, samePlanMaps(a, b))
 	}
 
-	// A site without settings has no maps to share, as before
+	// A site without settings has no maps to share
 	localhost := benchRequest("localhost", "/", "203.0.113.9:40000")
 	var plan *servePlan
 	withReadLock(func() { plan = resolveRequest(false, newHeldResponse(&responseRecorder{}), localhost, &diskLookup{}) })
@@ -87,7 +87,7 @@ func TestR6_O2_SiteViewKeptBetweenWriteLocks(t *testing.T) {
 	}
 }
 
-// R6 O-2: who has the write lock gets what the state says at that moment, and leaves nothing kept for the others.
+// Who has the write lock gets what the state says at that moment, and leaves nothing kept for the others.
 func TestR6_O2_SiteViewUnderTheWriteLock(t *testing.T) {
 	resolve := viewSite(t)
 	before := resolve()
@@ -106,8 +106,8 @@ func TestR6_O2_SiteViewUnderTheWriteLock(t *testing.T) {
 	}
 }
 
-// R6 O-2: the tests would notice a site changed without the write lock, which no request would see: the check that
-// every test runs with (checkKeptView) counts the view kept that the state no longer gives.
+// The check that every test runs with (checkKeptView) notices a site changed without the write lock: it counts the view
+// kept that the state no longer gives.
 func TestR6_O2_AChangeWithoutTheWriteLockIsNoticed(t *testing.T) {
 	if keptViewCheck == nil {
 		t.Skip("the views aren't checked in this run")
@@ -126,8 +126,8 @@ func TestR6_O2_AChangeWithoutTheWriteLockIsNoticed(t *testing.T) {
 	}
 }
 
-// R6 O-2: with requests in parallel, each change that the panel makes to a site is in the next request that starts
-// after it, and no request gets a mix that the site never had.
+// With requests in parallel, each change that the panel makes to a site is in the next request that starts after it,
+// and no request gets a mix that the site never had.
 func TestR6_O2_SiteViewsWhileThePanelChangesTheSite(t *testing.T) {
 	resolve := viewSite(t)
 	const changes = 300
@@ -165,8 +165,7 @@ func TestR6_O2_SiteViewsWhileThePanelChangesTheSite(t *testing.T) {
 	readers.Wait()
 }
 
-// R6 O-2: resolving a request of a site with settings no longer copies them: it costs what resolving one of a site
-// without settings does.
+// Resolving a request of a site with settings doesn't copy them: it costs what one of a site without settings does.
 func TestR6_O2_ResolvingDoesNotCopyTheSettings(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector allocates on its own")

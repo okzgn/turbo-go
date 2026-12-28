@@ -1,7 +1,7 @@
 //go:build windows
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -34,22 +34,20 @@ import (
 	"syscall"
 )
 
-// Flags of CreateFile that syscall doesn't name.
+// Flags of CreateFile that syscall doesn't name
 const (
 	fileAttributeTemporary = 0x00000100
 	fileFlagDeleteOnClose  = 0x04000000
 )
 
-// openCGITempFile creates a temporary file for a CGI (a request body, or its output waiting for the client) in
-// Turbo's temporary folder, deleted by Windows when its handle is closed, also if Turbo stops without closing it. No
-// other handle can open it while it lives (no sharing): it has a name there, which another process of the same user
-// could open to read the bodies and the answers of other clients, or write them while they wait. Turbo uses only its
-// own handle.
+// openCGITempFile creates a temporary file for a CGI (a request body, or its output waiting for the client), which
+// Windows deletes when its handle is closed, also if Turbo stops. It isn't shared: it has a name, and another process
+// of the same user could read or change the data of clients.
 func openCGITempFile(pattern string) (*os.File, error) {
 	dir := os.TempDir()
 	for attempt := 0; attempt < 16; attempt++ {
 		random := make([]byte, 8)
-		_, _ = rand.Read(random) // Never fails (crypto/rand)
+		_, _ = rand.Read(random) // Never fails
 		name := filepath.Join(dir, strings.Replace(pattern, "*", hex.EncodeToString(random), 1))
 		path, err := syscall.UTF16PtrFromString(name)
 		if err != nil {

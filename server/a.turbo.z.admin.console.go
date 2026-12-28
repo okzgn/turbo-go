@@ -1,5 +1,5 @@
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -55,24 +55,21 @@ import (
 const passwordHashIterations = 600000 // PBKDF2-HMAC-SHA256
 
 var (
-	// internalAuth authorizes the validators that Turbo runs itself: while loading turbo.config, and in the
-	// API once the request's password (b) has been checked. It is random and never leaves the process.
+	// internalAuth authorizes the validators that Turbo runs itself, while loading turbo.config or once the API has
+	// checked the request's password. It never leaves the process.
 	internalAuth = newSessionToken()
 
-	// verifiedPassword remembers the last password that matched panelPasswordHash, so checking it again
-	// doesn't cost a PBKDF2; a wrong password always does.
+	// verifiedPassword is the last password that matched panelPasswordHash, so checking it again costs no PBKDF2.
 	verifiedPassword atomic.Pointer[passwordCheck]
 
-	// verifiedLogin is verifiedPassword for logins, together with the username: a login with the right password
-	// and a wrong username costs a PBKDF2, like any other failed login, so its timing doesn't tell whether the
-	// password alone is right.
+	// verifiedLogin is verifiedPassword for logins, with the username: a wrong username must cost a PBKDF2 too, or the
+	// timing would tell that the password is right.
 	verifiedLogin atomic.Pointer[passwordCheck]
 
-	// passwordHashSlots bounds the PBKDF2 checks running at once (half the CPUs): failed logins wait their turn
-	// instead of taking every core.
+	// passwordHashSlots bounds the PBKDF2 checks at once to half the CPUs: failed logins don't take every core.
 	passwordHashSlots = make(chan struct{}, max(1, runtime.NumCPU()/2))
 
-	// derivePasswordKey is the PBKDF2 of every password hash and check (a variable so that tests can count them).
+	// derivePasswordKey is the PBKDF2 of every password hash and check (a variable for tests).
 	derivePasswordKey = func(password string, salt []byte, iterations int, keyLength int) ([]byte, error) {
 		return pbkdf2.Key(sha256.New, password, salt, iterations, keyLength)
 	}
@@ -83,12 +80,11 @@ type passwordCheck struct {
 	sum  [32]byte // SHA-256 of hash and password
 }
 
-// panelCredentials are the panel's username and the hash of its password. What changes them does it with the global
-// lock, and closes every session with it.
+// panelCredentials are the panel's username and the hash of its password. They change with the global lock held, and
+// every session is closed with it.
 type panelCredentials struct{ user, hash string }
 
-// credentialsInUse returns the panel's credentials. Without the global lock they may change right after, and even be
-// one of the old ones and one of the new.
+// credentialsInUse returns the panel's credentials. Without the global lock, they may mix an old one and a new one.
 func credentialsInUse() panelCredentials {
 	return panelCredentials{panelUser.Get(), panelPasswordHash.Get()}
 }
@@ -103,14 +99,14 @@ func console(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 		responseWriter = &panelAnswer{ResponseWriter: responseWriter}
 	}
 
-	// The panel can't be framed by another site and isn't cached (also its 404 outside PA), no browser guesses
-	// another type for its answers than the one they say, and only its own pages run scripts (panelCSP).
+	// Also for the 404 outside PA: no framing, caching or guessing of types, and scripts only in the panel's pages
+	// (panelCSP).
 	panelHeaders := responseWriter.Header()
 	panelHeaders.Set("X-Frame-Options", "DENY")
 	panelHeaders.Set("Content-Security-Policy", panelCSP)
 	panelHeaders.Set("Cache-Control", "no-store")
 	panelHeaders.Set("X-Content-Type-Options", "nosniff")
-	panelHeaders.Set("Referrer-Policy", "no-referrer") // Its addresses go to no other site (the links of its pages)
+	panelHeaders.Set("Referrer-Policy", "no-referrer")
 
 	if !panelAllowed(request) { // PA: the panel answers only on the listed hosts or networks
 		reqMsg(responseWriter, 404)
@@ -133,11 +129,9 @@ func console(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 	return true
 }
 
-// panelAnswer is the answer to an action of the panel, which has WT from when it starts. Counted from when its request
-// came, an action that took longer than WT (a large site deleted, an upload written to a slow disk) was done, and its
-// answer never arrived: the page said "Network error", and asked again it was an error. What limits an action until its
-// answer starts is RT, while its body arrives; and nothing, once it has (writeWithin), as from then on it only waits for
-// what Turbo itself does.
+// panelAnswer gives the answer to an action of the panel WT from when it starts: counted from the request, a long
+// action (a large site deleted) would be done and its answer cut. Until then, only RT limits it, while the body
+// arrives.
 type panelAnswer struct {
 	customNetHttp.ResponseWriter
 	started bool
@@ -164,14 +158,10 @@ func (answer *panelAnswer) Write(data []byte) (int, error) {
 // Unwrap lets ResponseController reach the connection's writer.
 func (answer *panelAnswer) Unwrap() customNetHttp.ResponseWriter { return answer.ResponseWriter }
 
-// panelHSTS sets Strict-Transport-Security in an answer of the panel over TLS: a year on a host of PA while a
-// certificate covers it; max-age=0 on any host that none covers, so that the browser can come back by HTTP (a request
-// on a connection still open, or a TLS session resumed, once the certificate is gone); and none on a host that a
-// certificate covers and isn't of PA. It is set as each request comes in, and again by the actions that may take the
-// certificate away, or the host out of PA, before they answer (setM to a directory without turbo.panel or whose
-// turbo.config changes PA, cfgPC a=0 also when its files were already gone): their answer carried the year decided
-// before them, with no HTTPS left to come back to, and the administrator's browser was kept out of the panel. A host
-// that PA no longer lists may have had the year: without a certificate it gets max-age=0 too.
+// panelHSTS sets Strict-Transport-Security over TLS: a year on a host of PA that a certificate covers; max-age=0 where
+// none does, so that the browser can come back by HTTP; none on the other hosts. The actions that may take the
+// certificate away, or the host out of PA, call it again before they answer, or the year already set would keep the
+// administrator's browser out.
 func panelHSTS(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
 	if request.TLS == nil {
 		return
@@ -182,14 +172,13 @@ func panelHSTS(responseWriter customNetHttp.ResponseWriter, request *customNetHt
 		responseWriter.Header().Set("Strict-Transport-Security", "max-age=0")
 	case panelAccess.Load().hosts[hostName]:
 		responseWriter.Header().Set("Strict-Transport-Security", "max-age=31536000")
-	default: // The year set as the request came in, on a host of PA before the action, isn't kept
+	default: // Drops the year set as the request came in, if the action took the host out of PA
 		responseWriter.Header().Del("Strict-Transport-Security")
 	}
 }
 
-// panelHTTPSRedirect sends a panel request that came over HTTP to HTTPS, on the host it asked for, when a
-// certificate covers that host (the panel's own or a site's) and HTTPS is open: 301 for GET and HEAD, 308 for the
-// rest, which keeps the method and the body.
+// panelHTTPSRedirect sends a panel request that came over HTTP to HTTPS, when a certificate covers its host and HTTPS
+// is open. 308, for what isn't GET or HEAD, keeps the method and the body.
 func panelHTTPSRedirect(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) bool {
 	hostname := hostWithoutPort(request)
 	if certificateFor(hostname) == nil || !httpsListening.Load() {
@@ -203,21 +192,18 @@ func panelHTTPSRedirect(responseWriter customNetHttp.ResponseWriter, request *cu
 	return true
 }
 
-// panelCSP is the Content-Security-Policy of the answers on the panel's origin that are not its pages: its
-// errors, its API answers and, on its own host, everything else. An error template is HTML that the panel's
-// session can set without the password; on the panel's origin, a script in it could read the panel. Without
-// scripts, frames, forms or plugins, a template keeps its styles and data: images.
+// panelCSP is the Content-Security-Policy of what the panel's origin answers besides its pages. An error template is
+// HTML, and a script in it could read the panel: without scripts, frames, forms or plugins, it keeps its styles and
+// data: images.
 const panelCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-// panelPageCSP is the Content-Security-Policy of a file of the panel served from the turbo.dev/ folder of the sites
-// directory (one's own page): its scripts aren't known, so only framing is refused. The README says how to give such
-// a page a policy of its own, with a <meta>.
+// panelPageCSP is the Content-Security-Policy of a panel file served from the turbo.dev/ folder: its scripts aren't
+// known, so only framing is refused. Such a page can set its own with a <meta> (README).
 const panelPageCSP = "frame-ancestors 'none'"
 
-// embeddedPageCSPs are the Content-Security-Policy of each page of the panel embedded in the binary, by its path in
-// embeddedGUI: its own inline script and style, by their hashes, and the panel's own files (its stylesheet, fonts,
-// images and requests), nothing else. They only had frame-ancestors, and anything that got into a page (a value shown
-// without escaping it, say) could run there. Computed once, from the bytes that are served.
+// embeddedPageCSPs are the Content-Security-Policy of each embedded page of the panel, by its path in embeddedGUI: only
+// its own inline script and style, by their hashes, and the panel's files, so that a value shown without escaping can't
+// run.
 var embeddedPageCSPs = sync.OnceValue(func() map[string]string {
 	policies := make(map[string]string)
 	_ = fs.WalkDir(embeddedGUI, ".", func(name string, entry fs.DirEntry, err error) error {
@@ -232,7 +218,7 @@ var embeddedPageCSPs = sync.OnceValue(func() map[string]string {
 })
 
 // inlineHashes are the CSP sources ('sha256-…') of the contents of the elements <tag> of page, written without
-// attributes (a test checks that the pages have no other kind).
+// attributes (a test checks that there is no other kind).
 func inlineHashes(page []byte, tag string) []string {
 	var sources []string
 	open, close := []byte("<"+tag+">"), []byte("</"+tag+">")
@@ -264,8 +250,7 @@ func strictPageCSP(page []byte) string {
 		"; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
 }
 
-// panelPageWriter gives a file of the panel its Content-Security-Policy (policy) only when it is served: an error
-// written in its place (the error template) keeps panelCSP.
+// panelPageWriter sets the policy of a panel file only when it is served: an error written in its place keeps panelCSP.
 type panelPageWriter struct {
 	customNetHttp.ResponseWriter
 	policy      string
@@ -293,22 +278,19 @@ func (w *panelPageWriter) Unwrap() customNetHttp.ResponseWriter { return w.Respo
 func consoleFiles(panelName string, requestPath string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
 	writer := &panelPageWriter{ResponseWriter: responseWriter, policy: panelPageCSP}
 	responseWriter = writer
-	// The path follows the rules of a site's files: decoded, without "..", "\\" or control characters and, on
-	// Windows, without ":" nor device names. Cleaned by itself, a path that started with "/" was taken on Windows
-	// for a network path and could leave turbo.dev/<panel>/, and a device name was opened as a file.
+	// The rules of a site's files: without them, a path could leave turbo.dev/<panel>/ (on Windows, one with a leading
+	// "/" may be a network path) or open a device.
 	cleanPath, ok := cleanRequestPath("/" + requestPath)
 	if !ok {
 		reqMsg(responseWriter, 404)
 		return
 	}
-	// Turbo Dev: a file in turbo.dev/<panel>/ replaces the embedded one; what is missing there comes from the
-	// embedded copy.
+	// A file in turbo.dev/<panel>/ replaces the embedded one; what is missing there comes from the embedded copy.
 	devPath := sitesDir.Get() + putSlash(devGUIDirName) + putSlash(panelName) + cleanPath[1:]
 	if info, err := os.Stat(devPath); err == nil && info.Mode().IsRegular() {
 		customNetHttp.ServeFile(responseWriter, request, devPath)
 		return
 	}
-	// Turbo Dev end
 
 	embeddedName := path.Join(devGUIDirName, panelName, cleanPath)
 	if content, err := fs.ReadFile(embeddedGUI, embeddedName); err == nil {
@@ -323,18 +305,15 @@ func consoleFiles(panelName string, requestPath string, responseWriter customNet
 	reqMsg(responseWriter, 404)
 }
 
-// The panel session cookie: sessionCookieName over HTTP, and sessionCookieNameTLS over TLS, a "__Host-" cookie
-// that browsers only take from the host itself (Secure, Path=/ and no Domain), so another subdomain can't set
-// one in its place. Its path is "/" because a cookie for "/admin:" would not be sent to "/admin:inside:..." (RFC
-// 6265 path matching); dynamic removes it before running a CGI.
+// The panel session cookie, over HTTP and over TLS. Browsers only take a "__Host-" cookie from the host itself, so
+// another subdomain can't set it. Its path is "/" because one for "/admin:" wouldn't be sent to "/admin:inside:..."
+// (RFC 6265); dynamic removes it before running a CGI.
 const (
 	sessionCookieName    = "turbo_session"
 	sessionCookieNameTLS = "__Host-turbo_session"
 )
 
-// sessionLifetime is how long a session lasts without requests, and sessionMaxLifetime how long it lasts at most,
-// however it is used: a copy of a token (a cookie stolen from the same IP) isn't kept alive forever by requesting
-// something every few minutes.
+// Seconds that a session lasts without requests, and at most, so that a stolen token can't be kept alive forever.
 const (
 	sessionLifetime    = 600
 	sessionMaxLifetime = 12 * 3600
@@ -343,8 +322,8 @@ const (
 // loginMaxBodyBytes bounds the body of a login, which is read before anything is checked.
 const loginMaxBodyBytes = 4096
 
-// sessionCookie returns the Set-Cookie value for the panel session. It has no Max-Age, as the server renews
-// the session on each request; deleteIt expires it at once.
+// sessionCookie returns the Set-Cookie value for the panel session, without Max-Age, as the server renews the session
+// on each request. deleteIt expires it at once.
 func sessionCookie(token string, deleteIt bool, request *customNetHttp.Request) string {
 	name := sessionCookieName
 	if request.TLS != nil {
@@ -360,17 +339,15 @@ func sessionCookie(token string, deleteIt bool, request *customNetHttp.Request) 
 	return cookie
 }
 
-// sessionKey is the key of a session in signedInTokens: the client's IP and the token, with a separator that
-// neither has, so that no other IP and token make the same key.
+// sessionKey is the key of a session in signedInTokens. Neither part has the separator: no other IP and token make the
+// same key.
 func sessionKey(clientIP string, token string) string {
 	return clientIP + "|" + token
 }
 
-// panelSession finds the session of a panel request: the first session cookie, of either name, or else the "ok"
-// header that API clients send, whose token is an unexpired session of the client's IP. Every session cookie is
-// tried, as a cookie with the same name set by another subdomain may come first. key is "" without a session;
-// viaCookie says the session came in a cookie, and hasCookie that the request had a session cookie, valid or not.
-// The token is never read from the URL.
+// panelSession finds the session of a panel request, of the client's IP: in any session cookie (one set by another
+// subdomain may come first), or in the "ok" header of API clients, never in the URL. key is "" without one; hasCookie
+// says that the request had a session cookie, valid or not.
 func panelSession(request *customNetHttp.Request, clientIP string) (key string, viaCookie bool, hasCookie bool) {
 	now := time.Now().Unix()
 	globalMutex.RLock()
@@ -383,8 +360,7 @@ func panelSession(request *customNetHttp.Request, clientIP string) (key string, 
 		if cookie.Name != sessionCookieName && cookie.Name != sessionCookieNameTLS {
 			continue
 		}
-		// The cookie of HTTP has no Secure: the browser also sends it in the clear, so over TLS it is no session. A
-		// session opened by HTTP, before the panel had its certificate, signs in again by HTTPS.
+		// The cookie of HTTP has no Secure, so the browser also sends it in the clear: over TLS it is no session.
 		if request.TLS != nil && cookie.Name == sessionCookieName {
 			continue
 		}
@@ -399,16 +375,15 @@ func panelSession(request *customNetHttp.Request, clientIP string) (key string, 
 	return "", false, hasCookie
 }
 
-// loginRequired answers a panel request without an open session: the same body as always, for the pages that look for
-// it; the GUI looks for the header.
+// loginRequired answers a panel request without an open session. The GUI looks for the header, and other pages for the
+// body.
 func loginRequired(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
 	responseWriter.Header().Set("X-Turbo-Login", "required")
-	consoleHTMLRedir("/"+adminPathPrefix+":", responseWriter, request)
+	consoleHTMLRedir("/"+adminPathPrefix+":", responseWriter)
 }
 
-// sessionStillOpen reports whether the session key is still open. A panel action checks it again once its body has
-// arrived: a session closed meanwhile (Close every session, new credentials, an expiry) applies nothing, however
-// slowly the body came. And once more when it is applied (panelAction).
+// sessionStillOpen reports whether the session key is still open. An action checks it again once its body has arrived,
+// and when it is applied (panelAction).
 func sessionStillOpen(key string) (open bool) {
 	withReadLock(func() { open = sessionOpenLocked(key) })
 	return open
@@ -420,9 +395,9 @@ func sessionOpenLocked(key string) bool {
 	return found && expiry > time.Now().Unix()
 }
 
-// renewSession extends a session by sessionLifetime from now, if it is still open: a request that found it
-// valid doesn't bring back a session closed meanwhile. Only requests of the panel's own origin renew it (or
-// those without Sec-Fetch-Site, from API clients): a resource of the panel loaded by another page doesn't.
+// renewSession extends a session by sessionLifetime from now, unless it was closed meanwhile. Only requests of the
+// panel's own origin, or without Sec-Fetch-Site (API clients), renew it: a resource of the panel loaded by another page
+// doesn't.
 func renewSession(key string, request *customNetHttp.Request) {
 	if fetchSite := request.Header.Get("Sec-Fetch-Site"); fetchSite != "" && fetchSite != "same-origin" && fetchSite != "none" {
 		return
@@ -440,8 +415,8 @@ func renewSession(key string, request *customNetHttp.Request) {
 	})
 }
 
-// closeSessionsLocked closes every session, with the lock that changes the credentials: an action applied while its
-// session is open was checked against those in use (panelAction). Callers hold the global lock.
+// closeSessionsLocked closes every session, with the lock that changes the credentials (panelAction). Callers hold the
+// global lock.
 func closeSessionsLocked() {
 	clear(signedInTokens)
 	clear(sessionDeadlines)
@@ -457,13 +432,10 @@ func openSessionLocked(clientIP string) string {
 	return token
 }
 
-// panelAction is an action of the panel on its way to be applied. Its session is looked at when the request comes and
-// once its body has arrived, but before it is applied come its current password (a PBKDF2, and the wait for its turn),
-// what it looks at or writes on the disk, and the wait for the lock. An action whose session was closed in that time was
-// applied all the same: its setP replaced the password that the administrator had just set, and its closeSessions closed
-// the administrator's session and opened one for whoever had been thrown out. So each one is applied with the lock that
-// closes the sessions, and only if its own is still open. That says as much of its password: whatever changes the
-// credentials closes every session with that same lock (closeSessionsLocked).
+// panelAction is an action of the panel on its way to be applied. Its session may be closed while its password is
+// checked or the lock is waited for, so it is applied with the global lock and only if the session is still open
+// (whileOpen). That vouches for its password too: whatever changes the credentials closes every session with that same
+// lock.
 type panelAction struct {
 	responseWriter customNetHttp.ResponseWriter
 	request        *customNetHttp.Request
@@ -472,8 +444,8 @@ type panelAction struct {
 	renewed        time.Time // When it was last renewed: by the request, and then by an upload (keepSession)
 }
 
-// msgSessionEnded is why an action isn't applied when its session is no longer open. Its client gets the answer of a
-// request without a session instead (refused).
+// msgSessionEnded is why an action isn't applied when its session is no longer open. The client gets loginRequired
+// instead (refused).
 const msgSessionEnded = "The session has ended"
 
 // errSessionEnded is msgSessionEnded for the reload of a setM (setSitesDir).
@@ -482,7 +454,7 @@ var errSessionEnded = errors.New("the session has ended")
 // beforeActionApplied runs right before an action takes the global lock to be applied (a hook for tests).
 var beforeActionApplied = func() {}
 
-// whileOpen is check, for the section of the global lock where the action is applied, only if its session is open.
+// whileOpen makes check, which runs with the global lock, run only if the session of the action is open.
 func (action *panelAction) whileOpen(check func() (bool, string)) func() (bool, string) {
 	beforeActionApplied()
 	return func() (bool, string) {
@@ -493,31 +465,28 @@ func (action *panelAction) whileOpen(check func() (bool, string)) func() (bool, 
 	}
 }
 
-// lockedCheck is the lockedCheck of what the action applies, while its session is open.
+// lockedCheck is the package's lockedCheck, while the session of the action is open.
 func (action *panelAction) lockedCheck(check func() (bool, string)) (bool, string) {
 	return lockedCheck(action.whileOpen(check))
 }
 
-// lockedCheckLooking is the lockedCheckLooking of what the action applies, while its session is open.
+// lockedCheckLooking is the package's lockedCheckLooking, while the session of the action is open.
 func (action *panelAction) lockedCheckLooking(look *diskLook, check func() (bool, string)) (bool, string) {
 	return lockedCheckLooking(look, action.whileOpen(check))
 }
 
-// refused answers an action that wasn't applied: with why (message) or, if its session is no longer open, as a request
-// without one.
+// refused answers an action that wasn't applied: with message or, if its session was closed, as a request without one.
 func (action *panelAction) refused(message string) {
 	if !sessionStillOpen(action.session) {
 		loginRequired(action.responseWriter, action.request)
 		return
 	}
-	badReq(action.responseWriter, action.request, message)
+	badReq(action.responseWriter, message)
 }
 
-// renewCredentialsSessionLocked closes every session, the action's own too, after the panel's credentials change, and
-// opens a new one for its client, whose token goes in the answer: in the cookie, which the browser replaces, and, for
-// an API client (a request whose session didn't come in the cookie), in the "ok" header. A browser's page doesn't get it
-// there: its scripts can read a header, never the cookie (HttpOnly). A copy of the old token (a cookie stolen from the
-// same IP, which the session of setU or setP kept until now) is then worth nothing. Callers hold the global lock.
+// renewCredentialsSessionLocked closes every session, so that a stolen copy of a token is worth nothing, and opens a
+// new one for the client of the action. Its token goes in the cookie and, only for an API client, in the "ok" header: a
+// page's scripts can read a header, never the HttpOnly cookie. Callers hold the global lock.
 func (action *panelAction) renewCredentialsSessionLocked() {
 	closeSessionsLocked()
 	token := openSessionLocked(ipAddr(action.request.RemoteAddr))
@@ -527,10 +496,9 @@ func (action *panelAction) renewCredentialsSessionLocked() {
 	}
 }
 
-// sameOriginRequest reports whether the browser says the request comes from the panel's own origin. The
-// session cookie is sent by itself, and SameSite=Strict doesn't stop other origins of the same site (another
-// subdomain served here), so actions authenticated with it need this (CSRF). It can't tell the panel from a
-// page served on the same host: that needs a host of its own for the panel in PA (warnPanelOrigin).
+// sameOriginRequest reports whether the browser says the request comes from the panel's own origin. SameSite=Strict
+// doesn't stop other subdomains, so the actions authenticated with the cookie need this (CSRF). It can't tell the panel
+// from a page of the same host: that needs a host of its own in PA (warnPanelOrigin).
 func sameOriginRequest(request *customNetHttp.Request) bool {
 	if fetchSite := request.Header.Get("Sec-Fetch-Site"); fetchSite != "" {
 		return fetchSite == "same-origin" || fetchSite == "none"
@@ -538,9 +506,8 @@ func sameOriginRequest(request *customNetHttp.Request) bool {
 	return originMatches(request, request.Header.Get("Origin"))
 }
 
-// originMatches reports whether origin, an Origin header, is the request's own origin: its scheme, and its host as
-// canonicalHost leaves it, which the request's Host already is. An Origin with a final dot, which a page loaded from
-// "example.com." sends, was another origin.
+// originMatches reports whether origin, an Origin header, is the request's own: its scheme, and its host in canonical
+// form, as the request's Host already is.
 func originMatches(request *customNetHttp.Request, origin string) bool {
 	scheme := "http://"
 	if request.TLS != nil {
@@ -553,11 +520,9 @@ func originMatches(request *customNetHttp.Request, origin string) bool {
 	return valid && host == request.Host
 }
 
-// crossOriginRequest reports whether the browser says the request comes from another origin than the panel's: a
-// Sec-Fetch-Site other than same-origin or none, or else an Origin of another origin. Without either (curl, a
-// script) it doesn't: those don't come from another page. A login needs no session, so SameSite doesn't guard it:
-// any page could make the administrator's browser log in with wrong credentials, five times, and lock its IP out of
-// the panel (R4-06).
+// crossOriginRequest reports whether the browser says the request comes from another origin; curl or a script says
+// nothing. SameSite doesn't guard a login, which needs no session: any page could make the administrator's browser fail
+// logins until its IP is locked out.
 func crossOriginRequest(request *customNetHttp.Request) bool {
 	if fetchSite := request.Header.Get("Sec-Fetch-Site"); fetchSite != "" {
 		return fetchSite != "same-origin" && fetchSite != "none"
@@ -579,8 +544,7 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 		request.RequestURI = panelPageName
 	}
 
-	// Expired sessions are no longer valid; main's periodic task removes them, so a panel request takes no lock
-	// for that.
+	// main's periodic task removes the expired sessions, which aren't valid: a panel request takes no lock for that.
 	clientIP := ipAddr(request.RemoteAddr)
 	currentSession, fromCookie, hasSessionCookie := panelSession(request, clientIP)
 	isSessionValid := currentSession != ""
@@ -597,11 +561,11 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 		if isSessionValid {
 			withGlobalLock(func() { delete(signedInTokens, currentSession); delete(sessionDeadlines, currentSession) })
 		}
-		if hasSessionCookie { // Without one there is nothing to delete: another page's form, sent without it, deleted it
+		if hasSessionCookie { // Without one there is nothing to delete, and the form of another page, sent without it, must not delete it
 			responseWriter.Header().Add("Set-Cookie", sessionCookie("", true, request))
 		}
 
-		consoleHTMLRedir("/"+adminPathPrefix+":", responseWriter, request)
+		consoleHTMLRedir("/"+adminPathPrefix+":", responseWriter)
 		return true
 
 	case adminInsideName:
@@ -612,7 +576,7 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 			}
 			renewSession(currentSession, request)
 
-			if withoutAction && request.Method == customNetHttp.MethodPost { // No action to take: the page answered it with 200
+			if withoutAction && request.Method == customNetHttp.MethodPost { // No action to take
 				reqMsg(responseWriter, 400)
 				return true
 			}
@@ -626,8 +590,7 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 		loginRequired(responseWriter, request)
 		return true
 	case "":
-		// Login: only POST /admin:, with the credentials in a small body (never in the URL, which turbo.visits
-		// records), read before anything is checked.
+		// Login: only POST /admin:, with the credentials in a small body, never in the URL, which turbo.visits records.
 		if request.Method != customNetHttp.MethodPost || colonIdx != -1 { // Not "/admin::..."
 			return false
 		}
@@ -661,8 +624,8 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 				reqMsg(responseWriter, 429)
 				return true
 			}
-			// The default password opens a session only from this machine (O4): a Turbo just installed, or whose unit
-			// lost the file with its credentials, would let anyone who reaches it in.
+			// Only from this machine: whoever reaches a Turbo just installed, or one that lost its credentials, would
+			// get in.
 			opens := request.PostForm["p"][0] != defaultPanelPassword || localUnproxied(request, clientIP)
 			token, loginOK, busy := signIn(request.PostForm["u"][0], request.PostForm["p"][0], clientIP, opens)
 			if busy {
@@ -682,11 +645,9 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 			if loginOK {
 				finishLoginAttempt(attempt, false)
 				forgetLoginFailures(clientIP)
-				// The browser panel uses the cookie; API clients send the token in the "ok" header, and get it in the
-				// body. A browser's page gets "ok" alone, as renewCredentialsSessionLocked gives it: its scripts can read
-				// the body, never the cookie (HttpOnly). It is known by Sec-Fetch-Site or, where the browser doesn't send
-				// it (a page that isn't a secure context: the panel by HTTP on another host than localhost), by Origin,
-				// which the POST of a page carries; crossOriginRequest already refused the ones of another origin.
+				// API clients take the token from the body. A browser's page gets "ok" alone, as its scripts can read
+				// the body but never the HttpOnly cookie. It is known by Sec-Fetch-Site or, where the browser doesn't
+				// send it (HTTP on a host other than localhost), by the Origin of its POST.
 				responseWriter.Header().Add("Set-Cookie", sessionCookie(token, false, request))
 				if request.Header.Get("Sec-Fetch-Site") != "" || request.Header.Get("Origin") != "" {
 					token = ""
@@ -698,15 +659,15 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 			}
 			return true
 		}
-		reqMsg(responseWriter, 400) // A login without its credentials (API §10): the login page answered it with 200
+		reqMsg(responseWriter, 400) // A login without its credentials (API §10)
 		return true
 	}
 	return false
 }
 
-// Failed logins per IP: after loginMaxFailures within loginFailureWindow, the IP gets 429 without any
-// PBKDF2 for a while that doubles with each block (1, 2, 4... minutes, up to 15). A correct login forgets them.
-// The attempts still being checked count too, so that concurrent ones can't add up to more.
+// Failed logins per client: after loginMaxFailures within loginFailureWindow, it gets 429 without any PBKDF2, for a
+// time that doubles with each block up to loginLongestBlock. The attempts still being checked count too, so that
+// concurrent ones can't add up to more.
 const (
 	loginMaxFailures   = 5
 	loginFailureWindow = 10 * time.Minute
@@ -723,37 +684,33 @@ type loginFailures struct {
 }
 
 var (
-	loginFailuresMutex sync.Mutex // Guards loginFailuresByIP and loginFailuresPeak, apart from globalMutex
+	loginFailuresMutex sync.Mutex // Guards the failed logins, loginTrusted and sessionPasswordChecks, apart from globalMutex
 	loginFailuresByIP  = make(map[string]*loginFailures)
-	// loginFailuresPeak is the most entries loginFailuresByIP had since it was made: cleanLoginFailures makes it anew
-	// once it holds far fewer, as Go never gives back the room of a map.
+	// loginFailuresPeak is the most entries loginFailuresByIP has had. Go never gives back the room of a map, so
+	// cleanLoginFailures makes it anew once it holds far fewer.
 	loginFailuresPeak int
 )
 
-// loginFailuresLimit is how many clients and networks the failed logins keep. Beyond it, the attempts of a client
-// without an entry count in loginOverflowKey, with those of every other new client, as the limiter's entries do
-// (ipReferenceLimit): a burst of addresses, each with one attempt, grew the map without a bound. A trusted client
-// (loginTrustDuration) keeps its own. A variable so that tests can lower it.
+// loginFailuresLimit bounds loginFailuresByIP against a burst of addresses: beyond it, new clients share
+// loginOverflowKey, except the trusted ones. A variable for tests.
 var loginFailuresLimit = 100000
 
-// loginOverflowKey is the entry of the clients that come once loginFailuresLimit is reached: no IP nor network is
-// written so. Its limit is that of a network (loginMaxNetworkFailures).
+// loginOverflowKey is no IP nor network. Its limit is that of a network (loginMaxNetworkFailures).
 const loginOverflowKey = "*"
 
-// loginMaxNetworkFailures is how many failed logins the /64s of an IPv6 /48 may make together within
-// loginFailureWindow: a /48, which a tunnel broker gives away, is 65 536 /64s, each with its own loginMaxFailures.
+// loginMaxNetworkFailures is how many failed logins an IPv6 /48 may make within loginFailureWindow: one client can have
+// a whole /48, which is 65 536 /64s, each with its own loginMaxFailures.
 const loginMaxNetworkFailures = 20
 
-// loginLimit is a count of failed logins and its limit: that of the client (an IPv4 address or an IPv6 /64), or
-// that of its IPv6 /48.
+// loginLimit is a count of failed logins and its limit: that of a client (an IPv4 address or an IPv6 /64) or of its
+// /48.
 type loginLimit struct {
 	key string
 	max int
 }
 
-// loginTrustDuration is how long, after a correct login, its client (limiterKey) is trusted: its logins skip the
-// brake of its /48, which a neighbour (the rest of a provider's or a mobile operator's network) could otherwise hold,
-// though not its own, and they may take the PBKDF2 slot kept for the sessions.
+// loginTrustDuration is how long a client (limiterKey) is trusted after a correct login: its logins skip the limit of
+// its /48, which a neighbour could hold, and may take passwordReservedSlot.
 const loginTrustDuration = 12 * time.Hour
 
 // loginTrusted are the trusted clients (limiterKey), each until when. Guarded by loginFailuresMutex.
@@ -772,8 +729,8 @@ func trustedClient(ip string) bool {
 	return trustedClientLocked(ip)
 }
 
-// loginLimitsLocked are the counts a login attempt of ip goes into: its client's, and its /48's unless the client is
-// trusted. Callers hold loginFailuresMutex.
+// loginLimitsLocked are the counts a login attempt of ip goes into: its client's and, unless it is trusted, its /48's.
+// Callers hold loginFailuresMutex.
 func loginLimitsLocked(ip string) []loginLimit {
 	limits := []loginLimit{{limiterKey(ip), loginMaxFailures}}
 	if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() == nil && !trustedClientLocked(ip) {
@@ -782,21 +739,19 @@ func loginLimitsLocked(ip string) []loginLimit {
 	return limits
 }
 
-// loginAttempt is the counts a login attempt entered (startLoginAttempt), which it leaves (finishLoginAttempt): its
-// client's, and its /48's if the client wasn't trusted when it started. Taken again at the end, a correct login of the
-// same client in between (which trusts it) left the /48 with an attempt in flight forever, and 20 of those blocked it.
+// loginAttempt is the counts a login attempt entered, which finishLoginAttempt leaves. Worked out again then, they
+// would lack the /48 of a client trusted meanwhile, left with an attempt in flight forever.
 type loginAttempt []loginLimit
 
 // startLoginAttempt starts a login attempt of ip, which finishLoginAttempt must end, and returns it and 0; or, without
-// starting it, the seconds to wait: what is left of a block of its client or of its /48, or passwordSlotWait while
-// the failures and the attempts being checked already reach their limit; the longest of them, as each one holds it (the
-// first found was said, and the next login was refused by the other one).
+// starting it, the seconds to wait: the longest of the blocks that hold it, and passwordSlotWait while the failures and
+// the attempts being checked reach a limit.
 func startLoginAttempt(ip string) (loginAttempt, int64) {
 	loginFailuresMutex.Lock()
 	defer loginFailuresMutex.Unlock()
 	limits := loginLimitsLocked(ip)
 	if len(loginFailuresByIP) >= loginFailuresLimit && !trustedClientLocked(ip) {
-		// Full: the counts without an entry yet go to the one of every other new client
+		// Full: the counts without an entry go to the shared one
 		shared := false
 		kept := make([]loginLimit, 0, len(limits))
 		for _, limit := range limits {
@@ -809,8 +764,7 @@ func startLoginAttempt(ip string) (loginAttempt, int64) {
 		limits = kept
 	}
 	now, wait := time.Now(), time.Duration(0)
-	// Looked at before any entry is made: an attempt that a block of its /48 refused left an entry for its /64, and a
-	// /48 has 65 536 of them
+	// Looked at before any entry is made: an attempt refused by a block of its /48 must not leave one for its /64
 	for _, limit := range limits {
 		failures, found := loginFailuresByIP[limit.key]
 		if !found {
@@ -843,10 +797,8 @@ func startLoginAttempt(ip string) (loginAttempt, int64) {
 	return limits, 0
 }
 
-// finishLoginAttempt ends an attempt started by startLoginAttempt and, if it failed, counts the failure and blocks
-// its client, or its /48, when it reaches the limit. The lines of turbo.denials of those blocks are written once
-// loginFailuresMutex is released: written with it held, a disk that took long to write them held every login and
-// every check of the current password with it.
+// finishLoginAttempt ends an attempt and, if it failed, counts the failure, and blocks what reaches its limit. The
+// lines of turbo.denials are written once loginFailuresMutex is released: a slow disk would hold every login.
 func finishLoginAttempt(attempt loginAttempt, failed bool) {
 	var denials []string
 	defer func() {
@@ -879,8 +831,8 @@ func finishLoginAttempt(attempt loginAttempt, failed bool) {
 	}
 }
 
-// forgetLoginFailures clears the failed logins of the client of ip after a correct one (not those of its /48,
-// which other clients may share), and trusts it for loginTrustDuration.
+// forgetLoginFailures clears, after a correct login, the failures of the client of ip, not those of its /48, which
+// others may share, and trusts it for loginTrustDuration.
 func forgetLoginFailures(ip string) {
 	loginFailuresMutex.Lock()
 	delete(loginFailuresByIP, limiterKey(ip))
@@ -888,8 +840,8 @@ func forgetLoginFailures(ip string) {
 	loginFailuresMutex.Unlock()
 }
 
-// cleanLoginFailures forgets the IPs whose window and block ended more than loginLongestBlock ago (main's
-// periodic cleanup): their next block starts again from the first length.
+// cleanLoginFailures forgets, periodically, the entries whose window and block ended more than loginLongestBlock ago,
+// the trusts that ended and the password checks of closed sessions.
 func cleanLoginFailures() {
 	live := make(map[string]bool)
 	withReadLock(func() { // The sessions still open, whose wrong current passwords are kept
@@ -906,8 +858,7 @@ func cleanLoginFailures() {
 			delete(loginFailuresByIP, ip)
 		}
 	}
-	// Go never gives back the room of a map: made anew once it holds far fewer than it once did, a burst of addresses
-	// kept its room for good
+	// Far fewer than at its peak: made anew (loginFailuresPeak)
 	if loginFailuresPeak >= 1024 && len(loginFailuresByIP)*8 < loginFailuresPeak {
 		kept := make(map[string]*loginFailures, len(loginFailuresByIP))
 		for ip, failures := range loginFailuresByIP {
@@ -927,8 +878,7 @@ func cleanLoginFailures() {
 	}
 }
 
-// warnDefaultCredentials logs when the panel still has the default password, with the default username or another
-// one (TURBO_USER alone leaves the password Admin).
+// warnDefaultCredentials logs when the panel still has the default password, with the default username or another.
 func warnDefaultCredentials() {
 	switch {
 	case !passwordMatches(defaultPanelPassword):
@@ -939,19 +889,18 @@ func warnDefaultCredentials() {
 	}
 }
 
-// panelUserValid says whether a panel username can be used and saved as "U": 1 to 24 bytes, without control
-// characters, as setU and turbo.config take it.
+// panelUserValid says whether a panel username can be used and saved as "U": 1 to 24 bytes, without control characters.
 func panelUserValid(user string) bool {
 	return len(user) >= 1 && len(user) <= 24 && textAllowed(user, false)
 }
 
-func consoleHTMLRedir(redirectURL string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
+func consoleHTMLRedir(redirectURL string, responseWriter customNetHttp.ResponseWriter) {
 	responseWriter.Header().Set(contentTypeHeader, "text/html; charset=UTF-8")
 	respond(responseWriter, "<meta http-equiv='refresh' content='0; URL="+redirectURL+"'/>")
 }
 
-// panelAccessList is the parsed "PA" setting: host names the panel answers on, and client networks it answers
-// to. An empty list means no restriction.
+// panelAccessList is the parsed "PA" setting: the hosts the panel answers on, and the client networks it answers to.
+// Empty, it restricts nothing.
 type panelAccessList struct {
 	setting  string
 	hosts    map[string]bool
@@ -965,10 +914,9 @@ func init() {
 	panelAccess.Store(&panelAccessList{})
 }
 
-// parsePanelAccess reads "PA": comma-separated host names (matched with the request's Host) and CIDR networks
-// (matched with the client's IP). "" or "*" means no restriction. With both kinds, a request needs both. The
-// Host header is chosen by the client: a host name gives the panel an origin of its own, apart from the sites,
-// while networks are what limits who can reach it.
+// parsePanelAccess reads "PA": comma-separated hosts and CIDR networks; with both kinds, a request needs both. "" or
+// "*" means no restriction. The client chooses the Host header: a host gives the panel an origin of its own, and
+// networks are what limits who can reach it.
 func parsePanelAccess(setting string) (*panelAccessList, string) {
 	list := &panelAccessList{hosts: make(map[string]bool)}
 	setting = strings.TrimSpace(setting)
@@ -999,7 +947,7 @@ func parsePanelAccess(setting string) (*panelAccessList, string) {
 			if address, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]")); err == nil {
 				entry = address.Unmap().String() // As panelAllowed compares it: "[::1]" and "::1" are the same host
 				list.ipHosts = append(list.ipHosts, entry)
-			} else if valid, _ := hostOk(entry, false); !valid {
+			} else if valid, _ := hostOk(entry); !valid {
 				return nil, "Invalid host: " + entry
 			}
 			list.hosts[entry] = true
@@ -1013,15 +961,14 @@ func parsePanelAccess(setting string) (*panelAccessList, string) {
 	return list, ""
 }
 
-// isClientIP reports whether denying ip would deny the address the request comes from: it is that address, or an
-// IPv6 address of its /64, which a denial covers (deniedUntil).
+// isClientIP reports whether denying ip would deny the client of the request: a denial covers the /64 of an IPv6
+// address.
 func isClientIP(ip string, request *customNetHttp.Request) bool {
 	denied := net.ParseIP(strings.TrimSpace(ip))
 	return denied != nil && limiterKey(ipAddr(denied.String())) == limiterKey(ipAddr(request.RemoteAddr))
 }
 
-// panelAllowed reports whether the panel answers this request under "PA": on one of its hosts, if it has any,
-// and from one of its networks, if it has any.
+// panelAllowed reports whether "PA" lets this request reach the panel.
 func panelAllowed(request *customNetHttp.Request) bool {
 	return panelAccessProblem(panelAccess.Load(), request) == ""
 }
@@ -1035,9 +982,8 @@ func panelAccessProblem(list *panelAccessList, request *customNetHttp.Request) s
 	if len(list.networks) == 0 {
 		return ""
 	}
-	// With networks and no host, the panel answers on an IP address or localhost, which no other page can take: a
-	// page of any name that the browser of someone in those networks loads, and whose name then resolves to Turbo
-	// (DNS rebinding), would otherwise reach the panel from them, on its own origin.
+	// DNS rebinding: a page whose name then resolves to Turbo, loaded by someone in those networks, would reach the
+	// panel on its own origin. No page can take an IP address or localhost.
 	if _, notAddress := netip.ParseAddr(hostName); len(list.hosts) == 0 && notAddress != nil && hostName != "localhost" {
 		return "the host " + hostName + " is a name, and PA only has networks: use an IP address, or add the host to PA"
 	}
@@ -1050,16 +996,12 @@ func panelAccessProblem(list *panelAccessList, request *customNetHttp.Request) s
 	return "the IP " + ipAddr(request.RemoteAddr) + " is not in any network of the list"
 }
 
-// panelRequestRoom is what MBB and MHB leave, at the least, to the panel's own requests when the panel lowers them. For
-// the parameters it is all they have: those that put a limit right, a value and a password, take a fifth of it. For the
-// headers it comes on top of those of the request that sets the limit: opening the page takes a longer Accept than its
-// scripts do, and over HTTPS a browser adds fields that it doesn't send over HTTP.
+// panelRequestRoom is what MBB and MHB leave, at the least, to the panel's own requests. For MHB it is added to the
+// headers of the request that sets it: those of others of the panel take more, and HTTPS adds fields.
 const panelRequestRoom = 1024
 
-// panelLimitProblem says why the panel can't lower a limit (MBB or MHB) to value, or "": its own requests wouldn't fit
-// in it, and it could be neither put right nor saved. 10 for MBB, meant as megabytes, was enough: every action with
-// parameters got 413 from then on. And with an MHB of 600 browsers got 431 over HTTPS, on the panel and on every site.
-// Only the panel refuses it: a turbo.config may have less, as it is put right by editing it.
+// panelLimitProblem says why the panel can't lower MBB or MHB to value, or "": its own requests wouldn't fit, and it
+// couldn't be undone from the panel. A turbo.config may have less, as it is put right by editing it.
 func panelLimitProblem(key string, value string, request *customNetHttp.Request) string {
 	limit, err := strconv.ParseInt(value, 10, 64)
 	if err != nil { // Its validator says so
@@ -1079,9 +1021,8 @@ func panelLimitProblem(key string, value string, request *customNetHttp.Request)
 	return ""
 }
 
-// headerListSize is what the headers of request take for MHB over HTTP/2: the name and the value of each field and 32
-// bytes more, those of the method, the scheme, the host and the address included. The same ones take less over HTTP/1.1,
-// but a browser uses HTTP/2 as soon as the panel has HTTPS.
+// headerListSize is what the headers of request take for MHB over HTTP/2, which a browser uses as soon as the panel has
+// HTTPS: the name and the value of each field, the pseudo-headers included, and 32 bytes more.
 func headerListSize(request *customNetHttp.Request) (size int64) {
 	count := func(name string, value string) { size += int64(len(name) + len(value) + 32) }
 	count(":method", request.Method)
@@ -1102,8 +1043,8 @@ func headerListSize(request *customNetHttp.Request) (size int64) {
 	return size
 }
 
-// panelHostConflict says which host of the list serves a site, which would put the panel in the same origin as
-// that site's pages, or "" if none does. Callers hold the global lock.
+// panelHostConflict says which host of the list serves a site, whose pages would share the panel's origin, or "".
+// Callers hold the global lock.
 func panelHostConflict(list *panelAccessList) string {
 	hosts := make([]string, 0, len(list.hosts))
 	for hostName := range list.hosts {
@@ -1118,9 +1059,8 @@ func panelHostConflict(list *panelAccessList) string {
 	return ""
 }
 
-// panelHostServedBy returns the host where the panel answers that siteKey serves, or "" if it serves none: a host of
-// PA or, with PA of networks only, where the panel answers on the IP addresses and on localhost (panelAccessProblem),
-// "localhost" or "the IP addresses" (the site *). Callers hold the global lock.
+// panelHostServedBy returns the host of the panel that siteKey serves, or "": one of PA or, with networks only
+// (panelAccessProblem), "localhost" or "the IP addresses". Callers hold the global lock.
 func panelHostServedBy(siteKey string) string {
 	list := panelAccess.Load()
 	for hostName := range list.hosts {
@@ -1139,8 +1079,8 @@ func panelHostServedBy(siteKey string) string {
 	return ""
 }
 
-// panelAnswersOn reports whether the panel answers on the host name (in lower case): one of PA, or, with PA of networks
-// only, localhost or an IP address.
+// panelAnswersOn reports whether the panel answers on hostName (in lower case): a host of PA or, with networks only,
+// localhost or an IP address.
 func panelAnswersOn(hostName string) bool {
 	list := panelAccess.Load()
 	if list.hosts[hostName] {
@@ -1153,8 +1093,8 @@ func panelAnswersOn(hostName string) bool {
 	return hostName == "localhost" || notAddress == nil
 }
 
-// warnPanelOrigin logs when the panel shares an origin with the sites: PA has no host, or one of its hosts
-// serves a site (accepted from turbo.config, so as not to break it). Callers hold the global read lock.
+// warnPanelOrigin logs when the panel shares an origin with the sites, which turbo.config may bring about. Callers hold
+// the global lock, at least for reading.
 func warnPanelOrigin() {
 	list := panelAccess.Load()
 	if len(list.hosts) == 0 && len(list.networks) > 0 {
@@ -1171,9 +1111,8 @@ func warnPanelOrigin() {
 	}
 }
 
-// panelHostSites returns the site that serves each host where the panel answers, "" where none does: the hosts of PA or,
-// with PA of networks only, localhost (the IP addresses, where it answers too, only the site * has them). Callers hold the
-// global lock.
+// panelHostSites returns the site that serves each host of the panel, or "": those of PA or, with networks only,
+// localhost (only the site * can serve the IP addresses). Callers hold the global lock.
 func panelHostSites() map[string]string {
 	list := panelAccess.Load()
 	sites := make(map[string]string, len(list.hosts))
@@ -1186,11 +1125,10 @@ func panelHostSites() map[string]string {
 	return sites
 }
 
-// panelHostProblem says why the panel can't take what (a site, or the redirection of its www) from the sites, or "": a host
-// where the panel answers, which no site serves, would have one. All that is under the name of a site is its own, also what
-// it answers 404 to (hostExist), and once it goes the wildcard of another takes it: its pages would share the panel's
-// origin, which addSite, addSubdomain, addAlias and setPA refuse. A host that a site serves already is no reason: deleting
-// that site is how it is put right. take takes it, and putBack leaves everything as it was. Callers hold the global lock.
+// panelHostProblem says why what (a site, or the redirection of its www) can't be taken away, or "": another site's
+// wildcard would then serve a host of the panel, and share its origin. A host served already is no reason: deleting
+// that site is how it is put right. take takes what away, and putBack leaves everything as it was. Callers hold the
+// global lock.
 func panelHostProblem(what string, take func(), putBack func()) string {
 	before := panelHostSites()
 	after := func() map[string]string {
@@ -1206,8 +1144,8 @@ func panelHostProblem(what string, take func(), putBack func()) string {
 	return ""
 }
 
-// warnPanelHostsTaken logs, once a site is gone, the hosts where the panel answers that a site serves now and didn't
-// before (panelHostSites).
+// warnPanelHostsTaken logs, once a site is gone, the hosts of the panel that another site serves instead
+// (panelHostSites).
 func warnPanelHostsTaken(before map[string]string) {
 	var after map[string]string
 	withReadLock(func() { after = panelHostSites() })
@@ -1218,16 +1156,15 @@ func warnPanelHostsTaken(before map[string]string) {
 	}
 }
 
-// newSessionToken returns 32 random bytes in hex, unrelated to the credentials and unique per login.
+// newSessionToken returns 32 random bytes in hex.
 func newSessionToken() string {
 	random := make([]byte, 32)
 	rand.Read(random) // Never fails (crypto/rand)
 	return hex.EncodeToString(random)
 }
 
-// hashPassword returns "pbkdf2-sha256$<iterations>$<salt>$<key>" (standard base64), the "PH" format of
-// turbo.config, with a random 16-byte salt and a 32-byte key. PBKDF2 can fail (in FIPS 140 mode, for one), and
-// then there is no hash to use.
+// hashPassword returns the "PH" of turbo.config: "pbkdf2-sha256$<iterations>$<salt>$<key>" (standard base64). PBKDF2
+// can fail, as in FIPS 140 mode.
 func hashPassword(password string) (string, error) {
 	salt := make([]byte, 16)
 	rand.Read(salt) // Never fails (crypto/rand)
@@ -1248,8 +1185,8 @@ func parsePasswordHash(hash string) (iterations int, salt []byte, key []byte, ok
 	if err != nil || iterations < 1 || iterations > 10000000 {
 		return 0, nil, nil, false
 	}
-	// Bounded: each login derives a key of this length (a PBKDF2 per 32 bytes), so a "PH" with a huge key would make
-	// every failed login cost minutes. hashPassword writes 16 bytes of salt and 32 of key.
+	// Bounded: each login derives a key of this length, a PBKDF2 per 32 bytes, and a huge one would make it cost
+	// minutes.
 	salt, err = base64.StdEncoding.DecodeString(parts[2])
 	if err != nil || len(salt) < 8 || len(salt) > 64 {
 		return 0, nil, nil, false
@@ -1261,8 +1198,7 @@ func parsePasswordHash(hash string) (iterations int, salt []byte, key []byte, ok
 	return iterations, salt, key, true
 }
 
-// setPanelPassword replaces the panel password; only its hash is kept. If it can't be hashed, the password in
-// use stays and the error is returned.
+// setPanelPassword replaces the panel password; only its hash is kept. If it can't be hashed, the one in use stays.
 func setPanelPassword(password string) error {
 	hash, err := hashPassword(password)
 	if err != nil {
@@ -1272,32 +1208,17 @@ func setPanelPassword(password string) error {
 	return nil
 }
 
-// applyPasswordHash makes hash, made by hashPassword from password, the panel's password.
-// The current username and the new password are a pair that matches: a login with them needs no PBKDF2.
+// applyPasswordHash makes hash, that of password, the panel's. A login with it and the current username needs no
+// PBKDF2.
 func applyPasswordHash(hash string, password string) {
 	panelPasswordHash.Set(hash)
 	verifiedPassword.Store(&passwordCheck{hash, sha256.Sum256([]byte(hash + "\x00" + password))})
 	verifiedLogin.Store(&passwordCheck{hash, sha256.Sum256([]byte(hash + "\x00" + panelUser.Get() + "\x00" + password))})
 }
 
-// newPasswordHash checks a new panel password and returns its hash, or why it can't be used (problem), or the
-// error that kept it from being hashed. It costs two PBKDF2; setP, which knows the current password, uses
-// setPasswordHash, before taking the global lock.
-func newPasswordHash(password string) (hash string, problem string, err error) {
-	if length := len(password); length < minNewPasswordBytes || length > maxPasswordBytes {
-		return "", "The password must have " + strconv.Itoa(minNewPasswordBytes) + " to " + strconv.Itoa(maxPasswordBytes) + " bytes", nil
-	}
-	if passwordMatches(password) {
-		return "", "Password unchanged", nil
-	}
-	hash, err = hashPassword(password)
-	return hash, "", err
-}
-
-// setPasswordHash is newPasswordHash for setP, whose current password (current, its b) has just matched: the new
-// one is unchanged only if it is that one, which needs no PBKDF2, and its hash takes a PBKDF2 slot, the one kept for
-// the sessions too, waiting at most passwordSlotWait (busy: none came). newPasswordHash compared it with the hash, a
-// PBKDF2 more that waited for a free slot as long as a flood of logins took them.
+// setPasswordHash returns the hash of a new panel password, or why it can't be used (problem) or made (err). current is
+// the one in use, which has just matched. Hashing takes a slot, the reserved one too, waiting at most passwordSlotWait
+// (busy: none came).
 func setPasswordHash(password string, current string) (hash string, problem string, busy bool, err error) {
 	if length := len(password); length < minNewPasswordBytes || length > maxPasswordBytes {
 		return "", "The password must have " + strconv.Itoa(minNewPasswordBytes) + " to " + strconv.Itoa(maxPasswordBytes) + " bytes", false, nil
@@ -1314,25 +1235,22 @@ func setPasswordHash(password string, current string) (hash string, problem stri
 	return hash, "", false, err
 }
 
-// passwordSlotWait is how long a password check from a request waits for a PBKDF2 slot before giving up with 503:
-// a flood of logins can't keep the administrator waiting without limit.
+// passwordSlotWait is how long a password check from a request waits for a PBKDF2 slot before giving up with 503.
 const passwordSlotWait = 2 * time.Second
 
-// minNewPasswordBytes and maxPasswordBytes bound the length of a password: a new one (setP) needs at least
-// minNewPasswordBytes, as the failed-login limits only slow down guessing a short one; one already in use
-// (turbo.config, TURBO_PASSWORD) keeps working, with a warning at startup if it is shorter.
+// Only a new password (setP) needs the minimum, as the login limits only slow down guessing a short one. One in use
+// keeps working, with a warning at startup if it is that of TURBO_PASSWORD.
 const (
 	minNewPasswordBytes = 12
 	maxPasswordBytes    = 64
 )
 
-// passwordReservedSlot is a PBKDF2 slot kept for the password checks of the requests with a panel session (the
-// current password of an action) and of the logins of the trusted clients (trustedClient): a flood of logins from
-// elsewhere, which takes the other slots, doesn't keep the administrator out (503).
+// passwordReservedSlot is a PBKDF2 slot kept for the requests with a panel session and the logins of the trusted
+// clients: a flood of logins from elsewhere can't keep the administrator out.
 var passwordReservedSlot = make(chan struct{}, 1)
 
-// acquirePasswordSlot takes a PBKDF2 slot, waiting at most wait (0: as long as needed); priority callers may also
-// take passwordReservedSlot. It returns how to give it back, or false if there was none in time.
+// acquirePasswordSlot takes a PBKDF2 slot, waiting at most wait (0: as long as needed), or passwordReservedSlot with
+// priority. It returns how to give it back, or false if there was none in time.
 func acquirePasswordSlot(wait time.Duration, priority bool) (release func(), acquired bool) {
 	slots, reserved := passwordHashSlots, passwordReservedSlot
 	normal := func() { <-slots }
@@ -1360,8 +1278,7 @@ func acquirePasswordSlot(wait time.Duration, priority bool) (release func(), acq
 	}
 }
 
-// defaultPanelUser and defaultPanelPassword are the panel's username and password until they are changed (setU and
-// setP, turbo.config, or TURBO_USER and TURBO_PASSWORD).
+// defaultPanelUser and defaultPanelPassword are the panel's credentials until they are changed.
 const (
 	defaultPanelUser     = "Turbo"
 	defaultPanelPassword = "Admin"
@@ -1370,11 +1287,9 @@ const (
 // defaultPasswordLocalOnly is the answer to a login with the default password from elsewhere than this machine.
 const defaultPasswordLocalOnly = "The default password only signs in from this machine, at http://localhost (or 127.0.0.1, ::1) and without a proxy: sign in there, through an SSH tunnel for example, and change it, or set TURBO_PASSWORD"
 
-// localUnproxied reports whether a request comes from this machine (a loopback address), to a name of it (localhost,
-// a loopback address, or a host of PA, the panel's own), and not through a proxy on it (proxyHeaders), which would
-// make every client look local. The name keeps out a page of another name that the browser of someone on this machine
-// loads and whose name then resolves to 127.0.0.1 (DNS rebinding): its requests come from a loopback address too,
-// with its own origin.
+// localUnproxied reports whether a request comes from this machine, to a loopback name or address or a host of PA, and
+// not through a proxy (proxyHeaders), which would make every client look local. The name stops DNS rebinding: a page
+// loaded on this machine whose name then resolves to 127.0.0.1.
 func localUnproxied(request *customNetHttp.Request, clientIP string) bool {
 	if parsed := net.ParseIP(clientIP); parsed == nil || !parsed.IsLoopback() {
 		return false
@@ -1392,19 +1307,19 @@ func localUnproxied(request *customNetHttp.Request, clientIP string) bool {
 	return true
 }
 
-// proxyHeaders are the headers by which a proxy in front says it is there. A local forwarder that sends none (a TCP
-// tunnel, or nginx without proxy_set_header) makes its clients look local: the README asks for one of them.
+// proxyHeaders say that there is a proxy in front. One that sends none (a TCP tunnel, or nginx without
+// proxy_set_header) makes its clients look local: the README asks for one of them.
 var proxyHeaders = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Via", "CF-Connecting-IP", "True-Client-IP"}
 
-// passwordMatches reports whether password is the panel's (or internalAuth), comparing in constant time. It
-// waits for a PBKDF2 slot as long as needed.
+// passwordMatches reports whether password is the panel's (or internalAuth), waiting for a PBKDF2 slot as long as
+// needed.
 func passwordMatches(password string) bool {
 	matches, _ := checkPassword(password, 0, false)
 	return matches
 }
 
-// checkPassword is passwordMatches waiting at most wait for a PBKDF2 slot (0: as long as needed), the reserved one
-// too with priority. busy reports that there was none in time, and then matches is false.
+// checkPassword is passwordMatches waiting at most wait for a PBKDF2 slot (acquirePasswordSlot). busy reports that
+// there was none in time, and then matches is false.
 func checkPassword(password string, wait time.Duration, priority bool) (matches bool, busy bool) {
 	if subtle.ConstantTimeCompare([]byte(password), []byte(internalAuth)) == 1 {
 		return true, false
@@ -1412,13 +1327,11 @@ func checkPassword(password string, wait time.Duration, priority bool) (matches 
 	return passwordMatchesHash(panelPasswordHash.Get(), password, wait, true, priority)
 }
 
-// signIn checks the credentials of a login of clientIP and, if they match, opens its session and returns its token
-// (not if opens is false: the default password, from elsewhere than this machine). busy is checkPassword's.
+// signIn checks the credentials of a login of clientIP and, if they match and opens is true, opens its session and
+// returns its token. busy is checkPassword's.
 //
-// They must still match when the session opens. A change of the credentials (setU, setP, setM or a reload) closes every
-// session, and a login that had been checked against the old ones opened its own right after: whoever the change was to
-// throw out went on in the panel for up to 12 hours. The session opens with the lock that changes them: if they changed
-// since they were looked at, the login is checked again, as one that comes after the change.
+// The session opens with the lock that changes the credentials, and only if they are still those checked; if not, the
+// login is checked again. Their change closes every session, and this one would outlive it.
 func signIn(user string, password string, clientIP string, opens bool) (token string, matches bool, busy bool) {
 	for {
 		credentials := credentialsInUse()
@@ -1437,8 +1350,8 @@ func signIn(user string, password string, clientIP string, opens bool) (token st
 	}
 }
 
-// checkLogin is checkPassword for a login, against credentials: both the username and the password must match. Only
-// a pair that already matched skips the PBKDF2, so a wrong username costs the same as a wrong password.
+// checkLogin is checkPassword for a login. Only a pair that already matched skips the PBKDF2: a wrong username costs
+// the same as a wrong password.
 func checkLogin(user string, password string, credentials panelCredentials, wait time.Duration, priority bool) (matches bool, busy bool) {
 	userMatches := subtle.ConstantTimeCompare([]byte(user), []byte(credentials.user)) == 1
 	hash := credentials.hash
@@ -1453,11 +1366,11 @@ func checkLogin(user string, password string, credentials panelCredentials, wait
 	return passwordOK && userMatches, busy
 }
 
-// passwordMatchesHash compares password with hash. With useCache, the last password that matched is accepted without a
-// PBKDF2; with priority, the reserved PBKDF2 slot may be used.
+// passwordMatchesHash compares password with hash. With useCache, the last password that matched needs no PBKDF2; with
+// priority, the reserved PBKDF2 slot may be used.
 func passwordMatchesHash(hash string, password string, wait time.Duration, useCache bool, priority bool) (matches bool, busy bool) {
-	// PBKDF2 uses the password as an HMAC key, padded with zeros: "x" and "x\x00" would match the same hash. No
-	// password can have a NUL (the panel rejects control characters, and an environment variable can't hold one).
+	// PBKDF2 pads the password with zeros, as an HMAC key: "x" and "x\x00" would match the same hash. No valid password
+	// has a NUL.
 	if strings.IndexByte(password, 0) != -1 {
 		return false, false
 	}
@@ -1482,18 +1395,15 @@ func passwordMatchesHash(hash string, password string, wait time.Duration, useCa
 	return true, false
 }
 
-// preparedPassword is the hash of the plain "P" of a turbo.config, made by preparePlainPassword before the reload
-// takes the global lock.
+// preparedPassword is the hash of the plain "P" of a turbo.config, made by preparePlainPassword.
 type preparedPassword struct {
 	password, hash string
-	err            error // It couldn't be hashed (PBKDF2 fails in FIPS 140 mode, for one): the password in use stays
+	err            error // It couldn't be hashed: the password in use stays
 }
 
-// preparePlainPassword hashes, before the reload takes the global lock, the plain "P" that loadCredentials will apply
-// (one without a "PH" that can be used, and without TURBO_PASSWORD). A PBKDF2 under the lock held every request, and
-// a new hash, with its new salt, closed every session each time the file was read. The password in use keeps its
-// hash, so reading the same file again changes nothing; for the password that matched last, checking it costs no
-// PBKDF2.
+// preparePlainPassword hashes the plain "P" that loadCredentials will apply, before the reload takes the global lock,
+// as a PBKDF2 under it would hold every request. The password in use keeps its hash: another one would close every
+// session.
 func preparePlainPassword(settings map[string]interface{}) preparedPassword {
 	if passwordFromEnv {
 		return preparedPassword{}
@@ -1515,10 +1425,9 @@ func preparePlainPassword(settings map[string]interface{}) preparedPassword {
 	return preparedPassword{password: password, hash: hash, err: err}
 }
 
-// loadCredentials applies "U" and "PH" from the global settings of turbo.config, unless TURBO_USER or
-// TURBO_PASSWORD are set; without them there, the ones in use stay (warnCredentialsNotSaved). A plain "P" (schema 1,
-// or written by hand) takes the hash prepared for it before the lock (preparePlainPassword), and is never saved again.
-// Callers hold the global lock.
+// loadCredentials applies "U" and "PH" of turbo.config, or a plain "P" with its prepared hash, unless TURBO_USER or
+// TURBO_PASSWORD are set. What isn't there stays as it is in use (warnCredentialsNotSaved). Callers hold the global
+// lock.
 func loadCredentials(settings map[string]interface{}, prepared preparedPassword) {
 	if user, isString := settings["U"].(string); isString && !userFromEnv && len(user) >= 1 && len(user) <= 24 {
 		panelUser.Set(user)
@@ -1548,11 +1457,9 @@ func loadCredentials(settings map[string]interface{}, prepared preparedPassword)
 	}
 }
 
-// warnCredentialsNotSaved logs, after a turbo.config with these global settings applied, that the next start won't have
-// the panel's username or password in use, because neither that turbo.config nor those that a start reads, from the start
-// directory through the "M" of each, have them. Taken out of the file, the ones in use stay: an edit that loses them must
-// not bring the default ones back while Turbo serves. But the next start did, maybe weeks later, and nothing had said
-// it. Callers don't hold the global lock: it may read those files, and cost a PBKDF2.
+// warnCredentialsNotSaved logs that the next start won't have the panel's username or password in use: neither the
+// turbo.config just applied nor those that a start reads, through the "M" of each, have them. Callers don't hold the
+// global lock: it may read files, and cost a PBKDF2.
 func warnCredentialsNotSaved(applied map[string]interface{}) {
 	user, password := userFromEnv || panelUser.Get() == defaultPanelUser, passwordFromEnv
 	look := func(settings map[string]interface{}) { // In a turbo.config that applies, the ones there can be used (panelSettingsProblem)
@@ -1581,10 +1488,8 @@ func warnCredentialsNotSaved(applied map[string]interface{}) {
 	}
 }
 
-// uploadedFilePath returns where an uploaded file goes inside @. The browser sends the chosen folder as the
-// first segment of each name, so it is dropped ("site/css/a.css" -> "css/a.css"). Names that would leave @
-// ("..", absolute or with a volume) are rejected, and so are those the file systems can't hold: a segment
-// longer than maxUploadNameSegment bytes or a path longer than maxUploadPath.
+// uploadedFilePath returns where an uploaded file goes inside @: its name without the folder chosen in the browser
+// ("site/css/a.css" -> "css/a.css"). It refuses the names that would leave @ and those that a file system can't hold.
 func uploadedFilePath(name string) (string, bool) {
 	name = strings.ReplaceAll(name, "\\", "/")
 	if _, rest, found := strings.Cut(name, "/"); found {
@@ -1610,32 +1515,28 @@ const (
 	maxUploadPath        = 1024 // Bytes of a path inside @, well below what Linux allows with the sites directory
 )
 
-// charsDecodedByValidator lists, per action, the parameters whose character replacements its validator undoes
-// itself; undoCharReplacements undoes them in all the others.
+// charsDecodedByValidator lists, per action, the parameters whose character replacements its validator undoes itself.
 var charsDecodedByValidator = map[string]map[string]bool{
 	"addRewrite": {"a": true, "b": true}, "addMIME": {"b": true}, "addHeader": {"b": true},
 	"addIndex": {"a": true}, "delRewrite": {"a": true}, "delIndex": {"a": true},
 }
 
-// literalActions are the panel actions whose parameters are all used exactly as sent, without undoing the
-// character replacements: those that need the current password (with set<KEY> and cfg<KEY>, which all take theirs
-// as sent), and those that change the replacements or the error templates. A replacement whose token is a site's or
-// an extension's name, or part of a path, would otherwise change what a password confirms: delSite deleted another
-// site, delPreprocessor another extension's preprocessor (its files then served as text), and addPreprocessor saved
-// another program. hardUpload doesn't come here: none of its parameters are replaced.
+// literalActions are the actions whose parameters are used exactly as sent, as those of set<KEY> and cfg<KEY>: a
+// character replacement inside a name or a path would change what the password confirms (delSite would delete another
+// site). hardUpload isn't here, as none of its parameters are replaced.
 var literalActions = map[string]bool{
 	"addPreprocessor": true, "delPreprocessor": true, "delSite": true,
 	"addCharsReplace": true, "delCharsReplace": true, "addHttpCodeResponse": true, "delHttpCodeResponse": true,
 	"closeSessions": true,
 }
 
-// actionPasswordParams are, for the actions that need the current password but whose other parameters are read with
-// the character replacements undone (as the session alone allows), the parameter of the password, taken as sent.
+// actionPasswordParams are the parameters of the current password, taken as sent, of the actions whose other parameters
+// have their character replacements undone.
 var actionPasswordParams = map[string]string{"addMIME": "c", "addHeader": "c", "delMIME": "b", "delHeader": "b", "addRewrite": "c", "addDenied": "b"}
 
-// externalRewriteTarget reports whether the target of a rewrite, as addRewrite receives it (its validator undoes the
-// character replacements, as here), may send the visitors of the site to another address: "http://" or "https://",
-// in any case, or an expression, which may do it for some requests. Callers hold the global lock.
+// externalRewriteTarget reports whether the target of a rewrite may send the visitors to another address: "http://",
+// "https://" or an expression. It undoes the character replacements, as the validator does. Callers hold the global
+// lock.
 func externalRewriteTarget(target string) bool {
 	target = replaceURIChars(target)
 	if _, isExpression := expressionSource(target); isExpression {
@@ -1645,11 +1546,9 @@ func externalRewriteTarget(target string) bool {
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
-// undoCharReplacements turns the character replacements of §2.1 of the API ("-.-" for ";" and the rest) back
-// into their characters in the parameters of a panel action, once, before the action reads them. The actions of
-// literalActions, set<KEY> and cfg<KEY> are left as they come, and so are the site and the subdomain (s, d) of
-// every action: a host name has no character that needs a replacement, and a token can't be told from a name typed
-// on purpose.
+// undoCharReplacements undoes the character replacements (API §2.1) in the parameters of a panel action, once, before
+// it reads them. The site and the subdomain (s, d) are left as they come: a host name needs no replacement, and a token
+// can't be told from a name.
 func undoCharReplacements(request *customNetHttp.Request, apiPath string) {
 	if literalActions[apiPath] || strings.HasPrefix(apiPath, "set") || strings.HasPrefix(apiPath, "cfg") {
 		return
@@ -1666,10 +1565,8 @@ func undoCharReplacements(request *customNetHttp.Request, apiPath string) {
 	}
 }
 
-// formRejected answers a request whose parameters couldn't be read: 413 if they are larger than allowed (MBB,
-// and at most 10 MiB in a urlencoded body), 400 otherwise. One that didn't arrive whole within RT is told which limit
-// it was, by its name in the panel: with the text of a malformed body, an upload that took longer than the 5 s that RT is
-// by default said nothing of what to change.
+// formRejected answers a request whose parameters couldn't be read: 413 if they are larger than allowed (MBB, and at
+// most 10 MiB in a urlencoded body), 400 otherwise. One that RT cut is told so, as that is what to change.
 func formRejected(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, err error) {
 	var tooLarge *customNetHttp.MaxBytesError
 	if errors.As(err, &tooLarge) || errors.Is(err, customNetHttp.ErrMessageTooLarge) || strings.Contains(err.Error(), "too large") {
@@ -1677,14 +1574,14 @@ func formRejected(responseWriter customNetHttp.ResponseWriter, request *customNe
 		return
 	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
-		badReq(responseWriter, request, "The request took longer to arrive than \"Total request read\" (RT, "+serverTimeLimits.Load().RT.String()+") allows: raise it for a larger upload, or a slower connection. Nothing was changed")
+		badReq(responseWriter, "The request took longer to arrive than \"Total request read\" (RT, "+serverTimeLimits.Load().RT.String()+") allows: raise it for a larger upload, or a slower connection. Nothing was changed")
 		return
 	}
-	badReq(responseWriter, request, "Invalid parameters")
+	badReq(responseWriter, "Invalid parameters")
 }
 
-// formTextProblem checks every parameter of a panel request with textProblem and returns the first problem. Those
-// for which spanLines is true may have tabs and line breaks (nil: none).
+// formTextProblem returns the first problem of textProblem in the parameters of a panel request. Those for which
+// spanLines is true may have tabs and line breaks (nil: none).
 func formTextProblem(request *customNetHttp.Request, spanLines func(name string, value string) bool) string {
 	for name, values := range request.Form {
 		if problem := textProblem(name, false); problem != "" {
@@ -1699,12 +1596,9 @@ func formTextProblem(request *customNetHttp.Request, spanLines func(name string,
 	return ""
 }
 
-// addSiteFromPanel creates a site (subdomain "") or a subdomain from the panel, with its folder and @: checked with
-// the global lock, its folder made without it, and checked again and constructed with it. It holds settingsUpdateMutex,
-// as delSite and the reloads do, so no reload looks at the disk between the folder and the site (it would take the
-// folder for a site found on disk, with the defaults); making the folder held every request on a slow disk. A site
-// refused at the second check (an alias of its host added meanwhile) has the folders made for it removed. None is created
-// while the disk of the sites isn't there (sitesDirProblem).
+// addSiteFromPanel creates a site (subdomain "") or a subdomain, with its folder and @: checked with the global lock,
+// its folder made without it, as a slow disk would hold every request, and checked again and constructed with it.
+// settingsUpdateMutex keeps a reload from taking the folder for a site found on disk, with the defaults.
 func (action *panelAction) addSiteFromPanel(domain string, subdomain string) (bool, string) {
 	settingsUpdateMutex.Lock()
 	defer settingsUpdateMutex.Unlock()
@@ -1741,8 +1635,8 @@ func (action *panelAction) addSiteFromPanel(domain string, subdomain string) (bo
 	return applied, message
 }
 
-// addSite creates a site from the panel, with its settings: checked and undone without folderMade, checked again and
-// kept with it (addSiteFromPanel makes the folder in between). Callers hold the global lock.
+// addSite creates a site: without folderMade it is only checked, and undone; with it, checked again and kept
+// (addSiteFromPanel). Callers hold the global lock.
 func addSite(domain string, folderMade bool) (bool, string) {
 	if siteExists(domain, "") {
 		return false, "Site already exists."
@@ -1750,7 +1644,7 @@ func addSite(domain string, folderMade bool) (bool, string) {
 	if _, kept := dormantSites[domain][""]; kept {
 		return false, keptSiteMessage(domain)
 	}
-	if valid, message := hostOk(domain, false); !valid {
+	if valid, message := hostOk(domain); !valid {
 		return false, message
 	}
 	if problem := newSiteProblem(domain, ""); problem != "" {
@@ -1772,42 +1666,34 @@ func addSite(domain string, folderMade bool) (bool, string) {
 // siteFolderRemove removes the folder of a deleted site, already put aside (a variable for tests).
 var siteFolderRemove = os.RemoveAll
 
-// sitesLeaving are the sites that the panel is deleting, with how many deletions of each there are (deleteSiteFromPanel).
-// Guarded by globalMutex.
+// sitesLeaving are the sites being deleted from the panel, with how many deletions of each there are. Guarded by
+// globalMutex.
 var sitesLeaving = make(map[diskSite]int)
 
-// siteLeaving reports whether the site (or subdomain) domain is being deleted, by itself or with its domain. Nothing of it
-// is served meanwhile, nor replaced by an upload. Callers hold the global lock.
+// siteLeaving reports whether a site (or subdomain) is being deleted, by itself or with its domain: nothing of it is
+// served meanwhile, nor replaced by an upload. Callers hold the global lock.
 func siteLeaving(domain string, subdomain string) bool {
 	return len(sitesLeaving) > 0 && (sitesLeaving[diskSite{domain, subdomain}] > 0 || sitesLeaving[diskSite{domain, ""}] > 0)
 }
 
-// siteDeletion is a deletion of a site (or subdomain) from the panel, with what each of its tries has to know of the
-// ones before.
+// siteDeletion is a deletion of a site (or subdomain), with what each try has to know of the ones before.
 type siteDeletion struct {
 	diskSite
-	leaving bool          // It is one of those that sitesLeaving counts
+	leaving bool          // It is counted in sitesLeaving
 	held    error         // Why the last try couldn't move the folder of the site, if something of it is open (heldOpen)
 	took    time.Duration // How long the disk took to say so
 	siteDir string        // Where that folder is, once a try couldn't
 	folder  fs.FileInfo   // Which one it is
 }
 
-// deleteSiteFromPanel deletes, for delSite, the site (or subdomain) domain: an active one with its folder, which it
-// moves aside, to a name no look at the disk takes for a site, for the caller to remove once settingsUpdateMutex is
-// free (deleting a large site held every reload, and Turbo's stop, for as long as it took); one without a folder, active
-// until the next look at the disk or only kept (dormantSites), by forgetting its settings, once its folder is known to be
-// gone (for a site, also its subdomains, whose folders went with it). While that folder is there (only its @ missing) or
-// can't be looked at, the settings stay: forgotten, the folder came back as a new site with the defaults, its scripts
-// served as text. A subdomain is served while the @ of its site is missing: deleting it deletes it, with its folder.
+// deleteSiteFromPanel deletes a site (or subdomain) for delSite. Its folder is renamed to moved, which no look at the
+// disk takes for a site, for the caller to remove without holding the reloads. Without a folder, its settings are
+// forgotten once it is known to be gone: otherwise it could come back as a new site with the defaults, its scripts
+// served as text.
 //
-// On Windows, that folder can't be moved while something of it is open: a file on its way to a visitor, a script that
-// works in it. The deletion was refused then: with visitors all the time, most times that it was asked for. Now nothing of
-// the site is served since it begins (siteLeaving), so nobody opens anything else, and what was open is waited for
-// (retryWhileHeld), while the other sites are served and the reloads go on. If it takes longer than that, or another
-// program has it open, nothing is deleted, the site is served again, and the answer and the log say why.
-//
-// Nor is a site deleted that keeps a host of the panel from the wildcard of another (deletionProblem).
+// Windows doesn't move a folder while something of it is open. So nothing of the site is served from the start
+// (siteLeaving), and what was open is waited for without the locks (retryWhileHeld). If that isn't enough, nothing is
+// deleted and the site is served again.
 func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
 	deletion := &siteDeletion{diskSite: diskSite{domain, subdomain}}
 	defer withGlobalLock(func() {
@@ -1832,9 +1718,9 @@ func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) 
 	return deleted, message, moved
 }
 
-// tryDeletion is each try of deleteSiteFromPanel. It looks at everything again, as what the one before saw may have changed
-// since: the session, the site, the directory of the sites. It holds settingsUpdateMutex, as the reloads do (before the
-// global lock): one that had looked at the disk before the folder went brought the site back afterwards, with the defaults.
+// tryDeletion is each try of deleteSiteFromPanel. It looks at everything again, as it may have changed since the one
+// before. It takes settingsUpdateMutex, before the global lock: a reload that had looked at the disk before the folder
+// went would bring the site back, with the defaults.
 func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, message string, moved string) {
 	domain, subdomain, waited := deletion.site, deletion.subdomain, deletion.held != nil
 	deletion.held = nil
@@ -1856,13 +1742,13 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 		if !open || !exists {
 			return
 		}
-		if problem = deletionProblem(domain, subdomain); problem == "" && !deletion.leaving { // From here on, it is being deleted: its folder is moved without this lock
+		if problem = deletionProblem(domain, subdomain); problem == "" && !deletion.leaving { // From here on, its folder is moved without this lock
 			sitesLeaving[deletion.diskSite]++
 			deletion.leaving = true
 		}
 	})
 	defer func() {
-		if deleted { // One that served a host of the panel, or that kept one set meanwhile (setPA), may leave it to another
+		if deleted { // It may leave a host of the panel to another site
 			warnPanelHostsTaken(panelHosts)
 		}
 	}()
@@ -1885,8 +1771,7 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 		if waited && folder != nil && !os.SameFile(folder, deletion.folder) { // Deleted by another request, and made again
 			return false, "The folder of " + name + " is another one since its deletion was asked for: nothing is deleted", ""
 		}
-		// Its name is random, as those of an upload: one taken from the time was also that of another deletion in the same step of
-		// the clock (some milliseconds, on Windows), and a folder can't be moved to where another one is
+		// Its name is random: a folder can't be moved to where that of another deletion is
 		aside := siteDir[:strings.LastIndex(siteDir, "/")+1] + deletedFolderMark + newSessionToken()[:16]
 		err := renameFile(siteDir, aside)
 		if err == nil {
@@ -1896,7 +1781,7 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 		if heldOpen(err) {
 			if !waited {
 				deletion.siteDir, deletion.folder = siteDir, folder
-				_ = os.SameFile(folder, folder) // Windows is asked which folder it is when it is first compared: now, not later
+				_ = os.SameFile(folder, folder) // Go asks Windows which folder it is when it is first compared: now, not later
 			}
 			deletion.held, deletion.took = err, time.Since(began)
 			return false, "Error deleting: the folder of " + name + " can't be moved, as while a download, a script or another program has something of it open: nothing is deleted. Try again later", ""
@@ -1910,11 +1795,11 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 			return false, "Error deleting: the folder of " + name + " can't be moved (" + err.Error() + "): nothing is deleted", ""
 		}
 	}
-	// "Not found" isn't enough to forget the site: it is also the answer while the sites directory isn't there (a disk that
-	// isn't mounted, a network share that is down), and the site, said to be deleted, came back with its disk.
+	// "Not found" isn't enough to forget the site: it is also the answer while its disk isn't there, with which it
+	// would come back.
 	gone, err := siteOwnFolderGone(domain, subdomain, folderListings{})
 	away := ""
-	if err == nil && gone { // Also where there has never been a turbo.config: the one in use may be that of another directory, whose "M" names this one
+	if err == nil && gone { // Also without a turbo.config there: the one in use may be that of another directory, whose "M" names this one
 		away = sitesDirProblem("nothing is deleted")
 	}
 	switch {
@@ -1948,8 +1833,8 @@ func (action *panelAction) tryDeletion(deletion *siteDeletion) (deleted bool, me
 	return true, what + " deleted", ""
 }
 
-// deletionProblem is the panelHostProblem of deleting a site, with its subdomains, or a subdomain, and its domain with the
-// last one (deleteSiteLocked). Callers hold the global lock.
+// deletionProblem is the panelHostProblem of deleting a site, with its subdomains, or a subdomain (and its domain with
+// the last one). Callers hold the global lock.
 func deletionProblem(domain string, subdomain string) string {
 	sites, active := sitesMap[domain]
 	if !active { // Only kept: it has no host
@@ -1968,13 +1853,12 @@ func deletionProblem(domain string, subdomain string) string {
 	return problem
 }
 
-// addSubdomain creates a subdomain of an existing site from the panel, as addSite does a site. Callers hold the
-// global lock.
+// addSubdomain creates a subdomain of an existing site, as addSite does a site. Callers hold the global lock.
 func addSubdomain(domain string, subdomain string, folderMade bool) (bool, string) {
 	if _, exists := sitesMap[domain]; !exists {
 		return false, "Site not found"
 	}
-	if valid, message := hostOk(subdomain+"."+changeWildcards(domain, "x"), false); !valid { // A wildcard is only accepted at the beginning
+	if valid, message := hostOk(subdomain + "." + changeWildcards(domain, "x")); !valid { // A wildcard is only accepted at the beginning
 		return false, message
 	}
 	if siteExists(domain, subdomain) {
@@ -1987,11 +1871,11 @@ func addSubdomain(domain string, subdomain string, folderMade bool) (bool, strin
 		return false, problem
 	}
 	constructSiteLocked(domain, subdomain)
-	if panelHost := panelHostServedBy(subdomain + "." + domain); panelHost != "" { // undone before anything reaches the disk
+	if panelHost := panelHostServedBy(subdomain + "." + domain); panelHost != "" {
 		undoSiteCheckLocked(domain, subdomain, true)
 		return false, "The subdomain would serve " + panelHost + ", where the panel answers: use another host for the panel (PA) or for the subdomain"
 	}
-	if !folderMade { // Only checked: its folder is made without the global lock
+	if !folderMade {
 		undoSiteCheckLocked(domain, subdomain, true)
 		return true, ""
 	}
@@ -2004,14 +1888,11 @@ type passwordChecks struct{ failures, inFlight int }
 // sessionPasswordChecks are those of each session (its key in signedInTokens). Guarded by loginFailuresMutex.
 var sessionPasswordChecks = make(map[string]passwordChecks)
 
-// currentPasswordOK checks the current password (b) of a panel action of session. The wrong ones count for that
-// session: the loginMaxFailures-th closes it, and the client signs in again (X-Turbo-Login: required); a right one
-// clears the count. Counted for its IP instead, a copy of the session (the same IP, behind the same NAT) spent the
-// attempts and blocked the administrator's closeSessions with 429, while the copy went on with the actions that need
-// only the session. When the password isn't accepted, it answers the request itself and reports false.
+// currentPasswordOK checks the current password of a panel action. If it isn't accepted, it answers the request and
+// reports false. The loginMaxFailures-th wrong one closes the session, and a right one clears the count. It isn't the
+// IP's: a stolen session behind the same NAT could then block the administrator's closeSessions.
 func currentPasswordOK(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, session string, password string) bool {
-	// The ones being checked count too: requests sent at once, with a copy of the session, each got its PBKDF2
-	// before any had counted, and tens of passwords were tried before the fifth wrong one closed the session.
+	// The ones being checked count too, so that requests sent at once can't try more passwords than the limit.
 	loginFailuresMutex.Lock()
 	checks := sessionPasswordChecks[session]
 	if checks.failures+checks.inFlight >= loginMaxFailures {
@@ -2051,22 +1932,21 @@ func currentPasswordOK(responseWriter customNetHttp.ResponseWriter, request *cus
 		withGlobalLock(func() { delete(signedInTokens, session); delete(sessionDeadlines, session) })
 		serverWriteLogs(denialsLogName, nil, 0, ipAddr(request.RemoteAddr)+" session closed after "+strconv.Itoa(loginMaxFailures)+" wrong current passwords")
 		responseWriter.Header().Set("X-Turbo-Login", "required")
-		badReq(responseWriter, request, "Wrong current password: "+strconv.Itoa(loginMaxFailures)+" in this session, which is closed. Sign in again")
+		badReq(responseWriter, "Wrong current password: "+strconv.Itoa(loginMaxFailures)+" in this session, which is closed. Sign in again")
 	case !sessionStillOpen(session): // Closed meanwhile: it may have been compared with the password that replaced it
 		loginRequired(responseWriter, request)
 	default:
-		badReq(responseWriter, request, "Wrong current password")
+		badReq(responseWriter, "Wrong current password")
 	}
 	return false
 }
 
-// uploadFieldsBeforeFiles is how much of the body of hardUpload may come before its first file: the fields s, d and
-// b, and the start of the first file's part.
+// uploadFieldsBeforeFiles bounds what comes before the first file in the body of hardUpload: the fields s, d and b, and
+// the start of its part.
 const uploadFieldsBeforeFiles = 64 << 10
 
-// uploadFramingAllowance is what the body of a hardUpload may have besides MBB and the fields before its files: the
-// end of the form after its last part. The framing of each part (its boundary and headers) takes less than what the
-// form counts for it against MBB (customNetHttp's readForm).
+// uploadFramingAllowance is what the body of a hardUpload may have after its last part. The framing of each part takes
+// less than what the form counts for it against MBB (customNetHttp's readForm).
 const uploadFramingAllowance = 16 << 10
 
 // replayedBody is a request body whose first bytes, already read, are read again.
@@ -2075,9 +1955,8 @@ type replayedBody struct {
 	io.Closer
 }
 
-// arrivingBody is the body of an upload, which notes whether RT was over before it had arrived whole (late). The error of
-// what reads the form doesn't always tell: a line that RT cut is taken for a whole one, and the header of a field or of a
-// file, cut in the middle, for a malformed one.
+// arrivingBody notes whether RT was over before the body of an upload had arrived whole (late). The form's error
+// doesn't always tell: a line that RT cut may pass for a whole one, or for a malformed header.
 type arrivingBody struct {
 	io.ReadCloser
 	late bool
@@ -2089,13 +1968,10 @@ func (body *arrivingBody) Read(p []byte) (int, error) {
 	return read, err
 }
 
-// uploadPasswordFirst checks the current password (b) of a hardUpload whose body is multipart before its files are
-// read: it reads the fields that come before the first file, and puts back what it read, so that the body is read
-// whole afterwards. The whole body, up to MBB, was read into memory before the password was looked at, so with a
-// wrong one a client still made Turbo read up to 100 MB. answered: the answer was given (the password is wrong, or
-// comes after the files, or the fields before them are too long, malformed or didn't arrive within RT: arriving, the body
-// of request under its limit); checked: the password matched. A body that isn't multipart, or that ends without files, is
-// left to the rest of hardUpload.
+// uploadPasswordFirst checks the current password (b) of a multipart hardUpload before its files are read, so that a
+// wrong one doesn't make Turbo read up to MBB into memory. It puts back what it read. checked: the password matched;
+// answered: the answer was given; neither: the rest of hardUpload answers. arriving is the body of request under its
+// limit.
 func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, arriving *arrivingBody, session string) (checked bool, answered bool) {
 	mediaType, params, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
@@ -2103,8 +1979,8 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 	}
 	original := request.Body
 	var consumed bytes.Buffer
-	// The reader of customNetHttp, which reads the form afterwards, with its own limits (not those of the GODEBUG of the
-	// process, which the standard mime/multipart takes): on a copy of the request, as MultipartReader marks the one it reads
+	// The reader that reads the form afterwards, with its limits and not those of GODEBUG; on a copy, as
+	// MultipartReader marks its request
 	peek := request.WithContext(request.Context())
 	peek.Body = io.NopCloser(io.TeeReader(io.LimitReader(original, uploadFieldsBeforeFiles), &consumed))
 	reader, err := peek.MultipartReader()
@@ -2116,7 +1992,7 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 			formRejected(responseWriter, request, os.ErrDeadlineExceeded)
 			return
 		}
-		badReq(responseWriter, request, msgMissingData+": the current password (b), before the files")
+		badReq(responseWriter, msgMissingData+": the current password (b), before the files")
 	}
 	var password []string
 	for password == nil {
@@ -2129,7 +2005,7 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 			return false, true
 		}
 		if part.FileName() != "" {
-			badReq(responseWriter, request, "The current password (b) must come before the files")
+			badReq(responseWriter, "The current password (b) must come before the files")
 			return false, true
 		}
 		value, err := io.ReadAll(part)
@@ -2152,28 +2028,24 @@ func uploadPasswordFirst(responseWriter customNetHttp.ResponseWriter, request *c
 	return true, false
 }
 
-// The names of what hardUpload and the deletion of a site leave next to a site's folders while they work:
-// "@.upload-…" (the files of an upload, before they take the place of @; or, if they can't, what was made there
-// meanwhile), "@.previous-…" (the @ they replace, until it is deleted) and ".turbo-deleted-…" (a site or subdomain being
-// deleted).
+// What hardUpload and the deletion of a site leave next to a site's folders while they work: "@.upload-…" (the files of
+// an upload, or what was made at @ meanwhile), "@.previous-…" (the @ replaced) and ".turbo-deleted-…" (a site or
+// subdomain being deleted).
 const (
 	uploadFolderMark   = ".upload-"
 	previousFolderMark = ".previous-"
 	deletedFolderMark  = ".turbo-deleted-"
 )
 
-// interruptedWorkAge is how old what an operation cut by a stop of Turbo left has to be for cleanInterruptedWork to
-// delete it: another Turbo with the same sites directory could still be in the middle of it.
+// interruptedWorkAge is how old what an interrupted operation left has to be to delete it: another Turbo with the same
+// sites directory could still be at it.
 const interruptedWorkAge = time.Hour
 
-// cleanInterruptedWork deals, at start, with what an upload, a deletion of a site, a save or a change of a
-// certificate cut by a stop of Turbo left in the sites directory baseDir (and in the start directory, for
-// turbo.config). A site cut between the two renames of an upload had no @, so it wasn't a site, until it was put
-// back by hand: its @, left aside, is put back if it is the only one there. A certificate cut between its key and its
-// chain, which the site or the panel couldn't use, is put in place whole (finishInstallation). The folders of an upload
-// or of a deleted site, and the temporary files of a save or of a certificate (one that was being copied, or deleted),
-// older than an hour, are deleted. An @ left aside next to one in place is only warned about: it may be the only
-// copy of something. It reports whether it put something back, which is to be read now.
+// cleanInterruptedWork deals, at start, with what an operation cut by a stop of Turbo left in baseDir, the sites
+// directory, and in startDir. The only @ left aside by uploads is put back if there is none in place; next to one in
+// place, it is only warned about, as it may be the only copy of something. A certificate cut between its key and its
+// chain is put in place whole. The other folders and temporary files are deleted once older than interruptedWorkAge. It
+// reports whether it put something back, to be read now.
 func cleanInterruptedWork(baseDir string, startDir string) bool {
 	remove := func(path string, what string) {
 		if info, err := os.Lstat(path); err != nil || time.Since(info.ModTime()) < interruptedWorkAge {
@@ -2269,13 +2141,10 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 	return restored
 }
 
-// hardUpload replaces the public folder (@) of a site with the uploaded files, all at once: every name is
-// checked first, the files are written to a folder of their own next to @ (one whose name another has there is
-// discarded: writeUploadedFile), and that folder takes the place of @
-// (swapPublicDir), holding the global lock and only if the site still exists, so a site deleted meanwhile doesn't
-// come back, and baseDir, the sites directory that siteDir is in, is still the one in use: after a setM meanwhile,
-// the @ replaced was of the directory left, and the answer said "Data uploaded". Until then, @ is left as it was. It
-// returns the status and the message of the response (msgSessionEnded: its session was closed meanwhile).
+// hardUpload replaces the public folder (@) of a site with the uploaded files, all at once: they are written to a
+// folder next to @, which takes its place with the global lock held (swapPublicDir). @ stays if meanwhile the session
+// was closed, the site deleted, or baseDir, where siteDir is, changed by a setM. It returns the status and the message
+// of the response.
 func (action *panelAction) hardUpload(domain string, subdomain string, baseDir string, siteDir string, files []*customNetHttp.FileHeader) (int, string) {
 	type upload struct {
 		file       *customNetHttp.FileHeader
@@ -2299,14 +2168,14 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	}
 
 	stagingDir, err := os.MkdirTemp(siteDir, publicDirName+uploadFolderMark)
-	if err != nil { // A failure of the server, not of the request: it answered 400
+	if err != nil {
 		slog.Error("hardUpload: can't create the folder of the upload", "directory", siteDir, "error", err)
 		return 500, "Directory inaccessible"
 	}
 	stagingDir += "/"
 	defer os.RemoveAll(stagingDir) // #nosec G104 -- after the swap it no longer exists; otherwise, best effort
-	// MkdirTemp makes it 0700, and it becomes @: with the permissions of the @ it replaces (0755 for a new site), whoever
-	// could read the site (a backup, a deployment by its group) still can.
+	// MkdirTemp makes it 0700. With the permissions of the @ it replaces, whoever could read the site (a backup, a
+	// deployment by its group) still can.
 	publicMode := os.FileMode(0755)
 	if info, statErr := os.Stat(siteDir + publicDirName); statErr == nil && info.IsDir() {
 		publicMode = info.Mode().Perm()
@@ -2323,8 +2192,7 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 			continue
 		}
 		if err != nil {
-			// The site deleted meanwhile, its folder moved aside with the upload's in it: the answer of a site that isn't
-			// there, as when it is deleted once the files are written (below), and no error of the server
+			// Deleted meanwhile, its folder was moved aside with the upload's in it: no error of the server
 			siteGone := false
 			withReadLock(func() { siteGone = !siteExists(domain, subdomain) })
 			if siteGone {
@@ -2368,17 +2236,15 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 			took = time.Since(began)
 			if held = errors.As(err, &publicDirHeld{}); held {
 				waitsFor = current
-				_ = os.SameFile(waitsFor, waitsFor) // Windows is asked which folder it is when it is first compared: now, not later
+				_ = os.SameFile(waitsFor, waitsFor) // As in tryDeletion
 				return
 			}
 			publicSwaps.Add(1) // Once it ends: a look of checkSites made meanwhile says nothing
 		})
 	}
-	// On Windows, @ stays where it is while something of it is open. No request starts while the lock is held, so what is
-	// being sent to the visitors, if it is short, ends while the first try insists. What takes longer (a large file, a
-	// script that works in its folder, as PHP does), or waits for the lock itself (a script that asks Turbo for a page),
-	// is waited for without the lock, trying now and then. It was tried once: with visitors who read without stopping,
-	// up to half of the uploads were refused, and with a script in use without stopping, all of them.
+	// On Windows, @ can't be moved while something of it is open. No request starts while the lock is held, so the
+	// short answers end while the first try insists. What takes longer, or waits for the lock itself (a script that
+	// asks Turbo for a page), is waited for without it.
 	swap(publicDirPatience)
 	if held {
 		action.retryWhileHeld(func(last bool) (bool, time.Duration) {
@@ -2390,10 +2256,10 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 			return held, took
 		})
 	}
-	if sessionEnded { // The folder of the upload is removed when it returns, as in the two that follow
+	if sessionEnded {
 		return 400, msgSessionEnded
 	}
-	if dirChanged { // As with a site deleted meanwhile
+	if dirChanged {
 		return 400, "The sites directory changed during the upload: nothing was replaced"
 	}
 	if siteGone {
@@ -2422,22 +2288,18 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	return 200, "Data uploaded"
 }
 
-// publicDirPatience is how long swapPublicDir insists on putting an upload at @ and then, if it can't, on leaving @ as it
-// was, and how long hardUpload has it insist, first and last, on moving an @ that has something open: the global lock is
-// held, and every request waits for it (a variable for tests).
+// publicDirPatience is how long swapPublicDir insists on putting an upload at @ or on leaving @ as it was, and
+// hardUpload, first and last, on moving an @ that has something open. Every request waits meanwhile for the global
+// lock. A variable for tests.
 var publicDirPatience = 300 * time.Millisecond
 
-// publicDirWait is how long hardUpload and deleteSiteFromPanel wait, without a lock, for what is open in the folder that
-// they have to move to be let go, trying every publicDirPause (retryWhileHeld): as long as an answer may take with the
-// default WT (variables for tests).
+// publicDirWait is how long retryWhileHeld waits, without a lock, for what is open in a folder, trying every
+// publicDirPause: as long as an answer may take with the default WT. Variables for tests.
 var publicDirWait, publicDirPause = 10 * time.Second, 20 * time.Millisecond
 
-// retryWhileHeld has try move again a folder that it couldn't move because something of it is open (heldOpen), now and
-// then, until it reports that this isn't what keeps it there, or publicDirWait is over: that try is the last one. The
-// locks that try takes are free in between, as what has the folder open may need them to end: on a slow disk too, most of
-// the time, as it tells how long the disk took (not how long it waited for the locks, which would only delay the next
-// one). It gives up if the client of the action leaves: who cancels something that isn't done yet doesn't find it done
-// later.
+// retryWhileHeld has try move again a folder that something open holds (heldOpen), until it isn't held or publicDirWait
+// is over: that try is the last one. What holds it may need the locks that try takes, so the pauses grow with took, how
+// long the disk took. It gives up if the client leaves: who cancels something must not find it done later.
 func (action *panelAction) retryWhileHeld(try func(last bool) (held bool, took time.Duration)) {
 	for end, pause := time.Now().Add(publicDirWait), publicDirPause; ; {
 		time.Sleep(min(pause, time.Until(end)))
@@ -2453,13 +2315,12 @@ func (action *panelAction) retryWhileHeld(try func(last bool) (held bool, took t
 	}
 }
 
-// publicDirHeld is the error of an @ that can't be moved because something of it is open (heldOpen): nothing was
-// changed, and it may be possible at any moment.
+// publicDirHeld is the error of an @ that something open holds (heldOpen): nothing was changed, and another try may
+// work.
 type publicDirHeld struct{ error }
 
-// heldOpen reports whether err is the one with which Windows refuses to move a folder while something of it is open, by
-// Turbo or by any other program: a file in it, or the folder itself, which is that of a process that works in it. It is
-// also that of a folder whose permissions don't let it be moved. The other systems move it all the same.
+// heldOpen reports whether err is how Windows refuses to move a folder while something of it is open: a file, or the
+// folder itself, by a process that works in it. Missing permissions give the same error. The other systems move it.
 func heldOpen(err error) bool {
 	const accessDenied, sharingViolation = syscall.Errno(5), syscall.Errno(32) // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
 	var code syscall.Errno
@@ -2467,15 +2328,12 @@ func heldOpen(err error) bool {
 }
 
 // swapPublicDir puts stagingDir, the folder of an upload, in the place of contentDir, the @ of its site, which goes to
-// previousDir. They are two renames, and between them (some 20 µs on Linux, and 3 ms on Windows) there is no @: a script
-// that is running can make it again ("mkdir -p @/cache"), and a folder doesn't take the name of another one that is
-// there. Neither the upload could then, nor the @ that it was to replace: the site was left with what the script had made,
-// and the answer said that nothing had changed. Now what either has goes into that folder (pourInto). It insists on each
-// for publicDirPatience: on Windows, a folder can't be moved while someone, an antivirus for one, has a file of it open.
-// On the first rename, that of @, it insists for as long as insist says, and only if that is why it can't be made.
-// With err, the upload isn't in place, and @ is as it was (it wasn't touched if err is a publicDirHeld); with backErr
-// too, it isn't, and what it lacks is in previousDir. What was at @ when the upload was given up, if there was something,
-// is left in aside. Callers hold the global lock.
+// previousDir. Between the two renames a running script can make @ again ("mkdir -p @/cache"), and a folder can't take
+// the name of one that is there: its contents are poured into it (pourInto). It insists for publicDirPatience, as on
+// Windows an antivirus may have a file open; on moving @ away, for insist, and only if that is why it fails.
+//
+// With err, the upload isn't in place, and @ is as it was; with backErr too, what @ lacks is in previousDir. aside is
+// where what was at @ when the upload was given up is left. Callers hold the global lock.
 func swapPublicDir(contentDir string, stagingDir string, previousDir string, mode fs.FileMode, insist time.Duration) (aside string, err error, backErr error) {
 	place := func(folder string) (err error) {
 		for end := time.Now().Add(publicDirPatience); ; time.Sleep(5 * time.Millisecond) {
@@ -2517,8 +2375,8 @@ func swapPublicDir(contentDir string, stagingDir string, previousDir string, mod
 	return aside, err, backErr
 }
 
-// pourInto moves what the folder from has into the folder to, where it replaces what has the same name, except the
-// folders that both have: what is in them goes the same way. With an error, what couldn't be moved is still in from.
+// pourInto moves what from has into to, replacing what has the same name and merging the folders that both have. With
+// an error, what couldn't be moved is still in from.
 func pourInto(from string, to string) error {
 	entries, err := os.ReadDir(from)
 	if err != nil {
@@ -2546,15 +2404,12 @@ func isFolder(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// errUploadNameTaken is the error of an uploaded file whose name, or that of one of its folders, has another one that came
-// before in the same upload (writeUploadedFile).
+// errUploadNameTaken is the error of an uploaded file whose name, or that of one of its folders, an earlier one of the
+// upload has.
 var errUploadNameTaken = errors.New("another file of the upload has that name")
 
-// writeUploadedFile writes an uploaded file to base+rel, making the folders of rel under base (mkdirUnder), and never over
-// another one of the upload: it is errUploadNameTaken, and what came first stays. The disk says which names are the same,
-// as each one has rules of its own: as a rule, those that differ in their capitals on Windows, on macOS and on a volume of
-// Windows mounted on Linux; but NTFS tells K from the kelvin sign, which have the same lower case, and macOS doesn't tell
-// an accented letter from the letter and its accent.
+// writeUploadedFile writes an uploaded file to base+rel, never over another one of the upload (errUploadNameTaken). The
+// disk says which names are the same, as each file system has its own rules for capitals and accents.
 func writeUploadedFile(uploadedFile *customNetHttp.FileHeader, base string, rel string) error {
 	srcFile, err := uploadedFile.Open()
 	if err != nil {
@@ -2579,8 +2434,8 @@ func writeUploadedFile(uploadedFile *customNetHttp.FileHeader, base string, rel 
 	return err
 }
 
-// otherKindInPlace reports whether, under base, rel is a folder, or one of its folders is a file: each system has errors
-// of its own for the attempt to write a file there.
+// otherKindInPlace reports whether, under base, rel is a folder, or one of its folders is a file: each system has its
+// own errors for writing there.
 func otherKindInPlace(base string, rel string) bool {
 	for i := range len(rel) + 1 {
 		if i == len(rel) || rel[i] == '/' {
@@ -2592,10 +2447,9 @@ func otherKindInPlace(base string, rel string) bool {
 	return false
 }
 
-// mkdirUnder makes the folders of dir (a path with "/", relative to base; "." for none) under base, which ends with "/".
-// base itself, and what is above it, are never made: an upload folder removed meanwhile (with its site, deleted during
-// the upload) makes the upload fail, instead of making the site's folder again, empty; and so does a sites directory whose
-// disk isn't there (makeSiteFolder).
+// mkdirUnder makes the folders of dir (a path with "/"; "." for none) under base, which ends with "/". base itself is
+// never made: with its site deleted meanwhile, or its disk not there, this has to fail instead of making it again,
+// empty.
 func mkdirUnder(base string, dir string, mode os.FileMode) error {
 	if dir == "." {
 		return nil
@@ -2616,17 +2470,14 @@ var beforeSessionRenewal = func() {}
 // beforeUploadSwap runs right before hardUpload puts the uploaded files in place of @ (a hook for tests).
 var beforeUploadSwap = func() {}
 
-// afterUploadFolderMade runs once hardUpload has made the folder of an upload, before it writes its files (a hook for
-// tests).
+// afterUploadFolderMade runs once hardUpload has made the folder of an upload (a hook for tests).
 var afterUploadFolderMade = func() {}
 
 // uploadSessionRenewal is how often an upload renews its session while its body arrives and its files are written.
 var uploadSessionRenewal = time.Minute
 
-// keepSession renews the session of an upload, every uploadSessionRenewal, as a request renews it (renewSession: one
-// closed meanwhile stays closed, and none lasts beyond sessionMaxLifetime): an upload isn't a session idle, and one
-// that took longer than sessionLifetime to arrive, or to be written on a slow disk, would be dropped, once whole, for a
-// session that had expired meanwhile.
+// keepSession renews the session of an upload, every uploadSessionRenewal: one that takes longer than sessionLifetime
+// to arrive, or to be written, isn't an idle session.
 func (action *panelAction) keepSession() {
 	if time.Since(action.renewed) >= uploadSessionRenewal {
 		action.renewed = time.Now()
@@ -2634,8 +2485,7 @@ func (action *panelAction) keepSession() {
 	}
 }
 
-// sessionKeptBody is the body of an upload whose current password was already checked: it keeps its session while it
-// arrives.
+// sessionKeptBody is the body of an upload whose password was already checked: it keeps its session while it arrives.
 type sessionKeptBody struct {
 	io.ReadCloser
 	action *panelAction
@@ -2653,9 +2503,8 @@ func lockedCheck(check func() (bool, string)) (bool, string) {
 	return check()
 }
 
-// lockedCheckLooking is lockedCheck with what look saw of the disk for the validator (diskLook). The files that the
-// check decided to delete (removeFiles) are removed here, once the lock is released: if one can't be, what the check
-// changed has gone back, and the answer is that failure.
+// lockedCheckLooking is lockedCheck with what look saw of the disk (diskLook). The files that the check decided to
+// delete are removed once the lock is released: if one can't be, the change is undone and the answer is that failure.
 func lockedCheckLooking(look *diskLook, check func() (bool, string)) (bool, string) {
 	applied, message := lockedCheck(func() (bool, string) {
 		lookedDisk = look
@@ -2668,14 +2517,10 @@ func lockedCheckLooking(look *diskLook, check func() (bool, string)) (bool, stri
 	return applied, message
 }
 
-// setSitesDir is setM once the current password matched. The new directory is checked before taking any lock;
-// the change and the reload that follows hold settingsUpdateMutex, so the periodic reload can't mix the two
-// directories. Its turbo.config is always read, also with the same date as the one in use. Without one there,
-// the global settings, the credentials and the lists in use stay, to be written there with the next save; a
-// pointer in the start directory counts as none, so going back there stays there. With one, it applies whole and
-// the answer says what it changed of where the panel answers and of its credentials. If its "M" leads to another
-// directory, that one is set, and the answer names it. If its credentials change, the client of the action gets its new
-// session with them.
+// setSitesDir is setM once the current password matched. The directory is checked before taking any lock;
+// settingsUpdateMutex keeps the periodic reload from mixing the two. Its turbo.config applies whole, and the answer
+// says what it changed of PA and of the credentials. Without one there, or with a pointer in the start directory, the
+// settings in use stay, to be written there with the next save. If its "M" leads to another directory, that one is set.
 func (action *panelAction) setSitesDir(value string) (bool, string) {
 	resolved, err := resolveSitesDir(value)
 	if err != nil {
@@ -2684,16 +2529,15 @@ func (action *panelAction) setSitesDir(value string) (bool, string) {
 	if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
 		return false, "Sites directory not found"
 	}
-	// Listed before anything changes: one whose sites can't be listed (permissions that only let it be crossed)
-	// would leave the server without sites until "M" is set back.
+	// One whose sites can't be listed (permissions that only let it be crossed) would leave the server without sites.
 	if _, err := os.ReadDir(resolved); err != nil {
 		return false, "Sites directory can't be read"
 	}
 	if sameDir(resolved, sitesDir.Get()) {
 		return false, msgSitesDirUnchanged
 	}
-	// Hops counted from the start directory, as the next start will count them: saving leaves its turbo.config pointing
-	// to this one. In the start directory itself, its turbo.config's "M" isn't followed: going back there stays there.
+	// Counted as the next start will: a save leaves the turbo.config of the start directory pointing to this one. Its
+	// own "M" isn't followed: going back there stays there.
 	start := sameDir(resolved, startDir)
 	hops := 1
 	if start {
@@ -2703,8 +2547,8 @@ func (action *panelAction) setSitesDir(value string) (bool, string) {
 	if err := configFileProblem(resolved, start, hops); err != nil {
 		return false, "The sites directory is not changed. " + configErrorMessage(err, false)
 	}
-	// Its turbo.config may lead back to the directory in use (a copy of this one, whose "M" still names it by its path):
-	// followed, the reload came back here, and answered that the directory was set.
+	// A copy of the directory in use, whose "M" still names it, leads back: nothing would change, though the answer
+	// said so.
 	if !start {
 		if end := sitesDirChainEnd(resolved, nil); !sameDir(end, resolved) && sameDir(end, sitesDir.Get()) {
 			return false, "The sites directory is not changed. The turbo.config of " + resolved + " leads back to the sites directory in use (its \"M\"): change that \"M\", or delete that turbo.config to keep the settings in use there"
@@ -2755,31 +2599,23 @@ func (action *panelAction) setSitesDir(value string) (bool, string) {
 	return true, message
 }
 
-// dangerousActionPasswordOK checks the current password that an action able to run programs on the server, to
-// serve the source of a site's scripts, to make a site's file run as a page, to send its visitors to another address,
-// to cut the sites off, to delete a site's files, to take a site's HTTPS away or stop its certificate, to change what
-// every site serves or what the panel's actions read, or to close every session needs besides the session
-// (addPreprocessor, delPreprocessor, add/del of MIME and Header, addRewrite to another address or with an expression,
-// addDenied, hardUpload, delSite, what certificatePasswordNeeded says of cfgS, cfgC, cfgPC, cfgE and cfgA, add/del of
-// HttpCodeResponse and CharsReplace, and closeSessions), sent in param of values: missing, 400; wrong, it counts for
-// the session, as in set<KEY> (currentPasswordOK). A stolen session alone can do none of these. It reports whether to
-// go on.
+// dangerousActionPasswordOK checks the current password, sent in param of values, of an action that a stolen session
+// alone must not do: run programs, serve the source of scripts, make a file run as a page, send visitors elsewhere, cut
+// the sites off, delete a site or its HTTPS, change what every site serves or what the actions read, or close every
+// session. It reports whether to go on; if not, it has answered.
 func dangerousActionPasswordOK(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, session string, values map[string][]string, param string) bool {
 	password, sent := values[param]
 	if !sent || len(password) == 0 {
-		badReq(responseWriter, request, msgMissingData+": the current password ("+param+")")
+		badReq(responseWriter, msgMissingData+": the current password ("+param+")")
 		return false
 	}
 	return currentPasswordOK(responseWriter, request, session, password[0])
 }
 
-// certificatePasswordNeeded reports whether cfg<key> with the parameters of form needs the current password besides the
-// session, as what takes a site down does: deleting a certificate (C and PC with a=0), turning a site's HTTPS off (S
-// with a=0; its redirection to HTTPS stops, and its certificate is no longer in use), and what stops a certificate from
-// being renewed, which takes the site down when it expires: removing a site's e-mail (E with an empty a), and changing
-// the DNS adapter of a site (A, or y of C) or of the panel's certificate (y of PC). The validators of C and S take a as
-// the panel writes it, "0" or "1", so that no other way of writing 0 passes for another value here. Callers hold the
-// global lock (the adapters saved).
+// certificatePasswordNeeded reports whether cfg<key> with the parameters of form needs the current password, as what
+// takes a site down does: deleting a certificate (C and PC with a=0), turning HTTPS off (S with a=0), and what stops a
+// renewal: removing the e-mail (E with an empty a) or changing the DNS adapter (A, or y of C and PC). The validators of
+// C and S only take "0" or "1", so no other way of writing 0 passes here. Callers hold the global lock.
 func certificatePasswordNeeded(key string, form map[string][]string) bool {
 	value := func(name string) (string, bool) {
 		if values, sent := form[name]; sent && len(values) > 0 {
@@ -2814,8 +2650,7 @@ func certificatePasswordNeeded(key string, form map[string][]string) bool {
 	return false
 }
 
-// consoleActionsAPI runs a panel action of the session currentSession, which came in the cookie (viaCookie) or in
-// the "ok" header.
+// consoleActionsAPI runs a panel action of currentSession, which came in the cookie (viaCookie) or in the "ok" header.
 func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) (handled bool) {
 	if request.Method != customNetHttp.MethodPost {
 		return false
@@ -2833,8 +2668,8 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 		return false
 	}
 	action := &panelAction{responseWriter: responseWriter, request: request, session: currentSession, viaCookie: viaCookie, renewed: time.Now()}
-	// No saved value may have control characters; a response template may span lines, and so may the expression of a
-	// header or a rewrite. hardUpload reads its multipart body itself.
+	// No saved value may have control characters; a response template, or the expression of a header or a rewrite, may
+	// span lines. hardUpload reads its body itself.
 	if apiPath != "hardUpload" {
 		err := request.ParseForm()     // Every action reads its parameters from here on
 		writeWithin(responseWriter, 0) // What it does is Turbo's (panelAnswer)
@@ -2845,7 +2680,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 		if problem := formTextProblem(request, func(name string, value string) bool {
 			return apiPath == "addHttpCodeResponse" || name == "b" && (apiPath == "addHeader" || apiPath == "addRewrite") && sentExpression(value)
 		}); problem != "" {
-			badReq(responseWriter, request, problem)
+			badReq(responseWriter, problem)
 			return true
 		}
 		undoCharReplacements(request, apiPath)
@@ -2864,23 +2699,23 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				if _, paramExists = request.Form["b"]; paramExists {
 					currentPassword = request.Form["b"][0]
 				}
-				// Every setting needs the current password (b). It is checked here, before taking the lock,
-				// as a wrong one costs a PBKDF2; the validator then gets internalAuth.
+				// Every setting needs the current password (b), checked before taking the lock, as a wrong one costs a
+				// PBKDF2; the validator then gets internalAuth.
 				if _, paramExists = request.Form["b"]; !paramExists {
-					badReq(responseWriter, request, msgMissingData)
+					badReq(responseWriter, msgMissingData)
 					return true
 				}
 				if !currentPasswordOK(responseWriter, request, currentSession, currentPassword) {
 					return true
 				}
-				// A credential that the environment sets comes back at the next start, whatever turbo.config says
-				// (loadCredentials): changed here, the new one worked only until then, and the answer said nothing.
+				// What the environment sets comes back at the next start (loadCredentials): a change here would only
+				// last until then.
 				if (apiPath == "P" && passwordFromEnv) || (apiPath == "U" && userFromEnv) {
 					variable := "TURBO_PASSWORD"
 					if apiPath == "U" {
 						variable = "TURBO_USER"
 					}
-					badReq(responseWriter, request, variable+" sets it at start: change it there and restart Turbo")
+					badReq(responseWriter, variable+" sets it at start: change it there and restart Turbo")
 					return true
 				}
 				if apiPath == "M" { // Nothing of the new directory is read before the password matched
@@ -2906,7 +2741,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 						return true
 					}
 					if problem != "" {
-						badReq(responseWriter, request, problem)
+						badReq(responseWriter, problem)
 						return true
 					}
 					argumentList = append(argumentList, hash)
@@ -2935,7 +2770,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 						}
 					}
 					ok, msg := defaultSettingValidators["."][apiPath](argumentList...)
-					if ok && (apiPath == "U" || apiPath == "P") { // New credentials: every session ends, and this client gets a new one
+					if ok && (apiPath == "U" || apiPath == "P") {
 						action.renewCredentialsSessionLocked()
 					}
 					if ok && apiPath == "PA" { // Where the panel shares its origin with the sites now, as when turbo.config is read
@@ -2949,7 +2784,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					respond(responseWriter, message)
 				}
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 		}
@@ -2964,14 +2799,13 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			_, argumentParamExists := request.Form["a"]
 			_, valueParamExists := request.Form["b"]
 			if sourceParamExists && destinationParamExists && argumentParamExists && valueParamExists {
-				// b is the executable, or the MIME type or the header's value. A MIME type (text/html for any extension) or a
-				// header (Content-Type) can make a site's file run as a page on the panel's origin (M-02, decision D3)
+				// A MIME type (text/html for any extension) or a header (Content-Type) can make a site's file run as a
+				// page on the panel's origin
 				if (apiPath == "Preprocessor" || apiPath == "MIME" || apiPath == "Header") && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "c") {
 					return true
 				}
-				// A rewrite to another address sends the visitors of the site away (its "/" to any other site): with the
-				// session alone, a copy of it (or a script of the panel's origin) could do that to every site. A rewrite
-				// inside the site still needs only the session.
+				// A rewrite to another address can send away the visitors of any site; one inside the site needs only
+				// the session.
 				passwordChecked := apiPath != "Rewrite"
 				if apiPath == "Rewrite" {
 					withReadLock(func() { passwordChecked = externalRewriteTarget(request.Form["b"][0]) })
@@ -2984,10 +2818,10 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					if executable, problem := preprocessorCommand(request.Form["b"][0]); problem == "" {
 						look.stat(executable)
 						if looked := look.stats[executable]; looked.err != nil {
-							badReq(responseWriter, request, "Preprocessor not found")
+							badReq(responseWriter, "Preprocessor not found")
 							return true
 						} else if looked.info.IsDir() {
-							badReq(responseWriter, request, "Invalid preprocessor")
+							badReq(responseWriter, "Invalid preprocessor")
 							return true
 						}
 					}
@@ -3003,8 +2837,8 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				}
 				entries := map[string]interface{}{request.Form["a"][0]: request.Form["b"][0]}
 				applied, message := action.lockedCheckLooking(look, func() (bool, string) {
-					// The character replacements may have changed since the password was asked for: the target is
-					// judged again as its validator will read it.
+					// The character replacements may have changed since the password was asked for: judged again as the
+					// validator will read it.
 					if !passwordChecked && externalRewriteTarget(request.Form["b"][0]) {
 						return false, msgMissingData + ": the current password (c)"
 					}
@@ -3016,7 +2850,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					respond(responseWriter, message)
 				}
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 
@@ -3042,7 +2876,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					respond(responseWriter, message)
 				}
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 
@@ -3050,7 +2884,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			_, sourceParamExists := request.Form["s"]
 			_, destinationParamExists := request.Form["d"]
 			if !sourceParamExists || !destinationParamExists {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 				return true
 			}
 			applied, message := action.addSiteFromPanel(request.Form["s"][0], request.Form["d"][0])
@@ -3063,7 +2897,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 
 		case "Site":
 			if _, sourceParamExists := request.Form["s"]; !sourceParamExists {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 				return true
 			}
 			applied, message := action.addSiteFromPanel(request.Form["s"][0], "")
@@ -3078,8 +2912,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			_, sourceParamExists := request.Form["s"]
 			_, destinationParamExists := request.Form["d"]
 			if sourceParamExists && destinationParamExists {
-				// Denying an IP too: any but the client's own, for any time (that of a proxy in front, for one), cut the
-				// sites off with the session alone.
+				// Denying an IP too: that of a proxy in front would cut the sites off.
 				if !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
 					return true
 				}
@@ -3090,7 +2923,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				case 'D':
 					kind = "@"
 					if isClientIP(request.Form["s"][0], request) { // The panel would lock itself out
-						badReq(responseWriter, request, "Current IP")
+						badReq(responseWriter, "Current IP")
 						return true
 					}
 				}
@@ -3102,7 +2935,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				respond(responseWriter, message)
 				return true
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 		}
@@ -3116,8 +2949,8 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			_, sourceParamExists := request.Form["s"]
 			_, argumentParamExists := request.Form["a"]
 			if destinationParamExists && sourceParamExists && argumentParamExists {
-				// Without its preprocessor, the extension's files would be served as text, their source included; and
-				// MIME types and headers are added with the password (M-02), so they are deleted with it too
+				// Without its preprocessor, the extension's files would be served as text, their source included. MIME
+				// types and headers need the password as when they are added
 				if (apiPath == "Preprocessor" || apiPath == "Header" || apiPath == "MIME") && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
 					return true
 				}
@@ -3134,9 +2967,12 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				case 'M':
 					kind = "$"
 				}
-				argumentValues := map[string]interface{}{request.Form["a"][0]: false}
+				site, subdomain := request.Form["s"][0], request.Form["d"][0]
 				applied, message := action.lockedCheck(func() (bool, string) {
-					return subdomainContentDeleters[kind](true, argumentValues, request.Form["s"][0], request.Form["d"][0])
+					if !siteExists(site, subdomain) {
+						return false, missingSiteMessage(subdomain)
+					}
+					return subdomainContentDeleters[kind](request.Form["a"][0], site, subdomain)
 				})
 				if !applied {
 					action.refused(message)
@@ -3144,7 +2980,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					respond(responseWriter, message)
 				}
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 
@@ -3168,7 +3004,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				}
 				respond(responseWriter, message)
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 
@@ -3193,7 +3029,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				respond(responseWriter, message)
 				return true
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 		}
@@ -3224,9 +3060,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				if needed && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
 					return true
 				}
-				// The files of a certificate and its state change together: no reload looks at them in between (it holds
-				// settingsUpdateMutex too), and what touches the disk does it without the global lock: looked at, read
-				// and made before taking it, and removed once it is released. The mutex is released before the answer.
+				// settingsUpdateMutex keeps the reloads from seeing the files of a certificate changed and its state
+				// not. The disk is looked at and written before taking the global lock, and the files removed once it
+				// is released.
 				applied, message := func() (applied bool, message string) {
 					if apiPath == "C" || apiPath == "PC" {
 						settingsUpdateMutex.Lock()
@@ -3245,10 +3081,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					if apiPath == "C" || apiPath == "S" {
 						withReadLock(func() {
 							if known = siteExists(request.Form["s"][0], request.Form["d"][0]); known {
-								siteKey := request.Form["s"][0]
-								if request.Form["d"][0] != "" {
-									siteKey = request.Form["d"][0] + "." + siteKey
-								}
+								siteKey := joinedSite(request.Form["d"][0], request.Form["s"][0])
 								settings := siteSSLConfig[siteKey]
 								if errorPending = settings == nil || settings.certificate.failed; settings != nil {
 									savedEmail = settings.email
@@ -3261,10 +3094,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 						folder := sitesDir.Get() + siteFolder(request.Form["s"][0], request.Form["d"][0])
 						look.siteFiles(folder, request.Form["a"][0] != "0")
 						look.stat(certificatesDir)
-						// Made before the lock only when Certbot is going to run, as the validator decides it: with an e-mail,
-						// without a certificate in its time (certificateStateIn) and without an error waiting to be answered.
-						// It was made for every "Create SSL", also where the site already had its certificate. Neither is it made,
-						// nor does Certbot run, while the disk of the sites isn't there.
+						// Made only when Certbot is going to run, as the validator decides it: with an e-mail, without
+						// a certificate in its time or an error waiting to be answered, and with the disk of the sites
+						// there.
 						pair := look.certificates[folder]
 						current := certificateStateIn(pair.cert, pair.err).current()
 						if apiPath == "C" && request.Form["a"][0] == "1" && certbotEmail() && !current && !errorPending {
@@ -3292,9 +3124,8 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 						}
 					}
 					applied, message = action.lockedCheckLooking(look, func() (bool, string) {
-						// What is saved may have changed since the password was asked for, or not (the look at the disk and
-						// the wait for the lock are in between): judged again as it is applied, as addRewrite does. A
-						// request that needed no password when it came put back the adapter that another had just changed.
+						// What is saved may have changed since the password was asked for, or not: judged again as it
+						// is applied.
 						if !needed && certificatePasswordNeeded(apiPath, request.Form) {
 							return false, msgMissingData + ": the current password (b)"
 						}
@@ -3324,7 +3155,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				}
 				respond(responseWriter, message)
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 		}
@@ -3333,12 +3164,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 	default:
 		switch apiPath {
 		case "hardUpload":
-			// The whole body is bounded, as a CGI's is (dynamic): a part without a name, or one that isn't form-data,
-			// counts for no limit of the form, and was read to its end. MBB bounds what the form keeps; the multipart
-			// framing around it fits in the fields before the files and uploadFramingAllowance.
+			// Bounded whole: a part without a name, or one that isn't form-data, counts for no limit of the form.
 			arriving := &arrivingBody{ReadCloser: request.Body}
 			request.Body = customNetHttp.MaxBytesReader(unwrapped(responseWriter), arriving, maxBodySize.Load()+uploadFieldsBeforeFiles+uploadFramingAllowance)
-			// The current password goes in the body, before the files, and is checked before they are read.
 			passwordChecked, answered := uploadPasswordFirst(responseWriter, request, arriving, currentSession)
 			if answered {
 				return true
@@ -3346,8 +3174,8 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			if passwordChecked {
 				request.Body = &sessionKeptBody{ReadCloser: request.Body, action: action}
 			}
-			// s and d may come in the URL or in the multipart body, which is read only into memory and up to MBB.
-			// A whole site is uploaded at once: up to 10 000 files, each with two headers.
+			// s and d may come in the URL or in the body, which is read only into memory and up to MBB. A whole site is
+			// uploaded at once: up to 10 000 files, each with two headers.
 			request = customNetHttp.TurboWithFormLimits(request, 10000, 20000)
 			readErr := request.ParseMultipartForm(maxBodySize.Load())
 			writeWithin(responseWriter, 0) // Writing the files is Turbo's (panelAnswer)
@@ -3368,26 +3196,26 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			_, sourceParamExists := request.Form["s"]
 			_, destinationParamExists := request.Form["d"]
 			if !sourceParamExists || !destinationParamExists {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 				return true
 			}
 			if !passwordChecked && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.PostForm, "b") { // Only in the body: the URL is logged
 				return true
 			}
 			if problem := formTextProblem(request, nil); problem != "" {
-				badReq(responseWriter, request, problem)
+				badReq(responseWriter, problem)
 				return true
 			}
 			var exists bool
 			withReadLock(func() { exists = siteExists(request.Form["s"][0], request.Form["d"][0]) })
 
 			if !exists {
-				badReq(responseWriter, request, missingSiteMessage(request.Form["d"][0]))
+				badReq(responseWriter, missingSiteMessage(request.Form["d"][0]))
 				return true
 			}
 
 			if request.MultipartForm == nil || len(request.MultipartForm.File["f"]) == 0 {
-				badReq(responseWriter, request, "No data")
+				badReq(responseWriter, "No data")
 				return true
 			}
 
@@ -3405,9 +3233,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			return true
 
 		case "closeSessions":
-			// Every session ends, the request's own too, and its client gets a new one, as when the credentials
-			// change: a copy of a token (a cookie taken from the same IP) is then worth nothing. It needs the
-			// password, so that a stolen session can't close the administrator's.
+			// It needs the password, so that a stolen session can't close the administrator's.
 			if !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
 				return true
 			}
@@ -3424,8 +3250,8 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			return true
 
 		case "sites":
-			// The response is built with the read lock and written without it: a client that reads slowly
-			// doesn't hold back a pending Lock, and through it, every other request.
+			// Built with the read lock and written without it: a client that reads slowly would hold back a pending
+			// Lock, and every other request with it.
 			var response string
 			withReadLock(func() { response = createDefaultConfig(false, true, false) })
 			respondJSON(responseWriter, response)
@@ -3444,12 +3270,12 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				})
 
 				if !exists {
-					badReq(responseWriter, request, "Site not found")
+					badReq(responseWriter, "Site not found")
 					return true
 				}
 				respondJSON(responseWriter, response)
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 
@@ -3466,12 +3292,12 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				})
 
 				if !exists {
-					badReq(responseWriter, request, "Subdomain not found")
+					badReq(responseWriter, "Subdomain not found")
 					return true
 				}
 				respondJSON(responseWriter, response)
 			} else {
-				badReq(responseWriter, request, msgMissingData)
+				badReq(responseWriter, msgMissingData)
 			}
 			return true
 		}

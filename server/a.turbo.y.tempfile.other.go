@@ -1,7 +1,7 @@
 //go:build !windows
 
 /*
-Turbo - A cross-platform, high-performance HTTP web server with a real-time, visual management interface. Manage unlimited domains and multi-level wildcard subdomains, SSL certificates, URI rewrites, request preprocessing, fine-grained request rate and size limiting, as well as custom aliases, headers, MIMEs, and indexes.
+Turbo - An HTTP web server with a visual management interface.
 Copyright (C) 2026 OKZGN
 
 This program is free software: you can redistribute it and/or modify
@@ -26,9 +26,8 @@ package server
 
 import "os"
 
-// openCGITempFile creates a temporary file for a CGI (a request body, or its output waiting for the client) in
-// Turbo's temporary folder, with 0600 and without a name: its name is removed as soon as it is created, so the file
-// goes when it is closed, also if Turbo stops without closing it.
+// openCGITempFile creates a temporary file for a CGI (a request body, or its output waiting for the client), with 0600
+// and without a name: it goes when it is closed, also if Turbo stops.
 func openCGITempFile(pattern string) (*os.File, error) {
 	file, err := os.CreateTemp("", pattern)
 	if err != nil {

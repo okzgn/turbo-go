@@ -1,7 +1,7 @@
 package server
 
-// Review of v2.5.5: what the panel makes, saves and forgets in the sites directory while its disk isn't there (B30). It
-// leaves no sites directory then or, mounted on it, the folder that is under it, empty as a rule.
+// The panel while the disk of the sites directory isn't there: there is no directory or, if the disk is mounted on it,
+// an empty folder.
 
 import (
 	"errors"
@@ -14,8 +14,8 @@ import (
 	"testing"
 )
 
-// r255DiskAway takes the disk of the sites directory dir away, with an empty folder in its place if mountPoint. What it
-// returns puts it back, and gives what was left in its place meanwhile.
+// r255DiskAway takes away the disk of the sites directory dir, leaving an empty folder if mountPoint. back returns it,
+// and lists what was left in its place.
 func r255DiskAway(t *testing.T, dir string, mountPoint bool) (back func() (left []string)) {
 	t.Helper()
 	root := strings.TrimSuffix(dir, "/")
@@ -41,7 +41,7 @@ func r255DiskAway(t *testing.T, dir string, mountPoint bool) (back func() (left 
 	}
 }
 
-// r255PanelSays asks the panel, on host, for an action, and checks the code of the answer and that it says every one of texts.
+// r255PanelSays asks the panel, on host, for an action, and checks the code and the texts of the answer.
 func r255PanelSays(t *testing.T, base, host, token, when, action string, code int, texts ...string) {
 	t.Helper()
 	got, answer := postHost(t, base, host, "/admin:inside:"+action, token)
@@ -59,12 +59,9 @@ const (
 	r255NotMounted = "The sites directory has neither its turbo.config nor the folder of any of its sites, as when its disk isn't mounted: "
 )
 
-// B30: a site created while the disk of the sites wasn't there was made where it is mounted, with a sites directory of its
-// own if there was none: it was answered "Site added", and hidden by the disk once it was back. So were the certificate of
-// the panel, with the folders made for Certbot, and a configuration answered as saved. Each action of the panel that makes,
-// saves or forgets something of the sites, without that directory and with an empty folder in its place, before a reload
-// and after it, with a turbo.config there and without any: it says why, and nothing is left. The changes not saved stay,
-// unless a reload finds the turbo.config of the disk again, as the answer says.
+// No action of the panel that makes, saves or forgets something of the sites leaves anything while their disk isn't
+// there, before a reload or after it, with a turbo.config or without: it says why, and the unsaved changes stay unless
+// a reload reads the turbo.config of the disk again.
 func TestR255_B30_NothingIsMadeWhileTheDiskIsAway(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	dir, base, token := r255ScriptSites(t)
@@ -79,7 +76,7 @@ func TestR255_B30_NothingIsMadeWhileTheDiskIsAway(t *testing.T) {
 	actions := []struct {
 		action, undone string
 		ofActive       bool // Of a site that has to be active
-		done           int  // The code of the answer with the disk there
+		done           int  // The code with the disk there
 	}{
 		{"addSite?s=new.test", "nothing is created", false, 200},
 		{"addSubdomain?s=localhost&d=new", "nothing is created", true, 200},
@@ -127,7 +124,7 @@ func TestR255_B30_NothingIsMadeWhileTheDiskIsAway(t *testing.T) {
 			switch {
 			case action.ofActive && away.mountPoint && away.reloaded: // The reload deactivated its site, and keeps it
 				reasons = []string{"Site not found"}
-			case action.undone == "nothing is deleted" && (away.saved || !away.mountPoint): // With the reason of M6
+			case action.undone == "nothing is deleted" && (away.saved || !away.mountPoint): // The folder of the site can't be known to be gone
 				reasons = []string{action.undone}
 			case action.undone == "nothing is saved":
 				reasons = append(reasons, "Error saving: ", "its turbo.config may apply again, without them")
@@ -178,10 +175,8 @@ func TestR255_B30_NothingIsMadeWhileTheDiskIsAway(t *testing.T) {
 	}
 }
 
-// B30: a sites directory without a turbo.config of its own, as the one that the "M" of the start directory's names. With
-// its disk away, saving left the whole configuration where it is mounted, and in the start directory only where it was: the
-// next start had none. And a site was forgotten there, as M6 left it for a directory that never had a turbo.config: back with
-// its disk, its scripts were served as text.
+// The same for a sites directory without a turbo.config, named by the "M" of the start directory's: a save leaves
+// nothing where its disk is mounted, and no site is forgotten.
 func TestR255_B30_TheSitesDirectoryOfAnotherTurboConfig(t *testing.T) {
 	r255QuickPasswords(t)
 	start, dir := initForTest(t), filepath.ToSlash(t.TempDir())+"/"
@@ -215,9 +210,9 @@ func TestR255_B30_TheSitesDirectoryOfAnotherTurboConfig(t *testing.T) {
 	r255ScriptsRun(t, base, "after a start with the disk back", "example.com")
 }
 
-// B30: what isn't a disk that isn't there goes on as before: a sites directory where nothing has been saved, one that lost
-// its turbo.config, or everything, by hand, and another one in its place that has something of its sites, as a deployment
-// leaves it. A new and empty one in its place can't be told from a mount point: it is used once it has a site.
+// A directory whose disk is there works: one where nothing has been saved, one that lost its turbo.config, or
+// everything, by hand, and another one in its place with something of its sites. A new and empty one can't be told from
+// a mount point: it is used once it has a site.
 func TestR255_B30_ADirectoryThatIsInUse(t *testing.T) {
 	r255QuickPasswords(t)
 	start := func(t *testing.T) (dir, base, token string) {
@@ -333,9 +328,9 @@ func TestR255_B30_ADirectoryThatIsInUse(t *testing.T) {
 	})
 }
 
-// B30: which directory it is isn't forgotten, nor learnt late: one where the configuration was just saved, without a site
-// nor a reload since; one that only has a turbo.config, read at a start; and one that a reload or a save couldn't look at,
-// as when a share fails before it goes away.
+// Which directory it is is known from the start: where the configuration was just saved, without a site or a reload
+// since; where there is only a turbo.config; and where a reload or a save couldn't look, as when a share fails before
+// it goes away.
 func TestR255_B30_TheDirectoryIsKnownAgain(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
@@ -375,8 +370,8 @@ func TestR255_B30_TheDirectoryIsKnownAgain(t *testing.T) {
 	r255PanelSays(t, base, "localhost", token, "with the disk back", "addSite?s=new.test", 200, "Site added")
 }
 
-// B30: a sites directory that can't be listed says so, whatever the error, and the disk isn't asked with the global lock
-// held (r255Disk). The folders are made as before: through a link, and not where a file has their name.
+// A sites directory that can't be listed says so, whatever the error, and the disk isn't asked with the global lock
+// held (r255Disk). Folders are made through a link, and not where a file has their name.
 func TestR255_B30_TheFoldersOfASite(t *testing.T) {
 	dir, base, token := r255ScriptSites(t)
 	answersAgain := r255Disk(t, dir, fs.ErrPermission, errors.New("the share doesn't answer"))

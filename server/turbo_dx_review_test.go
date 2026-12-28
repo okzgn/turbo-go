@@ -1,7 +1,5 @@
 package server
 
-// What an independent review of the mode dx found: each test failed before its fix.
-
 import (
 	"os"
 	"path/filepath"
@@ -11,9 +9,8 @@ import (
 	"time"
 )
 
-// S2: an answer that comes after the one of its request never reaches the next request. Each request has an id that
-// its answer brings back first, and a worker that answers with another is killed: the next request gets 500, never
-// what was written for another, maybe of another site.
+// An answer that comes after the one of its request never reaches the next request, maybe of another site. Each request
+// has an id that its answer brings back first; a worker that answers with another is killed, and the request gets 500.
 func TestDXLateAnswerDoesntReachTheNextRequest(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	if code, body := dxRequest(t, "GET", base, "/x.dx?late=1", nil, nil); code != 200 || strings.Contains(body, "LATE") {
@@ -27,7 +24,7 @@ func TestDXLateAnswerDoesntReachTheNextRequest(t *testing.T) {
 	}
 }
 
-// S2: an answer with the id of another request is refused, and its worker isn't used again.
+// An answer with the id of another request is refused, and its worker isn't used again.
 func TestDXAnswerWithAnotherIDIsRefused(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	before := pidAfter(t, base)
@@ -39,7 +36,7 @@ func TestDXAnswerWithAnotherIDIsRefused(t *testing.T) {
 	}
 }
 
-// S2: what a worker writes after its greeting, before any request, isn't the answer of the first request.
+// What a worker writes after its greeting, before any request, isn't the answer of the first request.
 func TestDXBytesAfterTheGreeting(t *testing.T) {
 	_, base := setupDX(t, dxVariant(t, "greetplus"))
 	if code, body := dxRequest(t, "GET", base, "/x.dx", nil, nil); code != 500 || strings.Contains(body, "FAKE") {
@@ -47,8 +44,8 @@ func TestDXBytesAfterTheGreeting(t *testing.T) {
 	}
 }
 
-// The worker gets less time than Turbo gives the request (DX_TIMEOUT_MS), so that it can stop its script and answer
-// before Turbo gives up and kills it: a script out of time then costs a 500, not the worker.
+// The worker gets less time than Turbo gives the request (DX_TIMEOUT_MS), so that it can stop its script and answer: a
+// script out of time costs a 500, not the worker.
 func TestDXTimeLeavesTheWorkerAMargin(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	if ok, message := setting("WT", "2s"); !ok {
@@ -60,8 +57,8 @@ func TestDXTimeLeavesTheWorkerAMargin(t *testing.T) {
 	}
 }
 
-// A worker that ended while it waited (killed by the system, or one that ends itself after some requests) isn't
-// given to a request: that request would get 500.
+// A worker that ended while it waited (killed by the system, or by itself after some requests) isn't given to a
+// request.
 func TestDXIdleWorkerThatEndedIsNotUsed(t *testing.T) {
 	_, base := setupDX(t, toolPath("dxecho"))
 	before := pidAfter(t, base)
@@ -85,7 +82,7 @@ func TestDXIdleWorkerThatEndedIsNotUsed(t *testing.T) {
 }
 
 // A worker that is slow to start doesn't take more than WT of the request that started it (504), and starts for the
-// next requests all the same: with a short WT, a program that takes longer to start would never be ready otherwise.
+// next requests all the same: with a short WT, a slow program would never be ready otherwise.
 func TestDXSlowStartIsNotTheRequestsTime(t *testing.T) {
 	_, base := setupDX(t, dxVariant(t, "slowgreet"))
 	if ok, message := setting("WT", "1s"); !ok {
@@ -116,8 +113,7 @@ func TestDXSlowStartIsNotTheRequestsTime(t *testing.T) {
 	}
 }
 
-// A program written as a relative path is the one validation checked, from Turbo's folder: it was resolved again from
-// its own folder, where it isn't, and its requests got 500.
+// A program written as a relative path is resolved once, from Turbo's folder, as validation does, not from its own.
 func TestDXRelativeProgram(t *testing.T) {
 	// From the folder above the test tools, the program is "<tools folder>/dxecho": a path that doesn't climb to the
 	// root, where the ".." left over of a path resolved twice would do nothing.

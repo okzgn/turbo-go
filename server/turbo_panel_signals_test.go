@@ -1,7 +1,7 @@
 package server
 
-// T12 (N10, I13): the panel's responses carry nosniff and their type, and a
-// missing session is signaled with a header, not with the content.
+// The panel's responses carry nosniff and their type, and a missing session is signaled with a header, not with the
+// content.
 
 import (
 	"strings"
@@ -41,8 +41,7 @@ func TestI13_PanelResponseHeaders(t *testing.T) {
 	}
 }
 
-// N10: an error template with <meta> or data-err travels in sites, and the
-// response is still that of a valid session.
+// An error template with <meta> or data-err travels in sites, and the response is still that of a valid session.
 func TestN10_TemplateWithMetaIsData(t *testing.T) {
 	initForTest(t)
 	const ip = "198.51.100.71"

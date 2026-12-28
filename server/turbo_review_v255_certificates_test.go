@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the certificates of the review of v2.5.5: each failed before its fix.
-
 import (
 	"bytes"
 	"context"
@@ -23,7 +21,6 @@ import (
 	"unicode/utf8"
 )
 
-// r255Lines are the lines of the log that have every one of texts.
 func r255Lines(logs *syncBuffer, texts ...string) (lines []string) {
 	for _, line := range strings.Split(logs.String(), "\n") {
 		found := line != ""
@@ -37,14 +34,14 @@ func r255Lines(logs *syncBuffer, texts ...string) (lines []string) {
 	return lines
 }
 
-// r255Issued are the certificates asked of the simulated Certbot, by its log.
+// r255Issued is how many certificates were asked of the simulated Certbot, by its log.
 func r255Issued(certbotLog string) int {
 	calls, _ := os.ReadFile(certbotLog)
 	return strings.Count(string(calls), `"certonly"`)
 }
 
-// r255Due leaves in dir two certificates that Turbo issued and that expire within validFor, so that they are due for
-// their renewal: the one of the site localhost, with HTTPS on, and the panel's, of panel.test.
+// r255Due leaves in dir two certificates issued by Turbo that expire within validFor: that of the site localhost, with
+// HTTPS on, and the panel's, of panel.test.
 func r255Due(t *testing.T, dir string, validFor time.Duration) {
 	t.Helper()
 	for _, folder := range []string{panelCertDirName, certificatesDirName + "/localhost", certificatesDirName + "/" + panelCertDirName} {
@@ -57,8 +54,8 @@ func r255Due(t *testing.T, dir string, validFor time.Duration) {
 	loadConfig(t, dir, `{"^":{"v":"2"},".":{"PA":"panel.test","PCE":"admin@example.org"},"localhost":{"":{"-":{"index.html":"1"},"!":{"S":"1","E":"admin@example.org"}}}}`)
 }
 
-// r255PanelState is the "PCC" that the panel gets, on its host panel.test: true (its certificate is active), false (it
-// offers to create it) or "WAIT".
+// r255PanelState is the "PCC" that the panel gets on panel.test: true (active), false (it offers to create it) or
+// "WAIT".
 func r255PanelState(t *testing.T, base string, token string) interface{} {
 	t.Helper()
 	_, body := postHost(t, base, "panel.test", "/admin:inside:sites", token)
@@ -69,8 +66,8 @@ func r255PanelState(t *testing.T, base string, token string) interface{} {
 	return data["."]["PCC"]
 }
 
-// r255State is the "C" that the panel gets of the site localhost: "1" (it offers "Delete SSL"), "0" ("Create SSL"), or why
-// the last attempt failed.
+// r255State is the "C" that the panel gets of localhost: "1" (it offers "Delete SSL"), "0" ("Create SSL"), or why the
+// last attempt failed.
 func r255State(t *testing.T, base string, token string) string {
 	t.Helper()
 	_, body, err := post(base, "/admin:inside:subdomainData?s=localhost&d=", token)
@@ -86,7 +83,7 @@ func r255State(t *testing.T, base string, token string) string {
 	return data.Settings["C"]
 }
 
-// r255Mixed leaves in folder the chain of a certificate that is good for names with the key of another.
+// r255Mixed leaves in folder the chain of a certificate for names with the key of another.
 func r255Mixed(t *testing.T, folder string, names ...string) {
 	t.Helper()
 	writeAgedTestCertificate(t, folder, 24*time.Hour, 89*24*time.Hour, names...)
@@ -100,9 +97,8 @@ func r255Mixed(t *testing.T, folder string, names ...string) {
 	}
 }
 
-// V2.5.5 review M1: a renewal that fails is written in the log, the site's and the panel's: which one, how long the
-// certificate in place has left, and why, in one line. Only "Renewing the certificate" was written, and the renewal
-// could fail every day until the certificate expired.
+// A renewal that fails, of a site or of the panel, leaves one line in the log: which certificate, how long it has left,
+// and why.
 func TestR255_M1_ARenewalThatFailsIsWritten(t *testing.T) {
 	useFakeCertbot(t, "refused")
 	dir := initForTest(t)
@@ -132,7 +128,6 @@ func TestR255_M1_ARenewalThatFailsIsWritten(t *testing.T) {
 		t.Error("a certificate that is still valid isn't in use after its renewal failed")
 	}
 
-	// One that works says so, as before, and no more
 	logs = captureLog(t)
 	t.Setenv("FAKE_CERTBOT_MODE", "ok")
 	renewCertificates()
@@ -142,9 +137,8 @@ func TestR255_M1_ARenewalThatFailsIsWritten(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1: "Create SSL" answers why the renewal of a certificate that is still valid failed, once. It answered
-// that the certificate was active, and forgot why without having said it. Then it is what the certificate says (B8): due
-// for its renewal, it is asked for again; put right meanwhile, it is active.
+// "Create SSL" answers once why a renewal failed; then the certificate decides: if it is due it is asked for again, and
+// if it was put right meanwhile it is active.
 func TestR255_M1_TheErrorOfARenewalIsAnswered(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "fail")
 	dir := initForTest(t)
@@ -180,7 +174,7 @@ func TestR255_M1_TheErrorOfARenewalIsAnswered(t *testing.T) {
 		}
 	}
 	fails()
-	writeAgedTestCertificate(t, dir+"localhost/", 24*time.Hour, 89*24*time.Hour, "localhost") // Renewed by hand
+	writeAgedTestCertificate(t, dir+"localhost/", 24*time.Hour, 89*24*time.Hour, "localhost")
 	refreshSiteCertificates()
 	answered("1")
 	active()
@@ -189,7 +183,7 @@ func TestR255_M1_TheErrorOfARenewalIsAnswered(t *testing.T) {
 	withGlobalLock(func() { defaultSettingValidators["."]["PA"]("", internalAuth) })
 	fails()
 	answered("0")
-	t.Setenv("FAKE_CERTBOT_MODE", "ok") // What made it fail is put right
+	t.Setenv("FAKE_CERTBOT_MODE", "ok")
 	before := r255Issued(certbotLog)
 	if code, body, _ := post(base, ask, token); code != 202 {
 		t.Errorf("cfgC a=1 again, with the certificate due for its renewal: %d %q; expected 202, it is tried again", code, body)
@@ -201,9 +195,8 @@ func TestR255_M1_TheErrorOfARenewalIsAnswered(t *testing.T) {
 	active()
 }
 
-// V2.5.5 review M1: once the panel shows the error of an attempt, it reads the site again: the certificate that a
-// renewal couldn't replace is still there (it showed "Create SSL"), and the e-mail and the adapter come escaped (the
-// next dialog offered admin%40example.org, which the server refuses).
+// After the error of an attempt, the panel reads the site again: its certificate may still be there, and the e-mail and
+// the adapter come escaped.
 func TestR255_M1_ThePageReadsTheSiteAgainAfterAnError(t *testing.T) {
 	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
 	if err != nil {
@@ -226,13 +219,13 @@ func TestR255_M1_ThePageReadsTheSiteAgainAfterAnError(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1: a certificate isn't asked for if its files can't be written in the folder of the site: that was
-// found out once it was issued, it was thrown away, and each daily pass issued another one.
+// A certificate isn't asked for if its files can't be written in the folder of the site: each daily pass would issue
+// one and throw it away.
 func TestR255_M1_ACertificateThatCantBeWrittenIsNotAskedFor(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
 	r255Due(t, dir, 20*24*time.Hour)
-	withGlobalLock(func() { panelCertEmail = "" }) // The site's alone
+	withGlobalLock(func() { panelCertEmail = "" })
 	logs := captureLog(t)
 	due := func(t *testing.T) {
 		writeAgedTestCertificate(t, dir+"localhost/", 65*24*time.Hour, 20*24*time.Hour, "localhost")
@@ -275,7 +268,7 @@ func TestR255_M1_ACertificateThatCantBeWrittenIsNotAskedFor(t *testing.T) {
 		defer os.Chmod(dir+"localhost", 0755)
 		threePasses(t)
 	})
-	// Once they can, the next pass renews it, and leaves nothing of the check in the folder
+	// Now they can: the next pass renews it, and the check leaves nothing in the folder
 	due(t)
 	renewCertificates()
 	waitIdle()
@@ -290,9 +283,8 @@ func TestR255_M1_ACertificateThatCantBeWrittenIsNotAskedFor(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1 and B11: why an attempt failed is never an empty text, nor another cause: the panel answers it, and
-// the log says it. One whose time ran out before Certbot wrote anything gave an empty one, and any failure of
-// "certbot --version", as the one of snap under the reference unit of systemd, was "Certbot is not installed".
+// The reason of a failure is never empty, nor another one: neither a timeout nor a failure of "certbot --version" is
+// "Certbot is not installed".
 func TestR255_M1_TheReasonOfAFailureIsTheRightOne(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -343,8 +335,8 @@ func TestR255_M1_TheReasonOfAFailureIsTheRightOne(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1: a certificate that Turbo issued and that can't be read (an empty fullchain.pem) is written in the
-// log at each daily pass: it was never due, and nothing said it. One that isn't there was deleted: nothing is said.
+// A certificate issued by Turbo that can't be read is in the log at each daily pass; one that isn't there was deleted,
+// and isn't.
 func TestR255_M1_ACertificateThatCantBeReadIsWritten(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -378,8 +370,8 @@ func TestR255_M1_ACertificateThatCantBeReadIsWritten(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1: each daily pass writes in the log the certificates in use that have expired and, unless it renews
-// them, those that are about to: one put by hand, or of a site without an e-mail, expired without a word.
+// Each daily pass writes in the log the certificates in use that have expired and, unless it renews them, those that
+// are about to.
 func TestR255_M1_CertificatesThatEndAreWritten(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -391,10 +383,10 @@ func TestR255_M1_CertificatesThatEndAreWritten(t *testing.T) {
 		"soon.test":     {85 * day, 5*day + time.Hour, []string{"soon.test"}},
 		"later.test":    {70 * day, 20 * day, []string{"later.test"}},
 		"gone.test":     {90 * day, -2*day + time.Hour, []string{"gone.test"}},
-		"brief.test":    {3 * day, 3 * day, []string{"brief.test"}},          // Of six days: renewed halfway
-		"ending.test":   {5 * day, day + time.Hour, []string{"ending.test"}}, // One of six days, late
+		"brief.test":    {3 * day, 3 * day, []string{"brief.test"}},          // Six days: renewed halfway
+		"ending.test":   {5 * day, day + time.Hour, []string{"ending.test"}}, // Six days, late
 		"renewed.test":  {85 * day, 5 * day, []string{"renewed.test"}},       // Issued by Turbo: this pass renews it
-		"replaced.test": {90 * day, -day, []string{"replaced.test"}},         // Served with the one of the site below
+		"replaced.test": {90 * day, -day, []string{"replaced.test"}},         // Served with that of the site below
 		"valid.test":    {day, 80 * day, []string{"valid.test", "replaced.test"}},
 	} {
 		if err := os.MkdirAll(dir+site+"/@", 0755); err != nil {
@@ -408,7 +400,7 @@ func TestR255_M1_CertificatesThatEndAreWritten(t *testing.T) {
 	if err := os.MkdirAll(dir+panelCertDirName, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeAgedTestCertificate(t, dir+panelCertDirName+"/", 90*day, -2*day+time.Hour, "panel.test") // Put by hand
+	writeAgedTestCertificate(t, dir+panelCertDirName+"/", 90*day, -2*day+time.Hour, "panel.test")
 	on := `{"":{"!":{"S":"1"}}}`
 	loadConfig(t, dir, `{"^":{"v":"2"},".":{"PA":"panel.test"},"soon.test":`+on+`,"later.test":`+on+`,"gone.test":`+on+`,"brief.test":`+on+
 		`,"ending.test":`+on+`,"renewed.test":{"":{"!":{"S":"1","E":"admin@example.org"}}},"replaced.test":`+on+`,"valid.test":`+on+`}`)
@@ -432,7 +424,6 @@ func TestR255_M1_CertificatesThatEndAreWritten(t *testing.T) {
 		t.Errorf("the one that Turbo issued wasn't renewed: the test proves nothing. Log:\n%s", logs.String())
 	}
 
-	// The panel's by hand, near its end
 	writeAgedTestCertificate(t, dir+panelCertDirName+"/", 85*day, 5*day+time.Hour, "panel.test")
 	updateSettings(true)
 	logs = captureLog(t)
@@ -443,7 +434,7 @@ func TestR255_M1_CertificatesThatEndAreWritten(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1: an attempt that Turbo cancels because it stops isn't a failure, and the log doesn't say it is.
+// An attempt that Turbo cancels because it stops isn't logged as a failure.
 func TestR255_M1_StoppingIsNotAFailure(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	t.Setenv("FAKE_CERTBOT_DELAY", "20000")
@@ -465,8 +456,7 @@ func TestR255_M1_StoppingIsNotAFailure(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1: a renewal of the panel's certificate that waited for its turn while PA lost its hosts isn't done,
-// and the log says so, as for a site deleted meanwhile.
+// A renewal of the panel's certificate isn't done if PA lost its hosts while it waited, and the log says so.
 func TestR255_M1_APanelWithoutHostsIsWritten(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -474,7 +464,7 @@ func TestR255_M1_APanelWithoutHostsIsWritten(t *testing.T) {
 	logs := captureLog(t)
 	withGlobalLock(func() {
 		obtainPanelCertificate(dir+certificatesDirName+"/"+panelCertDirName, dir+panelCertDirName+"/")
-		defaultSettingValidators["."]["PA"]("", internalAuth) // Before the attempt reads it
+		defaultSettingValidators["."]["PA"]("", internalAuth)
 	})
 	waitIdle()
 	if len(r255Lines(logs, "level=WARN", "Panel certificate issuance interrupted")) != 1 || r255Issued(certbotLog) != 0 {
@@ -482,7 +472,7 @@ func TestR255_M1_APanelWithoutHostsIsWritten(t *testing.T) {
 	}
 }
 
-// V2.5.5 review M1: what a program wrote in several lines goes in the log as one, without its middle if it is too long.
+// What a program wrote in several lines is one line of the log, cut in the middle if it is too long.
 func TestR255_M1_LogLine(t *testing.T) {
 	for text, expected := range map[string]string{
 		"":                               "",
@@ -504,9 +494,8 @@ func TestR255_M1_LogLine(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B8: "Create SSL" goes by the certificate of the site, not by the date of its files. One that had expired,
-// or whose key wasn't its own, was "SSL certificate active" while its files had less than 75 days: Certbot didn't run,
-// and the panel offered only to delete it. And one put by hand for a year was replaced after that time.
+// "Create SSL" goes by the certificate, not by the date of its files: one that has expired, or whose key isn't its own,
+// is issued again; one put by hand for a year isn't.
 func TestR255_B8_CreateSSLGoesByTheCertificate(t *testing.T) {
 	const day = 24 * time.Hour
 	certbotLog := useFakeCertbot(t, "ok")
@@ -582,9 +571,7 @@ func TestR255_B8_CreateSSLGoesByTheCertificate(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B8: the panel's certificate goes by the same. Its state (PCC) was true with one that had expired, or whose
-// files no longer gave it, and the page offered only to delete it; and one of less than 30 days, just issued, was issued
-// again each time the page asked for it.
+// So do the state of the panel's certificate (PCC) and its request.
 func TestR255_B8_ThePanelsCertificateToo(t *testing.T) {
 	const day = 24 * time.Hour
 	dir, base, token, certbotLog := panelCertSetup(t, "ok")
@@ -635,9 +622,8 @@ func TestR255_B8_ThePanelsCertificateToo(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B8: the state of a certificate that the panel shows follows the certificate, and what "Create SSL" would
-// do. It was that of the files when turbo.config was applied: it stayed at "active" once the certificate was due, and
-// when other files were put in its place by hand, that couldn't be loaded, or they were deleted.
+// The state of a certificate in the panel follows it: when it becomes due, and when its files are replaced or deleted
+// by hand.
 func TestR255_B8_TheStateFollowsTheCertificate(t *testing.T) {
 	const day = 24 * time.Hour
 	dir := initForTest(t)
@@ -701,7 +687,7 @@ func TestR255_B8_TheStateFollowsTheCertificate(t *testing.T) {
 		t.Error("the certificate in use didn't stay while its files couldn't be loaded, or weren't there")
 	}
 
-	// Without HTTPS, nobody looks at them again: "Delete SSL" answers that there are none, and says it no more
+	// Without HTTPS nobody looks at them again: "Delete SSL" answers that there are none, and isn't offered any more
 	load("0")
 	is("1", "with HTTPS off and its files there")
 	os.Remove(site + certFileName)
@@ -712,9 +698,8 @@ func TestR255_B8_TheStateFollowsTheCertificate(t *testing.T) {
 	is("0", "once \"Delete SSL\" found no certificate")
 }
 
-// V2.5.5 review B8: a certificate is renewed when it has a third of its life left, and 30 days at most: half, in one of
-// less than ten days. With 30 days for all, one of 45 days was renewed at half its life, and one of less than 30 in each
-// daily pass (Let's Encrypt issues them of 64 days from February 2027, and of 45 a year later).
+// A certificate is renewed when it has a third of its life left, and 30 days at most; or half, if its life is under ten
+// days.
 func TestR255_B8_EachCertificateIsRenewedInItsTime(t *testing.T) {
 	const day = 24 * time.Hour
 	certbotLog := useFakeCertbot(t, "ok")
@@ -764,9 +749,8 @@ func TestR255_B8_EachCertificateIsRenewedInItsTime(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B8: the page asks for a certificate every 5 s until it has an answer. One that is already due when it has
-// just been issued, as where the clock is months ahead, is answered as an error: with the date of the certificate alone,
-// each of those requests would have issued another one, up to the limit of Let's Encrypt.
+// A new certificate that is already due, as with a clock months ahead, is answered as an error: the page asks every 5
+// s, and each request would issue another.
 func TestR255_B8_ACertificateIsNotIssuedAgainAndAgain(t *testing.T) {
 	dir, base, token, certbotLog := panelCertSetup(t, "ok")
 	t.Setenv("FAKE_CERTBOT_DATES", "1560h,600h") // 65 days ago, and with 25 left
@@ -796,8 +780,7 @@ func TestR255_B8_ACertificateIsNotIssuedAgainAndAgain(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B8: the certificate of a site is read for its state without the global lock, as the rest of what the
-// validators look at, and the look of every 30 s, when nothing changed, reads none.
+// The certificate of a site is read without the global lock, and the look of every 30 s reads none if nothing changed.
 func TestR255_B8_CertificatesAreReadWithoutTheGlobalLock(t *testing.T) {
 	const day = 24 * time.Hour
 	useFakeCertbot(t, "fail")
@@ -848,8 +831,7 @@ func TestR255_B8_CertificatesAreReadWithoutTheGlobalLock(t *testing.T) {
 	}
 }
 
-// r255LockHeld reports whether whoever calls it holds the global lock, also only to read: a request that is ending may
-// hold it too, but for a moment.
+// r255LockHeld reports whether someone holds the global lock, also to read. A request that is ending may, for a moment.
 func r255LockHeld() bool {
 	for range 100 {
 		if globalMutex.TryLock() {
@@ -861,9 +843,8 @@ func r255LockHeld() bool {
 	return true
 }
 
-// r255Disk makes the disk answer err for whatever is looked at, moved or deleted under the paths that have part and, unless
-// it is nil, listing for every folder listed, until the function that it returns is called. None may be with the global lock
-// held.
+// r255Disk makes the disk answer err for whatever is done under the paths that have part and, unless it is nil, listing
+// for every folder listed, until answersAgain. It fails if the global lock is held.
 func r255Disk(t *testing.T, part string, err error, listing error) (answersAgain func()) {
 	t.Helper()
 	stat, read, rename, remove := siteDirStat, siteDirRead, renameFile, siteFileRemove
@@ -905,10 +886,8 @@ func r255Disk(t *testing.T, part string, err error, listing error) (answersAgain
 	return answersAgain
 }
 
-// V2.5.5 review B9: an error looking at the panel's certificate files says nothing about them, and the certificate in use
-// stays, as a site's does. It was taken as files deleted: with a turbo.panel restored with another owner, or a disk that
-// failed for a moment, the panel was left without the HTTPS that a browser with its year of HSTS needs to come in, and the
-// log said "Panel certificate removed".
+// An error looking at the panel's certificate files says nothing about them: the certificate in use stays, as a browser
+// with HSTS couldn't enter the panel without HTTPS.
 func TestR255_B9_ThePanelsCertificateStaysInUse(t *testing.T) {
 	const day = 24 * time.Hour
 	dir, base, token, _ := panelCertSetup(t, "ok")
@@ -959,7 +938,7 @@ func TestR255_B9_ThePanelsCertificateStaysInUse(t *testing.T) {
 		}
 	}
 
-	// Files that are gone take it out of use, also when they went while they couldn't be looked at
+	// Files that are gone take it out of use, also when they went during the error
 	answersAgain := r255Disk(t, panelCertDirName+"/", fs.ErrPermission, nil)
 	updateSettings(true)
 	answersAgain()
@@ -973,8 +952,8 @@ func TestR255_B9_ThePanelsCertificateStaysInUse(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B9: at the start too, the log says why the panel has no certificate when its files can't be looked at: it
-// said nothing. Without files, as in most installations, there is nothing to say.
+// At the start, the log says why the panel has no certificate if its files can't be looked at, and nothing if there are
+// none.
 func TestR255_B9_TheStartSaysWhyThePanelHasNoCertificate(t *testing.T) {
 	dir := initForTest(t)
 	folder := dir + panelCertDirName + "/"
@@ -1011,8 +990,7 @@ func TestR255_B9_TheStartSaysWhyThePanelHasNoCertificate(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B9: the same with what the system answers: a turbo.panel of another owner, and links to the files of
-// another program (Certbot's own folder) that lead nowhere for a while.
+// The same with real errors of the system: a turbo.panel of another owner, and links that lead nowhere.
 func TestR255_B9_WithTheAnswersOfTheSystem(t *testing.T) {
 	dir := initForTest(t)
 	folder := dir + panelCertDirName + "/"
@@ -1063,8 +1041,7 @@ func TestR255_B9_WithTheAnswersOfTheSystem(t *testing.T) {
 	})
 }
 
-// V2.5.5 review B9: deleting a certificate whose files can't be looked at says that it couldn't be done, and changes
-// nothing. The answer was that there was none, and the panel's was taken out of use.
+// Deleting a certificate whose files can't be looked at fails, says so, and changes nothing.
 func TestR255_B9_ADeletionThatCantLookAtTheFiles(t *testing.T) {
 	const day = 24 * time.Hour
 	dir, base, token, _ := panelCertSetup(t, "ok")
@@ -1107,8 +1084,7 @@ func TestR255_B9_ADeletionThatCantLookAtTheFiles(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B9: when the certificate in use changed between a look at its files and the lock, they are looked at
-// again. Those that had gone meanwhile were "in use" in the log, without a name.
+// If the certificate in use changes between a look at its files and the lock, they are looked at again.
 func TestR255_B9_ALookThatCameLate(t *testing.T) {
 	dir := initForTest(t)
 	folder := dir + panelCertDirName + "/"
@@ -1131,7 +1107,7 @@ func TestR255_B9_ALookThatCameLate(t *testing.T) {
 		})
 		return logs, panelCertificateInUse()
 	}
-	writeTestCertificate(t, folder, 2*time.Hour, "panel.test") // Certbot renews it, and puts it in use
+	writeTestCertificate(t, folder, 2*time.Hour, "panel.test")
 	logs, inUse := apply(func() { loadPanelCertificate(dir) })
 	if lines := r255Lines(logs, "Panel certificate in use"); inUse == nil || len(lines) != 1 {
 		t.Errorf("a certificate put in use after the look: in use %v, and %d lines of the log say so; expected 1:\n%s", inUse != nil, len(lines), logs.String())
@@ -1150,8 +1126,8 @@ func TestR255_B9_ALookThatCameLate(t *testing.T) {
 	}
 }
 
-// r255Deletions leaves the panel, on panel.test, and the site localhost with a certificate of their own, in files a day
-// old, and both with HTTPS on, and returns how each is deleted, and what is answered if it can be and if it can't.
+// r255Deletions leaves the panel, on panel.test, and localhost with HTTPS on and a certificate each, a day old. It
+// returns how each is deleted, and both answers.
 func r255Deletions(t *testing.T) (dir string, ask func(string) (int, string), deletions []r255Deletion) {
 	t.Helper()
 	const day = 24 * time.Hour
@@ -1182,7 +1158,7 @@ func r255Deletions(t *testing.T) (dir string, ask func(string) (int, string), de
 
 type r255Deletion struct{ whose, ask, folder, name, deleted, failed string }
 
-// files are those of its certificate that its folder has, whatever they are called now.
+// files are those of its certificate in its folder, whatever they are called.
 func (deletion r255Deletion) files(t *testing.T) (names []string) {
 	t.Helper()
 	entries, err := os.ReadDir(deletion.folder)
@@ -1197,8 +1173,7 @@ func (deletion r255Deletion) files(t *testing.T) (names []string) {
 	return names
 }
 
-// kept says why its certificate isn't as it was before a deletion that failed, or "": its files, which the next start
-// reads, and the one in use.
+// kept says why its certificate, files and use, isn't as before a deletion that failed, or "".
 func (deletion r255Deletion) kept(t *testing.T) string {
 	t.Helper()
 	if names := deletion.files(t); len(names) != 2 || names[0] != certFileName || names[1] != keyFileName {
@@ -1213,16 +1188,14 @@ func (deletion r255Deletion) kept(t *testing.T) string {
 	return ""
 }
 
-// V2.5.5 review B10: a certificate is deleted whole, or not at all. fullchain.pem was deleted first and, if privkey.pem
-// couldn't be, the answer was an error and the log said that nothing changed: the certificate was in use only until Turbo
-// started again, and then the site, or the panel, had no HTTPS.
+// A certificate is deleted whole or not at all: with only one of its files left, the next start would have no HTTPS.
 func TestR255_B10_ACertificateIsDeletedWholeOrNotAtAll(t *testing.T) {
 	_, ask, deletions := r255Deletions(t)
 	rename, remove := renameFile, siteFileRemove
 	answersAgain := func() { renameFile, siteFileRemove = rename, remove }
 	t.Cleanup(answersAgain)
 	inUse := errors.New("the file is being used by another process")
-	refuse := func(moving, deleting string) { // The disk refuses to move the files of that name, and to delete those of the other
+	refuse := func(moving, deleting string) { // It refuses to move the files of that name, and to delete those of the other
 		refused := func(path string, name string) bool {
 			if r255LockHeld() {
 				t.Errorf("%s is moved or deleted with the global lock held", path)
@@ -1262,7 +1235,7 @@ func TestR255_B10_ACertificateIsDeletedWholeOrNotAtAll(t *testing.T) {
 				t.Errorf("%s certificate, with %s: %d lines of the log say so and why; expected 1:\n%s", deletion.whose, disk.name, len(lines), logs.String())
 			}
 		}
-		refuse("", "") // Nothing: only that the lock is free
+		refuse("", "") // Only that the lock is free
 		code, body := ask(deletion.ask)
 		answersAgain()
 		if code != 200 || body != deletion.deleted {
@@ -1274,7 +1247,7 @@ func TestR255_B10_ACertificateIsDeletedWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B10: the same with a file that another program really has open.
+// The same with a file that another program really has open.
 func TestR255_B10_WithAFileOpen(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("only Windows refuses to move, or delete, a file that is open")
@@ -1301,9 +1274,8 @@ func TestR255_B10_WithAFileOpen(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B10: what a deletion can leave aside, none of it with the name of a certificate, goes at the next start:
-// a chain that can't be deleted once its key is gone, which the log names, and both files, if Turbo is stopped before it
-// deletes them.
+// The next start removes what a deletion can leave aside: a chain that can't be deleted once its key is gone, which the
+// log names, or both files, if Turbo is stopped in between.
 func TestR255_B10_WhatADeletionLeaves(t *testing.T) {
 	dir, ask, deletions := r255Deletions(t)
 	remove := siteFileRemove
@@ -1316,7 +1288,7 @@ func TestR255_B10_WhatADeletionLeaves(t *testing.T) {
 			}
 			return remove(path)
 		}
-		if i == 1 { // The site's: Turbo is stopped before it deletes any
+		if i == 1 { // The site's: Turbo is stopped before
 			left, siteFileRemove = 2, func(string) error { return nil }
 		}
 		logs := captureLog(t)
@@ -1332,15 +1304,14 @@ func TestR255_B10_WhatADeletionLeaves(t *testing.T) {
 		if i == 0 && len(names) == 1 && len(r255Lines(logs, "level=WARN", names[0], fs.ErrPermission.Error())) != 1 {
 			t.Errorf("the log doesn't name what is left of the deletion, %s:\n%s", names[0], logs.String())
 		}
-		cleanInterruptedWork(dir, dir) // The next start
+		cleanInterruptedWork(dir, dir)
 		if names := deletion.files(t); len(names) != 0 {
 			t.Errorf("%s certificate was deleted: after the next start its folder has %q", deletion.whose, names)
 		}
 	}
 }
 
-// V2.5.5 review B10: if what was moved aside can't go back either, the log says where it is, and doesn't say that nothing
-// changed. The certificate in use stays.
+// If what was moved aside can't go back either, the log says where it is, and the certificate in use stays.
 func TestR255_B10_WhatCantGoBack(t *testing.T) {
 	_, ask, deletions := r255Deletions(t)
 	rename := renameFile
@@ -1358,7 +1329,7 @@ func TestR255_B10_WhatCantGoBack(t *testing.T) {
 		if code != 400 || body != deletion.failed || certificateFor(deletion.name) == nil {
 			t.Errorf("%s certificate: %d %q, in use %v; expected 400 %q, and in use", deletion.whose, code, body, certificateFor(deletion.name) != nil, deletion.failed)
 		}
-		names := deletion.files(t) // The key, and the chain aside
+		names := deletion.files(t)
 		if len(names) != 2 || names[1] != keyFileName {
 			t.Fatalf("%s certificate: its folder has %q", deletion.whose, names)
 		}
@@ -1371,7 +1342,7 @@ func TestR255_B10_WhatCantGoBack(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B10: a certificate that an earlier version left deleted halfway, with its key only, can be deleted.
+// A certificate left with only its key can be deleted.
 func TestR255_B10_OneLeftDeletedHalfway(t *testing.T) {
 	_, ask, deletions := r255Deletions(t)
 	for _, deletion := range deletions {
@@ -1384,8 +1355,8 @@ func TestR255_B10_OneLeftDeletedHalfway(t *testing.T) {
 	}
 }
 
-// r255Waiting leaves the renewals of the site localhost and of the panel, both due, waiting for the turn of another
-// attempt of Certbot, and returns the function that gives it to them, one after the other, and waits for them to end.
+// r255Waiting leaves the renewals of localhost and of the panel waiting for another attempt of Certbot. theirTurn runs
+// them, one after the other, and waits for their end.
 func r255Waiting(t *testing.T, dir string) (theirTurn func()) {
 	t.Helper()
 	r255Due(t, dir, 20*24*time.Hour)
@@ -1403,7 +1374,7 @@ func r255Waiting(t *testing.T, dir string) (theirTurn func()) {
 	}
 }
 
-// r255Asked are the e-mails given to the simulated Certbot, by the first name of each certificate asked for.
+// r255Asked are the e-mails given to the simulated Certbot, by the first name of each certificate.
 func r255Asked(t *testing.T, certbotLog string) map[string]string {
 	t.Helper()
 	asked := make(map[string]string)
@@ -1425,9 +1396,7 @@ func r255Asked(t *testing.T, certbotLog string) map[string]string {
 	return asked
 }
 
-// V2.5.5 review B12: removing the e-mail of a site stops the renewal of its certificate, also of one that waits for its
-// turn, as they go one at a time: only that the site was still there was looked at then, and Certbot ran with an empty
-// e-mail after the panel had answered "E-mail removed". The one that waits after it goes on.
+// Removing the e-mail of a site stops the renewal of its certificate, also one that waits; the one behind it goes on.
 func TestR255_B12_WithoutItsEmailARenewalThatWaitsIsntDone(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -1449,7 +1418,7 @@ func TestR255_B12_WithoutItsEmailARenewalThatWaitsIsntDone(t *testing.T) {
 	if before == nil || certificateFor("localhost") != before || certificateFor("panel.test") == inUse {
 		t.Error("the certificate of the site changed, or the panel's wasn't renewed")
 	}
-	// Nothing is left of it: neither an error to answer nor an attempt that keeps the certificate from being deleted
+	// Nothing is left of it: neither an error nor an attempt that keeps the certificate from being deleted
 	if code, body := postHost(t, base, "panel.test", "/admin:inside:cfgC?s=localhost&d=&a=1", token); code != 400 || body != "E-mail required to create the certificate" {
 		t.Errorf("Create SSL without an e-mail: %d %q", code, body)
 	}
@@ -1458,7 +1427,7 @@ func TestR255_B12_WithoutItsEmailARenewalThatWaitsIsntDone(t *testing.T) {
 	}
 }
 
-// V2.5.5 review B12: the same with the panel's certificate, whose e-mail goes when it is removed from turbo.config.
+// The same with the panel's certificate, whose e-mail is removed from turbo.config.
 func TestR255_B12_WithoutItsEmailThePanelsThatWaitsIsntDone(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -1483,7 +1452,7 @@ func TestR255_B12_WithoutItsEmailThePanelsThatWaitsIsntDone(t *testing.T) {
 	})
 }
 
-// V2.5.5 review B12: with another e-mail saved meanwhile, a renewal that waits for its turn is done with that one.
+// If the e-mail changes meanwhile, a renewal that waits uses the new one.
 func TestR255_B12_WithAnotherEmailARenewalThatWaitsIsDone(t *testing.T) {
 	certbotLog := useFakeCertbot(t, "ok")
 	dir := initForTest(t)
@@ -1501,7 +1470,7 @@ func TestR255_B12_WithAnotherEmailARenewalThatWaitsIsDone(t *testing.T) {
 	}
 }
 
-// r255TimeLimit is the context of an attempt whose time runs out once over is closed, and not at an hour of the clock.
+// r255TimeLimit is a context whose time runs out once over is closed.
 type r255TimeLimit struct {
 	context.Context
 	over chan struct{}
@@ -1518,8 +1487,8 @@ func (limit r255TimeLimit) Err() error {
 	}
 }
 
-// r255Runs reports whether the program that the simulated Certbot started, which adds to file every 50 ms, is running:
-// whether file grows within wait.
+// r255Runs reports whether the program that the simulated Certbot started runs: whether file, to which it adds every 50
+// ms, grows within wait.
 func r255Runs(file string, wait time.Duration) bool {
 	size := func() int64 {
 		if info, err := os.Stat(file); err == nil {
@@ -1536,10 +1505,8 @@ func r255Runs(file string, wait time.Duration) bool {
 	return false
 }
 
-// V2.5.5 review I14: when Turbo stops, or the time of an attempt runs out, whatever Certbot had started ends with it.
-// Only the process that Turbo starts was killed. A hook that hangs, which is why the time ran out, went on, with one more
-// at the next attempt; and where certbot is a script that starts Certbot, Certbot went on with the issuance, also after
-// Turbo, whose stop, like the attempt, waited 10 s for its output.
+// When Turbo stops, or an attempt runs out of time, whatever Certbot had started ends with it: a hook that hangs, or
+// Certbot itself where certbot is a script.
 func TestR255_I14_WhatCertbotStartedEndsWithIt(t *testing.T) {
 	for _, test := range []struct{ what, script, when string }{
 		{"a hook", "", ""},
@@ -1581,7 +1548,7 @@ func TestR255_I14_WhatCertbotStartedEndsWithIt(t *testing.T) {
 				if took := time.Since(began); took > certbotWaitDelay/2 {
 					t.Errorf("the attempt took %v to end: it waited for the output of what Certbot had started", took)
 				}
-				time.Sleep(100 * time.Millisecond) // What was killed is gone
+				time.Sleep(100 * time.Millisecond)
 				if r255Runs(started, 500*time.Millisecond) {
 					t.Error("what Certbot had started goes on")
 				}
@@ -1590,8 +1557,7 @@ func TestR255_I14_WhatCertbotStartedEndsWithIt(t *testing.T) {
 	}
 }
 
-// V2.5.5 review I14: what Certbot leaves running when it ends by itself goes on, also once Turbo stops: a hook that
-// starts a program, or that waits to do something, means it to.
+// What Certbot leaves running when it ends by itself goes on, also once Turbo stops.
 func TestR255_I14_WhatCertbotLeavesGoesOn(t *testing.T) {
 	useFakeCertbot(t, "ok")
 	left := filepath.ToSlash(filepath.Join(t.TempDir(), "left"))
@@ -1614,13 +1580,11 @@ func TestR255_I14_WhatCertbotLeavesGoesOn(t *testing.T) {
 	}
 }
 
-// r255CertificatesConfig is a turbo.config with HTTPS on in the site localhost and in its subdomain shop, and with the
-// panel on panel.test.
+// r255CertificatesConfig has HTTPS on in localhost and its subdomain shop, and the panel on panel.test.
 const r255CertificatesConfig = `{"^":{"v":"2"},".":{"PA":"panel.test"},"localhost":{"":{"-":{"index.html":"1"},"!":{"S":"1"}},"shop":{"-":{"index.html":"1"},"!":{"S":"1"}}}}`
 
-// r255Cut installs in folder a certificate just issued for name until its rename number at (from 1), before which Turbo is
-// stopped, as by a power cut or a kill: nothing of the installation runs after it. It returns the certificate, and
-// whether it was cut: it may have ended before.
+// r255Cut installs in folder a new certificate for name until its rename number at (from 1), where Turbo stops as in a
+// power cut. It returns the certificate, and whether it was cut: it may have ended before.
 func r255Cut(t *testing.T, folder string, name string, at int) (issued *tls.Certificate, cut bool) {
 	t.Helper()
 	archive := filepath.ToSlash(t.TempDir()) + "/"
@@ -1630,7 +1594,7 @@ func r255Cut(t *testing.T, folder string, name string, at int) (issued *tls.Cert
 	renameFile = func(from, to string) error {
 		if renames++; renames == at {
 			ended <- nil
-			runtime.Goexit() // Deferred calls would run, and a cut runs none: installCertificate has none
+			runtime.Goexit() // Deferred calls would run, but installCertificate has none
 		}
 		return rename(from, to)
 	}
@@ -1642,8 +1606,8 @@ func r255Cut(t *testing.T, folder string, name string, at int) (issued *tls.Cert
 	return issued, status == nil
 }
 
-// r255CutHalfway leaves folder as the worst of the cuts does, with files that aren't a certificate and its key, and
-// returns the certificate that was being installed.
+// r255CutHalfway leaves folder with a chain and a key that don't match, the worst cut, and returns the certificate that
+// was being installed.
 func r255CutHalfway(t *testing.T, folder string, name string) *tls.Certificate {
 	t.Helper()
 	for at := 1; ; at++ {
@@ -1657,8 +1621,7 @@ func r255CutHalfway(t *testing.T, folder string, name string) *tls.Certificate {
 	}
 }
 
-// r255QuickPasswords makes the hash of a password cheap until the test ends: each start hashes the default one, which was
-// most of the time of a test with many.
+// r255QuickPasswords makes the hash of a password cheap until the test ends: each start hashes the default one.
 func r255QuickPasswords(t *testing.T) {
 	t.Helper()
 	derive := derivePasswordKey
@@ -1668,7 +1631,7 @@ func r255QuickPasswords(t *testing.T) {
 	}
 }
 
-// r255Start reads the configuration of dir, with nothing in memory, as a start of Turbo does (Main).
+// r255Start reads the configuration of dir as a start does, with nothing in memory.
 func r255Start(t *testing.T, dir string) {
 	t.Helper()
 	resetTestState(dir)
@@ -1682,8 +1645,7 @@ func r255Start(t *testing.T, dir string) {
 	}
 }
 
-// r255CertificateFiles are the certificate files of folder, whatever they are called, with what they have (nothing, in a
-// folder that is called as one).
+// r255CertificateFiles are the certificate files of folder, whatever they are called, with their content.
 func r255CertificateFiles(t *testing.T, folder string) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(folder)
@@ -1700,10 +1662,8 @@ func r255CertificateFiles(t *testing.T, folder string) map[string]string {
 	return files
 }
 
-// V2.5.5 review I15: wherever a stop of Turbo (a power cut, a kill) cuts the installation of a certificate, the next start
-// has a certificate in use, whose files match: the previous one, or the new one from the moment that its key took its
-// place. The files were then of two certificates, with the chain that was missing next to them, as fullchain.pem.new,
-// which nothing looked at: the site, or the panel, had no HTTPS until it was issued again.
+// Wherever a power cut or a kill cuts an installation, the next start has a certificate in use whose files match: the
+// previous one, or the new one once its key took its place.
 func TestR255_I15_WhereverItIsCut(t *testing.T) {
 	r255QuickPasswords(t)
 	for _, place := range []struct{ whose, folder, name string }{
@@ -1715,7 +1675,7 @@ func TestR255_I15_WhereverItIsCut(t *testing.T) {
 			halfway := 0
 			for at, cut := 1, true; cut; at++ {
 				t.Run(fmt.Sprintf("%s, %s, cut %d", place.whose, attempt, at), func(t *testing.T) {
-					cut = false // Else a failure here would go on for ever
+					cut = false // Otherwise a failure would loop for ever
 					dir := initForTest(t)
 					folder := dir + place.folder
 					for _, path := range []string{dir + "localhost/shop/@", folder} {
@@ -1772,8 +1732,7 @@ func TestR255_I15_WhereverItIsCut(t *testing.T) {
 	}
 }
 
-// V2.5.5 review I15: the program finishes it as it starts, before it serves: the site and the panel answer by HTTPS with
-// the new certificate. Without any certificate that could be loaded, HTTPS wasn't even listening.
+// The start finishes it before serving: the site and the panel answer by HTTPS with the new certificate.
 func TestR255_I15_AtStart(t *testing.T) {
 	dir := filepath.ToSlash(t.TempDir()) + "/"
 	issued := make(map[string]*tls.Certificate)
@@ -1805,10 +1764,9 @@ func TestR255_I15_AtStart(t *testing.T) {
 	}
 }
 
-// V2.5.5 review I15: if the new chain can't take its place, nor the previous key come back (on Windows, another program has
-// both open), the certificate in use stays, the new chain is kept next to its key, and the next start finishes. It was
-// deleted, and nothing was left in the folder that matched. The same if the previous key couldn't be read, to be put back,
-// and without a previous certificate, if the new key can't be deleted.
+// If the new chain can't take its place, nor the previous key come back (on Windows, another program has both open),
+// the certificate in use stays, the new chain is kept next to its key, and the next start finishes. The same if the
+// previous key can't be read or, without a previous certificate, the new one can't be deleted.
 func TestR255_I15_WhenTheKeyCantGoBack(t *testing.T) {
 	r255QuickPasswords(t)
 	const renewed, unreadable, first = "renewed", "renewed, with a key that can't be read", "issued for the first time"
@@ -1866,8 +1824,8 @@ func TestR255_I15_WhenTheKeyCantGoBack(t *testing.T) {
 	}
 }
 
-// V2.5.5 review I15: an installation that the start can't finish either is an error of the log that says what to do, what
-// it needs isn't touched, and the next start tries again.
+// An installation that the start can't finish is an error of the log that says what to do; its files stay, and the next
+// start tries again.
 func TestR255_I15_WhenItCantBeFinished(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
@@ -1896,12 +1854,12 @@ func TestR255_I15_WhenItCantBeFinished(t *testing.T) {
 	}
 }
 
-// V2.5.5 review I15: the start only puts a chain in place where the one there isn't its key's and that one is. The rest is
-// left as it is, and nothing is deleted: what is called fullchain.pem.new or privkey.pem.new may be the administrator's.
+// The start only replaces a chain that isn't its key's with one that is, and deletes nothing: a fullchain.pem.new or a
+// privkey.pem.new may be the administrator's.
 func TestR255_I15_WhatIsLeftAsItIs(t *testing.T) {
 	r255QuickPasswords(t)
 	const name, day = "localhost", 24 * time.Hour
-	aside := func(t *testing.T, folder string, names ...string) { // Files of another certificate, with .new
+	aside := func(t *testing.T, folder string, names ...string) { // Of another certificate, with .new
 		t.Helper()
 		other := filepath.ToSlash(t.TempDir()) + "/"
 		writeTestCertificate(t, other, 89*day, name)
@@ -1971,9 +1929,8 @@ func TestR255_I15_WhatIsLeftAsItIs(t *testing.T) {
 	}
 }
 
-// V2.5.5 review I15: the new files are written to the disk before the first of them takes the place of a previous one: what
-// Certbot has just written may be only in memory, and a power cut would leave it empty in its place. One that can't be
-// written there (a file system without it) is installed as before, and the log says so.
+// The new files are written to the disk before the first takes the place of a previous one: a power cut could leave
+// them empty. If the file system can't do it, they are installed anyway, and the log says so.
 func TestR255_I15_WrittenToTheDiskFirst(t *testing.T) {
 	folder, archive := filepath.ToSlash(t.TempDir())+"/", filepath.ToSlash(t.TempDir())+"/"
 	rename, sync := renameFile, syncFile
@@ -2015,8 +1972,7 @@ func TestR255_I15_WrittenToTheDiskFirst(t *testing.T) {
 	}
 }
 
-// V2.5.5 review I15: the folder of a site, or of a subdomain, may be a link to another disk, where what a stop cut is dealt
-// with too: the start passed over those folders, also for an upload that left the site without its @.
+// So it is in a folder of a site or a subdomain that is a link to another disk.
 func TestR255_I15_InALinkedFolder(t *testing.T) {
 	r255QuickPasswords(t)
 	outside := filepath.ToSlash(t.TempDir()) + "/"

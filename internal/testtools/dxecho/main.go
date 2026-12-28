@@ -1,16 +1,26 @@
 // Echo worker of the protocol DX 3 (the mode dx of the preprocessors): it greets with "DX3\n", and answers each request
-// with the pairs it got, one "NAME=value" line each, and BODY_LENGTH, after the id of the request. Its behavior for a
-// request comes from the query (the pair QUERY_STRING): pid=1 adds PID=<its process ID>; sleep=<ms> waits before
-// answering; status=<code> answers with that status; empty=1 without a body; header=<Name: value> (repeatable) adds
-// that header; chunks=<n>&size=<bytes> answers n chunks of that many bytes, pause=<ms> apart, and with hold=<ms> the
-// length of the first one goes that long before its bytes; echo=body answers the body itself;
-// die=before ends before the answer, die=after in the middle of it; exit=after ends after a whole answer, and closein=1
-// closes its input after one; garbage=1 answers what isn't the protocol; extra=1 writes bytes after the end of its
-// answer; late=1 writes, 50 ms after its answer, a whole second answer with the same id and the body LATE; badid=1
-// answers with an id that isn't the request's; stderr=<n> writes n lines to its standard error.
-// Its behavior when it starts comes from the name of its executable: with "nogreet" it never greets, with "badgreet"
-// it greets wrong, with "greetplus" it writes a whole answer right after its greeting, with "slowgreet" it greets after
-// 2.5 s, with "crash" it ends at once, and with "stubborn" it goes on 60 s after its input closes.
+// with the pairs it got, one "NAME=value" line each, and BODY_LENGTH. The query of a request changes its answer:
+//
+//	pid=1                   adds PID=<its process ID>
+//	sleep=<ms>              waits before answering
+//	status=<code>           answers with that status
+//	empty=1                 answers without a body
+//	header=<Name: value>    adds that header (repeatable)
+//	chunks=<n>&size=<bytes> answers n chunks of that size, pause=<ms> apart; with hold=<ms>, the length of the first
+//	                        one goes that long before its bytes
+//	echo=body               answers the body itself
+//	die=before, die=after   ends before its answer, or in the middle of it
+//	exit=after              ends after a whole answer
+//	closein=1               closes its input after a whole answer
+//	garbage=1               answers what isn't the protocol
+//	extra=1                 writes bytes after the end of its answer
+//	late=1                  writes, 50 ms after its answer, another one with the same id and the body LATE
+//	badid=1                 answers with an id that isn't the request's
+//	stderr=<n>              writes n lines to its standard error
+//
+// The name of its executable changes how it starts: with "nogreet" it never greets, with "badgreet" it greets wrong,
+// with "greetplus" it writes a whole answer right after its greeting, with "slowgreet" it greets after 2.5 s, with
+// "crash" it ends at once, and with "stubborn" it goes on 60 s after its input closes.
 package main
 
 import (
@@ -43,7 +53,7 @@ func main() {
 	} else {
 		out.WriteString("DX3\n")
 	}
-	if strings.Contains(name, "greetplus") { // A whole answer, before any request
+	if strings.Contains(name, "greetplus") {
 		out.Write(make([]byte, 8))
 		out.Write(head(200, nil))
 		out.Write(u32(4))
@@ -136,7 +146,7 @@ func answer(out *bufio.Writer, id []byte, pairs [][2]string, body []byte) {
 	if ms, err := strconv.Atoi(query.Get("sleep")); err == nil {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 	}
-	if n, err := strconv.Atoi(query.Get("stderr")); err == nil { // Lines on the standard error
+	if n, err := strconv.Atoi(query.Get("stderr")); err == nil {
 		for i := 0; i < n; i++ {
 			fmt.Fprintf(os.Stderr, "dxecho: a line %d of the standard error\n", i)
 		}
@@ -185,10 +195,10 @@ func answer(out *bufio.Writer, id []byte, pairs [][2]string, body []byte) {
 		pause, _ := strconv.Atoi(query.Get("pause"))
 		hold, _ := strconv.Atoi(query.Get("hold"))
 		for i := 0; i < n; i++ {
-			if i > 0 && pause > 0 { // An answer that stops after it started
+			if i > 0 && pause > 0 {
 				time.Sleep(time.Duration(pause) * time.Millisecond)
 			}
-			if i == 0 && hold > 0 { // And one that starts before it has its first bytes
+			if i == 0 && hold > 0 {
 				out.Write(u32(size))
 				out.Flush()
 				time.Sleep(time.Duration(hold) * time.Millisecond)
@@ -214,11 +224,11 @@ func answer(out *bufio.Writer, id []byte, pairs [][2]string, body []byte) {
 		os.Exit(3)
 	}
 	out.Write(u32(0))
-	if query.Get("exit") == "after" { // A whole answer, and the worker ends, as one that ends after some requests
+	if query.Get("exit") == "after" {
 		out.Flush()
 		os.Exit(0)
 	}
-	if query.Get("closein") == "1" { // A whole answer, and its input closed: the next request can't be written to it
+	if query.Get("closein") == "1" { // The next request can't be written to it
 		out.Flush()
 		os.Stdin.Close()
 		time.Sleep(time.Minute)
@@ -228,7 +238,7 @@ func answer(out *bufio.Writer, id []byte, pairs [][2]string, body []byte) {
 		out.WriteString("leftover")
 	}
 	out.Flush()
-	if query.Get("late") == "1" { // A second answer, as a script that writes after its own could
+	if query.Get("late") == "1" {
 		time.Sleep(50 * time.Millisecond)
 		out.Write(id)
 		out.Write(head(200, [][2]string{{"Content-Type", "text/plain; charset=utf-8"}}))

@@ -2,10 +2,6 @@
 
 package customNetHttp
 
-// The end of a CGI's processes (turbo:P12, see 0.turbo.cgi.go) when the
-// client leaves after the CGI has ended: what it left in its group is killed
-// all the same.
-
 import (
 	"context"
 	"fmt"
@@ -17,15 +13,11 @@ import (
 	"time"
 )
 
-// TestN81_GroupKilledWhenClientLeavesAfterCGIEnds starts CGIs that leave a
-// process in their group, without their output, and end at once. The client
-// leaves (the context of watch expires) when the CGI has already ended and exec
-// is no longer going to kill it (in P12, if Wait returned first): the first
-// select of watch has the context ready, and even so the process it left must
-// die before writing its mark.
+// CGIs that end at once leave a process in their group, without their output. If the client leaves then, when exec no
+// longer kills the group, that process must die before writing its mark.
 func TestN81_GroupKilledWhenClientLeavesAfterCGIEnds(t *testing.T) {
 	switch os.Getenv("TURBO_N81_HELPER") {
-	case "cgi": // Leaves the child in its group, without its output, records it and ends
+	case "cgi":
 		child := exec.Command(os.Args[0], "-test.run=^TestN81_GroupKilledWhenClientLeavesAfterCGIEnds$")
 		child.Env = append(os.Environ(), "TURBO_N81_HELPER=child")
 		if child.Start() == nil {
@@ -49,7 +41,7 @@ func TestN81_GroupKilledWhenClientLeavesAfterCGIEnds(t *testing.T) {
 	}
 	var cgis []cgi
 	for i := 0; i < total; i++ {
-		// As P12 does, with CommandContext, but with a context that doesn't expire: exec kills nothing, the CGI ends by itself.
+		// As in P12, but with a context that doesn't expire: exec kills nothing, and the CGI ends by itself.
 		cmd := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestN81_GroupKilledWhenClientLeavesAfterCGIEnds$")
 		cmd.Env = append(os.Environ(), "TURBO_N81_HELPER=cgi", "TURBO_N81_MARK="+filepath.Join(marks, fmt.Sprint(i)), "TURBO_N81_READY="+filepath.Join(ready, fmt.Sprint(i)))
 		output, writeEnd, err := turboCGIOutputPipe()

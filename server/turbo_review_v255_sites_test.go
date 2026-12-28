@@ -1,7 +1,6 @@
 package server
 
-// Review of v2.5.5: the sites whose folder isn't found, and those whose disk isn't there (M6); and which site has a host
-// (M5), and its names in the rewrites (B22).
+// Sites whose folder or disk isn't there, which site has a host, and its names in the rewrites.
 
 import (
 	"errors"
@@ -19,8 +18,8 @@ import (
 	"testing"
 )
 
-// r255ScriptSites makes localhost and its subdomain www, each with a script that a program of its own runs, starts the
-// server and signs in to the panel. Nothing is saved.
+// r255ScriptSites makes localhost and its subdomain www, each with a script of a program of its own, starts the server
+// and signs in to the panel. Nothing is saved.
 func r255ScriptSites(t *testing.T) (dir, base, token string) {
 	t.Helper()
 	r255QuickPasswords(t)
@@ -45,7 +44,7 @@ func r255ScriptSites(t *testing.T) (dir, base, token string) {
 	return dir, base, login(t, base)
 }
 
-// r255ScriptsRun checks that the script of each host runs: with the defaults, its source is served as text.
+// r255ScriptsRun checks that the script of each host runs: with the defaults, its source would be served as text.
 func r255ScriptsRun(t *testing.T, base string, when string, hosts ...string) {
 	t.Helper()
 	for _, host := range hosts {
@@ -73,8 +72,8 @@ func r255Site(domain, subdomain string) (state string) {
 	return state
 }
 
-// r255DeleteSite deletes a site from the panel and checks the code of the answer, that it says every one of texts and,
-// refused, that Turbo has the site as it was.
+// r255DeleteSite deletes a site from the panel and checks the code and the texts of the answer and, if refused, that
+// Turbo keeps the site.
 func r255DeleteSite(t *testing.T, base, token, when, domain, subdomain string, code int, texts ...string) {
 	t.Helper()
 	before := r255Site(domain, subdomain)
@@ -98,7 +97,6 @@ func r255DeleteSite(t *testing.T, base, token, when, domain, subdomain string, c
 	}
 }
 
-// r255Move renames a file or a folder.
 func r255Move(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.Rename(from, to); err != nil {
@@ -120,10 +118,8 @@ func r255Link(t *testing.T, target, link string) {
 	}
 }
 
-// M6: a disk that isn't there also answers that the folder of a site doesn't exist. The panel took it for a folder already
-// deleted, forgot the settings of the site and answered "Site deleted"; and when the disk was back so was the site, as a
-// new one, with the defaults: its scripts were served as text. Neither an active site nor one kept without its @ is
-// deleted while the sites directory isn't there, nor while the empty folder where its disk is mounted is in its place.
+// No site, active or kept without its @, is deleted while the sites directory isn't there or is the empty folder where
+// its disk is mounted: once the disk is back, its settings would be lost, and its scripts served as text.
 func TestR255_M6_NothingIsDeletedWhileTheDiskIsAway(t *testing.T) {
 	dir, base, token := r255ScriptSites(t)
 	root := strings.TrimSuffix(dir, "/")
@@ -182,9 +178,9 @@ func TestR255_M6_NothingIsDeletedWhileTheDiskIsAway(t *testing.T) {
 	r255DeleteSite(t, base, token, "with the disk there", "localhost", "", 200, "Site deleted")
 }
 
-// M6: with the sites directory in sight, a site whose folder is gone is deleted, as before: active, until the next look at
-// the disk, or kept; also in a sites directory that has never had a turbo.config. One that has lost it says nothing about
-// the folders that it doesn't have, until the configuration is saved there.
+// With the sites directory there, a site whose folder is gone is deleted, active or kept, also if there never was a
+// turbo.config. A directory that has lost its own says nothing about the folders that it lacks until the configuration
+// is saved there.
 func TestR255_M6_ASiteWhoseFolderIsGoneIsDeleted(t *testing.T) {
 	remove := func(t *testing.T, path string) {
 		t.Helper()
@@ -268,9 +264,9 @@ func TestR255_M6_ASiteWhoseFolderIsGoneIsDeleted(t *testing.T) {
 	})
 }
 
-// M6: "not found" for the folder of a site isn't enough where its parent folder can't be listed or lists it, as with a
-// network share that fails, whose errors Windows gives as "not found". Nor for one that is there when it is looked at
-// again, nor any other error. Nothing is asked of the disk with the global lock held (r255Disk).
+// "Not found" for the folder of a site isn't enough if its parent can't be listed or lists it, as with a share that
+// fails on Windows, nor if it is there when it is looked at again. The disk isn't asked with the global lock held
+// (r255Disk).
 func TestR255_M6_NotFoundIsntGone(t *testing.T) {
 	dir, base, token := r255ScriptSites(t)
 	for _, state := range []string{"active", "kept"} {
@@ -310,8 +306,8 @@ func TestR255_M6_NotFoundIsntGone(t *testing.T) {
 	r255ScriptsRun(t, base, "with their @ again", "localhost", "www.localhost")
 }
 
-// M6: a site whose folder is a link to another disk, which isn't there: read in turbo.config, it is kept, and forgetting it
-// answered 200; with its disk, it came back with the defaults. An active one is deleted, with its link: nothing comes back.
+// A site that is a link to a disk that isn't there: read in turbo.config, it is kept and can't be forgotten, as it
+// would come back with the defaults. An active one is deleted, with its link.
 func TestR255_M6_ALinkToADiskThatIsAway(t *testing.T) {
 	dir, base, _ := r255ScriptSites(t)
 	outside := filepath.ToSlash(t.TempDir()) + "/disk"
@@ -361,7 +357,7 @@ func TestR255_M6_ALinkToADiskThatIsAway(t *testing.T) {
 	}
 }
 
-// r255Answers asks each host for path and returns what answers it: the body, where it redirects to, or another code.
+// r255Answers asks each host for path and returns the body, where it redirects to, or another code.
 func r255Answers(t *testing.T, base string, path string, hosts ...string) (answers string) {
 	t.Helper()
 	for _, host := range hosts {
@@ -393,9 +389,8 @@ func r255SiteFolders(t *testing.T, dir string, path string, folders ...string) {
 	}
 }
 
-// M5: a site doesn't take the hosts of the subdomains written in another: neither a wildcard site nor a deeper one, from
-// the panel, from its folder or at a start, whichever comes first. The site was chosen by its name alone: Turbo still had
-// the subdomain, and the other site answered its host, or 404, and its aliases and the ACME challenges of its certificate.
+// A site, wildcard or deeper, doesn't take the hosts of the subdomains written in another, whether it comes from the
+// panel, from its folder or at a start.
 func TestR255_M5_ASiteLeavesTheSubdomainsOfOthers(t *testing.T) {
 	r255QuickPasswords(t)
 	written := []string{"example.com", "example.com/foo", "example.com/a.b", "example.com/#.dev", "example.com/#.x.dev"}
@@ -477,7 +472,7 @@ func TestR255_M5_ASiteLeavesTheSubdomainsOfOthers(t *testing.T) {
 	}
 }
 
-// M5: www.<site>, redirected to the site (cfgR), is one of its names: a wildcard site next to it doesn't take it. Another
+// www.<site>, redirected to the site (cfgR), is one of its names: a wildcard next to it doesn't take it, but another
 // site that has it written does.
 func TestR255_M5_TheRedirectionOfWWW(t *testing.T) {
 	r255QuickPasswords(t)
@@ -513,8 +508,8 @@ func TestR255_M5_TheRedirectionOfWWW(t *testing.T) {
 // r255Name is the name of a site, or of one of its subdomains.
 type r255Name struct{ site, subdomain string }
 
-// takes reports whether host ends in the name of the site, whose "*" is one label, and whether this name serves it: the "*"
-// of a subdomain is one label or more. And written, the bytes of host that it has written after its last "*".
+// takes reports whether host ends in the name of the site, whose "*" is one label, and whether this name serves it: the
+// "*" of a subdomain is one label or more. written is the bytes of host after its last "*".
 func (name r255Name) takes(host string) (under, serves bool, written int) {
 	labels, ofSite := strings.Split(host, "."), strings.Split(name.site, ".")
 	first := len(labels) - len(ofSite)
@@ -529,9 +524,9 @@ func (name r255Name) takes(host string) (under, serves bool, written int) {
 	return true, before == name.subdomain || isWildcard && len(before) > len(after) && strings.HasSuffix(before, after), written
 }
 
-// r255Owner returns which of names has host, by the rule of hostExist read name by name: the one that is the host whole,
-// the site that redirects it (www), or the wildcard with the most written after its "*" (as much, the longest name); and
-// none if it ends in the name of a site that has more of it written.
+// r255Owner is hostExist's rule, name by name: host is of the name that is equal, of the site that redirects it (www),
+// or of the wildcard with the most written after its "*" (then the longest name); of none if it ends in the name of a
+// site that has more of it written.
 func r255Owner(host string, names []r255Name, redirected map[string]bool) (owner string) {
 	site, isWWW := strings.CutPrefix(host, "www.")
 	isWWW = isWWW && redirected[site]
@@ -557,9 +552,7 @@ func r255Owner(host string, names []r255Name, redirected map[string]bool) (owner
 	return owner
 }
 
-// M5: which site has a host, in many configurations at random (sites and subdomains, wildcards, sites without their root,
-// www redirected), against the same rule written name by name. The panel accepts any name that isn't another's, and each
-// serves its own host: of 32 457 accepted, 385 were served by another site, or 404.
+// In many random configurations, each host is of the site that r255Owner gives.
 func TestR255_M5_TheClosestNameHasTheHost(t *testing.T) {
 	initForTest(t)
 	random := rand.New(rand.NewPCG(255, 5))
@@ -641,8 +634,7 @@ func TestR255_M5_TheClosestNameHasTheHost(t *testing.T) {
 	}
 }
 
-// B22: an alias of a wildcard gives the rewrites the name that was asked for, itself: no host takes the place of the "*" of
-// its target. They redirected to https://%2A.example.com/, and cfgW to www.*.example.com.
+// An alias of a wildcard gives the rewrites the name that was asked for, not the "*" of its target.
 func TestR255_B22_AnAliasOfAWildcard(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
@@ -711,7 +703,7 @@ func TestR255_B22_AnAliasOfAWildcard(t *testing.T) {
 			}
 		}
 	}
-	// The redirections of www have no host to go to through the alias: the site answers it
+	// Through the alias, the redirections of www have no host to go to: the site answers it
 	ask("addSubdomain", "s", "*.example.com", "d", "www")
 	ask("addAlias", "s", "*.example.com", "d", "www", "a", "six.test")
 	for _, c := range []struct{ setting, host, redirected string }{

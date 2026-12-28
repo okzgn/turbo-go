@@ -1,8 +1,7 @@
 package server
 
-// The tests of I30 of the review of v2.5.5: a file that opened and then couldn't be read (a disk that fails, a part of it
-// that another program keeps for itself, a file written again in its place) was a 200 cut halfway, with nothing in the log,
-// and a whole one for whoever got no length of it.
+// Files that open and then can't be read to their end: a disk that fails, a part that another program keeps, a file
+// written again in its place.
 
 import (
 	"bytes"
@@ -30,8 +29,8 @@ import (
 	"turbo/customNetHttp"
 )
 
-// r255FileServers are three servers with the handler that handler gives, by the protocol that their clients speak, and how
-// each of their answers ends: true if it is cut.
+// r255FileServers are three servers with the handler that handler gives, by the protocol of their clients, and how each
+// answer ends: true if it is cut.
 func r255FileServers(t *testing.T, handler func(overTLS bool) func(customNetHttp.ResponseWriter, *customNetHttp.Request)) (map[string]r255Server, chan bool) {
 	t.Helper()
 	ends := make(chan bool, 100)
@@ -75,8 +74,8 @@ func r255FileServers(t *testing.T, handler func(overTLS bool) func(customNetHttp
 	}, ends
 }
 
-// r255FileAnswer is what a visitor gets of a file: cut is whether it sees that it isn't whole, and opened, whether its
-// connection is a new one.
+// r255FileAnswer is what a visitor gets of a file: cut, whether it sees that it isn't whole, and opened, whether its
+// connection is new.
 type r255FileAnswer struct {
 	status      int
 	header      http.Header
@@ -84,7 +83,7 @@ type r255FileAnswer struct {
 	cut, opened bool
 }
 
-// r255AskFile asks a server for a path of localhost. With midway, it calls it once some of the answer has arrived.
+// r255AskFile asks a server for a path of localhost, and calls midway, if any, once some of the answer has arrived.
 func r255AskFile(t *testing.T, server r255Server, method, path string, midway func(), headers ...string) (answer r255FileAnswer) {
 	t.Helper()
 	request, err := http.NewRequest(method, server.base+path, nil)
@@ -121,7 +120,7 @@ func r255Noise(size int) []byte {
 	return content
 }
 
-// r255NewSite is the name of a site of which the log has said nothing yet.
+// r255NewSite is the name of a site that the log hasn't mentioned yet.
 func r255NewSite() string { return "site-" + strconv.FormatInt(time.Now().UnixNano(), 36) }
 
 // r255PartlyRead is a file of a disk that fails in a part of it: with once, only the first time.
@@ -129,8 +128,8 @@ type r255PartlyRead struct {
 	content  *bytes.Reader
 	from, to int64
 	once     bool
-	why      error // syscall.EIO, without one
-	taken    int   // How much of it has been read
+	why      error // nil: syscall.EIO
+	taken    int
 }
 
 func (file *r255PartlyRead) Seek(offset int64, whence int) (int64, error) {
@@ -155,9 +154,9 @@ func (file *r255PartlyRead) Read(p []byte) (int, error) {
 	return size, err
 }
 
-// I30: a file whose first piece can't be read gets the 503 of one that doesn't open, whatever is asked for of it, and one that
-// fails later is cut, which its visitor sees with any protocol, also when the answer declares no length. The log says it,
-// without the name that the error has. For a HEAD, the same answer as for a GET.
+// A file whose first piece can't be read gets a 503, and one that fails later is cut, which shows with any protocol,
+// also without a declared length. The log says it, without the name that the error has. A HEAD gets the same answer as
+// a GET.
 func TestR255_I30_AFileThatFails(t *testing.T) {
 	initForTest(t)
 	logs, clock := captureLog(t), r255Clock(t)
@@ -262,7 +261,7 @@ func TestR255_I30_AFileThatFails(t *testing.T) {
 	}
 }
 
-// I30: also a failure that doesn't come again is seen, and the log says it once a minute for each site and reason.
+// A failure that doesn't come again counts too. The log says it once a minute for each site and reason.
 func TestR255_I30_AFailureThatPasses(t *testing.T) {
 	initForTest(t)
 	logs, clock := captureLog(t), r255Clock(t)
@@ -294,8 +293,8 @@ func TestR255_I30_AFailureThatPasses(t *testing.T) {
 	}
 }
 
-// r255LongFiles is a site with a long file, long.bin, which is also what /moved/index.html leads to, and the compressed copy of
-// one, long.js.br. They are longer than all that the system keeps of what a visitor hasn't read.
+// r255LongFiles is a site with a long file, long.bin, to which /moved/index.html leads too, and the compressed copy of
+// one, long.js.br: more than the system keeps for a visitor that doesn't read.
 func r255LongFiles(t *testing.T) (c *r255Contents, names map[string]string) {
 	t.Helper()
 	c = r255ContentsSite(t)
@@ -320,9 +319,8 @@ func r255Resize(t *testing.T, path string, size int64) {
 	}
 }
 
-// I30: a file written again in its place while it is being sent, now shorter: its answer is cut, which also shows without a
-// length, whoever copies it (the system does by itself the compressed copy and the file of a rewrite, over HTTP/1), and the
-// log says which file it was.
+// A file replaced by a shorter one while it is sent is cut, which also shows without a length, whoever copies it: over
+// HTTP/1, the system copies the compressed copy and the file of a rewrite. The log says which file it was.
 func TestR255_I30_AFileThatGetsShorter(t *testing.T) {
 	c, names := r255LongFiles(t)
 	clock := r255Clock(t)
@@ -352,8 +350,7 @@ func TestR255_I30_AFileThatGetsShorter(t *testing.T) {
 	}
 }
 
-// I30: a visitor that goes away, or that doesn't read what it asked for in the time that there is for it, isn't a failure of
-// the file: nothing goes to the log.
+// A visitor that goes away, or that doesn't read in time, isn't a failure of the file: nothing goes to the log.
 func TestR255_I30_AVisitorThatGoesAway(t *testing.T) {
 	c, names := r255LongFiles(t)
 	servers, ends := r255FileServers(t, serverHandlerFn)
@@ -381,7 +378,7 @@ func TestR255_I30_AVisitorThatGoesAway(t *testing.T) {
 					bodies = append(bodies, response.Body)
 					_, err = io.CopyN(io.Discard, response.Body, 100000)
 				}
-				if err != nil && !slow { // In a busy machine, its time may be over by now
+				if err != nil && !slow { // On a busy machine, its time may be over by now
 					t.Fatalf("%s, %s: %v", path, protocol, err)
 				}
 			}
@@ -408,8 +405,8 @@ func TestR255_I30_AVisitorThatGoesAway(t *testing.T) {
 	}
 }
 
-// I30: what can be read goes whole, to the byte, with its length and whatever its size is around the pieces in which it is
-// sent: as it is, compressed already and by a rewrite; all of it, a range and several; and with the same headers for a HEAD.
+// What can be read goes whole, with its length, whatever its size around the pieces in which it is sent: as it is,
+// compressed and by a rewrite; all of it, a range and several; with the same headers for a HEAD.
 func TestR255_I30_AFileThatIsWhole(t *testing.T) {
 	c := r255ContentsSite(t)
 	serverRequestLimits.CII.Store(1 << 40) // Not the limit of requests per IP
@@ -482,7 +479,7 @@ func TestR255_I30_AFileThatIsWhole(t *testing.T) {
 	}
 }
 
-// r255Copying is the response of a server that tells how much of it was copied from a reader (sendfile, where there is).
+// r255Copying is a response that counts what is copied from a reader (sendfile, where there is).
 type r255Copying struct {
 	customNetHttp.ResponseWriter
 	copied *atomic.Int64
@@ -496,9 +493,9 @@ func (response r255Copying) ReadFrom(content io.Reader) (int64, error) {
 
 func (response r255Copying) Unwrap() customNetHttp.ResponseWriter { return response.ResponseWriter }
 
-// I30: the system still copies by itself what it did, but the first piece: over HTTP/1 without TLS, a compressed copy and the
-// file of a rewrite of "/index.html", where what stops it can be told (not on Windows) and the answer declares a length.
-// M2 asked it of all of the file, and the headers wait for that piece now.
+// The system copies by itself all but the first piece, for which the headers wait: over HTTP/1 without TLS, a
+// compressed copy and the file of a rewrite of "/index.html", if what stops it can be told (not on Windows) and the
+// answer declares a length.
 func TestR255_I30_TheSystemStillCopies(t *testing.T) {
 	c := r255ContentsSite(t)
 	if applied, answer := lockedCheck(func() (bool, string) { return siteSSLSettingCheckers["Z"](false, "1", "localhost", "") }); !applied {
@@ -540,7 +537,7 @@ func TestR255_I30_TheSystemStillCopies(t *testing.T) {
 	check("/moved/index.html", false)
 }
 
-// I30: what Go's code would write in another way goes after the headers that wait too.
+// What Go's code would write in another way goes after the headers that wait too.
 func TestR255_I30_WhatIsWrittenOtherwise(t *testing.T) {
 	for what, write := range map[string]func(*fileResponse) error{
 		"a piece":              func(file *fileResponse) error { _, err := file.Write([]byte("PAGE")); return err },
@@ -563,8 +560,8 @@ func TestR255_I30_WhatIsWrittenOtherwise(t *testing.T) {
 	}
 }
 
-// r255Challenge asks the panel for the challenge of its certificate that token names, while take keeps it from being read
-// (what says why), and once it is free, if there is something in it.
+// r255Challenge asks the panel for the challenge of its certificate that token names, while take keeps it from being
+// read (what says why), and once it is free, if it has something in it.
 func r255Challenge(t *testing.T, c *r255Contents, token string, take func() func(), why error, content string) {
 	t.Helper()
 	ask := func() *responseRecorder {

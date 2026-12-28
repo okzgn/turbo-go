@@ -1,7 +1,6 @@
 package server
 
-// The expressions through the panel's API and turbo.config: they may span lines (the panel sends them from a text
-// area), they go through the character replacements as any value, and they are saved and read back as they are.
+// The expressions through the panel's API and turbo.config.
 
 import (
 	"net/url"
@@ -10,8 +9,8 @@ import (
 	"testing"
 )
 
-// An expression may have tabs and line breaks ("\r\n" kept as "\n"); a value that isn't one, and the parameters of the
-// other actions, may not. A lone "\r" is refused by the expression.
+// An expression may have tabs and line breaks ("\r\n" kept as "\n"), as the panel sends it from a text area; a value
+// that isn't one, and the parameters of the other actions, may not. A lone "\r" is refused by the expression.
 func TestExpressionsSpanLinesThroughTheAPI(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
@@ -84,8 +83,8 @@ func TestExpressionsThroughTheCharacterReplacements(t *testing.T) {
 	}
 }
 
-// The expressions of a header and of a rewrite, saved to turbo.config and read back, are the same, whatever
-// character their texts have.
+// The expressions of a header and of a rewrite, saved to turbo.config and read back, are the same, whatever character
+// their texts have.
 func TestExpressionsSavedAndReadBack(t *testing.T) {
 	dir := initForTest(t)
 	values := []string{"é", "😀", `quote " and \ backslash`, "it's", "<b>&amp;</b>", "{DOMAIN}", "a;b#c&d"}
@@ -186,8 +185,8 @@ func TestExampleConfigHasAHeaderExpression(t *testing.T) {
 	}
 }
 
-// Upgrading: a header of turbo.config written as it is that starts with "=" is an expression now. Kept, it answers
-// 500 if it doesn't compile, and the log says how to write it as a text.
+// A header of a turbo.config of an earlier version that starts with "=" is read as an expression. If it doesn't compile
+// it is kept, answers 500, and the log says how to write it as a text.
 func TestUpgradeHeaderThatStartsWithTheMark(t *testing.T) {
 	dir := initForTest(t)
 	log := captureLog(t)

@@ -1,7 +1,5 @@
 package server
 
-// The tests of the findings about the preprocessors of the review of v2.5.0: each failed before its fix.
-
 import (
 	"bytes"
 	"errors"
@@ -50,9 +48,8 @@ func r250EchoSite(t *testing.T) {
 	globalMutex.Unlock()
 }
 
-// V2.5.0 review CG-1: the body of a request is given back when its CGI has ended, not when the response has reached
-// the client: kept until then, a client that didn't read its responses held the budgets of the bodies, which are for
-// every site, with CGIs that weren't running any more.
+// The body of a request is given back when its CGI has ended, not when the response has reached the client: one that
+// doesn't read its responses would hold the budgets of the bodies, which are for every site.
 func TestR250_CG1_TheBodyIsGivenBackWhenItsCGIEnds(t *testing.T) {
 	r250EchoSite(t)
 	withCGIOutputTemp(t)
@@ -72,9 +69,8 @@ func TestR250_CG1_TheBodyIsGivenBackWhenItsCGIEnds(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CG-1: a client may take a quarter of each budget of the bodies (its /48, half), as of the CGI slots
-// and of the output. Beyond it, its own request gets what a full budget gives (the file, and then 503), and the other
-// clients go on.
+// A client may take a quarter of each budget of the bodies (its /48, half), as of the CGI slots and of the output.
+// Beyond it, its own request gets what a full budget gives (the file, and then 503), and the other clients go on.
 func TestR250_CG1_AClientTakesItsShareOfTheBodies(t *testing.T) {
 	initForTest(t)
 	withBodyBudget(t, 1) // Every body to a file
@@ -137,8 +133,8 @@ func TestR250_CG1_AClientTakesItsShareOfTheBodies(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CG-2: the budget of the bodies is taken as the body arrives, not for what the request says: a request
-// that sent only its headers held a megabyte of it until RT, and thirty-two of them all of it.
+// The budget of the bodies is taken as the body arrives, not for what the request says: one that sends only its headers
+// holds nothing.
 func TestR250_CG2_TheBudgetIsTakenAsTheBodyArrives(t *testing.T) {
 	r250EchoSite(t)
 	base := startServer(t)
@@ -166,11 +162,11 @@ func TestR250_CG2_TheBudgetIsTakenAsTheBodyArrives(t *testing.T) {
 	}
 }
 
-// V2.5.0 review CG-2: a request without a body takes nothing of the budgets and needs no temporary file: with the
-// memory of the bodies taken, each GET for a script made one, and answered 500 where none could be made.
+// A request without a body takes nothing of the budgets and needs no temporary file, also with the memory of the bodies
+// taken.
 func TestR250_CG2_ARequestWithoutABodyKeepsNothing(t *testing.T) {
 	initForTest(t)
-	withBodyBudget(t, 0) // As when the bodies of other requests take it all
+	withBodyBudget(t, 0)
 	missing := filepath.Join(t.TempDir(), "missing")
 	for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
 		t.Setenv(name, missing)
@@ -192,8 +188,8 @@ func TestR250_CG2_ARequestWithoutABodyKeepsNothing(t *testing.T) {
 	}
 }
 
-// V2.5.0 review DX-3: a program that names itself in its lines does so without the ".exe" of Windows: its name was
-// there twice ("[dx-lua.exe] [dx-lua] site/x.lua: ..."), and the kind of the line had a word less of what was printed.
+// A program that names itself in its lines isn't named twice, also with the ".exe" of Windows: "[dx-lua] site/x.lua:
+// ...".
 func TestR250_DX3_AProgramOfWindowsNamesItselfOnce(t *testing.T) {
 	initForTest(t)
 	logs := captureLog(t)

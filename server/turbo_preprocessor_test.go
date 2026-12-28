@@ -1,10 +1,7 @@
 package server
 
-// T04 (N7): a turbo.config preprocessor that can't be used never disappears
-// silently: its extension answers 500 (never the source code), the log gives
-// the site, the extension and the reason, and saving keeps it. The limit of
-// 128 characters is measured on the path as written, without the protocol
-// prefix, and the path is saved with {TURBO_CURRENT_DIR} (D13).
+// A turbo.config preprocessor that can't be used never disappears silently: its extension answers 500 (never the source
+// code), the log gives the site, the extension and the reason, and saving keeps it.
 
 import (
 	"net/url"
@@ -15,7 +12,7 @@ import (
 	"testing"
 )
 
-// N7: a path with {TURBO_CURRENT_DIR} that goes past 128 characters once
+// The limit of 128 characters is measured on the path as written: one with {TURBO_CURRENT_DIR} that goes past it once
 // expanded is run, also after saving and loading again.
 func TestN07_PreprocessorPathMeasuredAsWritten(t *testing.T) {
 	dir := initForTest(t)
@@ -46,7 +43,7 @@ func TestN07_PreprocessorPathMeasuredAsWritten(t *testing.T) {
 		}
 	}
 	check("on load")
-	if !saveDefaultConfig() { // It takes the locks itself (T20)
+	if !saveDefaultConfig() {
 		t.Fatal("couldn't save")
 	}
 	raw := savedConfig(t, dir)
@@ -60,9 +57,8 @@ func TestN07_PreprocessorPathMeasuredAsWritten(t *testing.T) {
 	check("after saving and loading again")
 }
 
-// N7: a value that isn't a string, an empty path, an unknown protocol or an
-// extension of 13 characters: the extension answers 500, the log says so, and
-// saving doesn't lose the entry.
+// A value that isn't a string, an empty path, an unknown protocol or an extension of 13 characters: the extension
+// answers 500, the log says so, and saving doesn't lose the entry.
 func TestN07_InvalidPreprocessorAnswers500(t *testing.T) {
 	dir := initForTest(t)
 	logs := captureLog(t)
@@ -113,8 +109,8 @@ func TestN07_PreprocessorLimitWithoutProtocol(t *testing.T) {
 	})
 }
 
-// R6 V-10: an extension with a dot inside matches no file, as the extension of a name is what follows its last dot:
-// it is refused, instead of answered as added while the files it was meant for were served as text.
+// An extension with a dot inside is refused: the extension of a name is what follows its last dot, so it matches no
+// file, and the files it was meant for would be served as text.
 func TestR6_V10_ExtensionWithADotInside(t *testing.T) {
 	for extension, valid := range map[string]bool{"php": true, ".php": true, "php5": true, "x-y": true, "blade.php": false, ".tar.gz": false, "a.b.c": false, "php.": false, ".": false} {
 		if extChars(extension) != valid {
@@ -132,8 +128,7 @@ func TestR6_V10_ExtensionWithADotInside(t *testing.T) {
 	if code, body, _ := post(base, "/admin:inside:addMIME?"+url.Values{"s": {"localhost"}, "d": {""}, "a": {"tar.gz"}, "b": {"application/gzip"}, "c": {"Admin"}}.Encode(), tok); code != 400 {
 		t.Errorf("addMIME tar.gz: %d %q; expected 400", code, body)
 	}
-	// From turbo.config it is kept, with a warning, and the extension it was meant for answers 500 (v2.5 review E-2):
-	// the files of php were served as text
+	// From turbo.config it is kept, with a warning, and the extension it was meant for answers 500
 	logs := captureLog(t)
 	loadConfig(t, dir, `{"localhost":{"":{"-":{"index.html":"1"},"?":{"blade.php":"`+toolPath("cgiecho")+`"}}}}`)
 	if !strings.Contains(logs.String(), "the files of its extension answer 500") || !strings.Contains(logs.String(), "extension=php") {

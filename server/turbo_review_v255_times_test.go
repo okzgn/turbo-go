@@ -1,6 +1,6 @@
 package server
 
-// Review of v2.5.5: the time that a request has to arrive (RT), and its answer to be written (WT).
+// The time that a request has to arrive (RT), and its answer to be written (WT).
 
 import (
 	"bufio"
@@ -30,7 +30,7 @@ type r255Server struct {
 	client *http.Client
 }
 
-// r255Servers are the HTTP and the HTTPS servers of Turbo, by the protocol that their clients speak.
+// r255Servers are the HTTP and the HTTPS servers of Turbo, by the protocol of their clients.
 func r255Servers(t *testing.T) map[string]r255Server {
 	t.Helper()
 	config := selfSignedTLS(t)
@@ -49,9 +49,9 @@ func r255Servers(t *testing.T) map[string]r255Server {
 	}
 }
 
-// r255SlowBody is a body that is sent in pieces, with a pause before each one but the first; then it ends or, with
-// stopped, nothing more comes until the client closes it, once it is answered. A piece is longer than the buffer of Go's
-// client (4 KiB), which would send several of them at once.
+// r255SlowBody is a body sent in pieces, with a pause before each but the first. Then it ends or, with stopped, nothing
+// more comes until the client closes it. A piece is longer than the buffer of Go's client (4 KiB), which would join
+// several.
 type r255SlowBody struct {
 	pieces  []string
 	pause   time.Duration
@@ -82,10 +82,8 @@ func (body *r255SlowBody) Read(p []byte) (int, error) {
 	return n, nil // Every piece fits: they are shorter than what the client reads at once
 }
 
-// r255Piece is a piece of a slow body.
 var r255Piece = strings.Repeat("x", 8<<10)
 
-// r255Answer is what a request of r255Ask got.
 type r255Answer struct {
 	what   string // The protocol, and what was asked
 	status int
@@ -95,14 +93,14 @@ type r255Answer struct {
 	took   time.Duration
 }
 
-// r255Request is a request for r255Ask: a POST to path, where {protocol} is http1 or http2, of the body that body gives.
+// r255Request is a POST for r255Ask to path, where {protocol} is http1 or http2, with the body that body gives.
 type r255Request struct {
 	what, path, contentType, token string
 	body                           func() *r255SlowBody
-	length                         bool // Its length is said beforehand
+	length                         bool // Declared beforehand
 }
 
-// r255Ask makes each request with each protocol, all of them at once, and returns the answers.
+// r255Ask makes each request with each protocol, all of them at once.
 func r255Ask(servers map[string]r255Server, requests ...r255Request) []r255Answer {
 	var group sync.WaitGroup
 	answers := make([]r255Answer, len(servers)*len(requests))
@@ -118,7 +116,7 @@ func r255Ask(servers map[string]r255Server, requests ...r255Request) []r255Answe
 				body := asked.body()
 				request, _ := http.NewRequest("POST", server.base+strings.ReplaceAll(asked.path, "{protocol}", strings.ReplaceAll(strings.ToLower(protocol), "/", "")), body)
 				if len(body.pieces) == 0 {
-					request.Body = nil // None: a body that turns out empty is sent as one of unknown length
+					request.Body = nil // A body that turns out empty would be sent as one of unknown length
 				}
 				if asked.length {
 					for _, piece := range body.pieces {
@@ -176,8 +174,8 @@ func r255Upload(n int, pause time.Duration) func() *r255SlowBody {
 	}
 }
 
-// r255TimesSite leaves localhost with a CGI, x.cgi, which tells how many bytes of body it got, and a site for each
-// protocol, to upload to it or delete it. It returns the sites directory, the servers and a session of the panel.
+// r255TimesSite leaves localhost with x.cgi, which tells how many bytes of body it got, and a site for each protocol to
+// upload to or delete. It returns the sites directory, the servers and a session of the panel.
 func r255TimesSite(t *testing.T) (string, map[string]r255Server, string) {
 	t.Helper()
 	dir := initForTest(t)
@@ -197,16 +195,14 @@ func r255TimesSite(t *testing.T) (string, map[string]r255Server, string) {
 	return dir, servers, login(t, servers["HTTP/1"].base)
 }
 
-// r255Limits sets the time limits RT and WT.
 func r255Limits(read, write time.Duration) {
 	setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.RT, limits.WT = read, write })
 }
 
 const r255FormType = "application/x-www-form-urlencoded"
 
-// M3: WT counted from the headers of a request. Over HTTP/2, it cut the request when it was over, also while its body was
-// still arriving, however long RT gave it: an upload to a script, or to the panel, that took longer than WT ended with a
-// reset, and nothing had run. Over HTTP/1 the upload to the panel was applied, and its answer never came.
+// WT doesn't limit how long a body takes to arrive, which is for RT: a slower upload, to a script or to the panel, is
+// applied and answered over both protocols.
 func TestR255_M3_ABodySlowerThanWT(t *testing.T) {
 	dir, servers, token := r255TimesSite(t)
 	script := r255Request{what: "an upload to a script", path: "/x.cgi", contentType: "application/octet-stream", body: r255Pieces(4, 1100*time.Millisecond), length: true}
@@ -237,8 +233,7 @@ func TestR255_M3_ABodySlowerThanWT(t *testing.T) {
 	}
 }
 
-// M3: neither did the errors that Turbo answers with once a slow body has arrived, or the time to wait for it is over: the
-// 413 of one that turned out too large, the 503 of a script without a slot, the 400 of one that RT cut.
+// So are the errors after a slow body: a 413, the 503 of a script without a slot, the 400 of one that RT cut.
 func TestR255_M3_TheErrorsAfterASlowBody(t *testing.T) {
 	_, servers, _ := r255TimesSite(t)
 	const pause = 600 * time.Millisecond
@@ -287,9 +282,8 @@ func TestR255_M3_TheErrorsAfterASlowBody(t *testing.T) {
 	}
 }
 
-// M3: an action of the panel that took longer than WT was done, and its answer never came: the page said "Network error:
-// try again", and the site just deleted was then "not found". With WT below what the check of a password takes, no one
-// could sign in, to change it back.
+// An action of the panel slower than WT gets its answer: with WT below the check of a password, no one could sign in to
+// change it back.
 func TestR255_M3_AnActionOfThePanelSlowerThanWT(t *testing.T) {
 	dir, servers, token := r255TimesSite(t)
 	const work = 1500 * time.Millisecond
@@ -353,8 +347,8 @@ func (response *r255WrittenWithin) Unwrap() customNetHttp.ResponseWriter {
 	return response.ResponseWriter
 }
 
-// M3: what limits each part of a request: RT and WT while its body arrives, nothing while the panel does what it was
-// asked, and WT from when the answer starts, or from when a script does.
+// RT and WT limit a request while its body arrives, nothing while the panel does what it was asked, and WT from when
+// the answer, or a script, starts.
 func TestR255_M3_WhatLimitsEachPartOfARequest(t *testing.T) {
 	r255TimesSite(t)
 	limits := make(chan []string, 1)
@@ -423,8 +417,7 @@ func TestR255_M3_WhatLimitsEachPartOfARequest(t *testing.T) {
 	check("a script, with WT at 0", "")
 }
 
-// M3: the answer of the panel still has WT, though nothing limits what comes before it: a client that doesn't read it
-// doesn't keep it.
+// The answer of the panel still has WT: a client that doesn't read it doesn't keep it.
 func TestR255_M3_AnAnswerThatIsNotReadIsCut(t *testing.T) {
 	_, servers, token := r255TimesSite(t)
 	r255Limits(time.Minute, time.Second)
@@ -460,8 +453,8 @@ func TestR255_M3_AnAnswerThatIsNotReadIsCut(t *testing.T) {
 	}
 }
 
-// M3: what gives the answers of the panel their time doesn't hide from Go's reader of a body that this one is too large:
-// it is answered then, not when the client sends the rest or RT is over, and the connection is closed.
+// A body that is too large is answered at once, not when the client sends the rest or RT is over, and the connection is
+// closed.
 func TestR255_M3_ABodyTooLargeIsAnsweredAtOnce(t *testing.T) {
 	_, servers, token := r255TimesSite(t)
 	r255Limits(time.Minute, 10*time.Second)
@@ -492,8 +485,7 @@ func TestR255_M3_ABodyTooLargeIsAnsweredAtOnce(t *testing.T) {
 	}
 }
 
-// B15: an upload that took longer than RT (5 s by default, for the whole of any request) was answered with "Invalid
-// parameters", the text of a malformed body: nothing said which setting cut it.
+// An upload that takes longer than RT is answered with the name of that setting.
 func TestR255_B15_ABodySlowerThanRTSaysSo(t *testing.T) {
 	dir, servers, token := r255TimesSite(t)
 	r255Limits(time.Second, 10*time.Second)
@@ -520,7 +512,7 @@ func TestR255_B15_ABodySlowerThanRTSaysSo(t *testing.T) {
 			t.Errorf("%s changed with an upload that didn't arrive whole", site)
 		}
 	}
-	// A malformed one, or one that the client cut, still says what it did
+	// A malformed one, or one that the client cut, says so
 	base := servers["HTTP/1"].base
 	if code, answer := hardUploadBody(t, base, token, uploadType, []byte(r255UploadStart+"cut")); code != 400 || answer != "Invalid parameters" {
 		t.Errorf("a malformed upload: %d %q", code, answer)
@@ -530,9 +522,8 @@ func TestR255_B15_ABodySlowerThanRTSaysSo(t *testing.T) {
 	}
 }
 
-// B15: over HTTP/1, a browser that is still sending finds the connection cut, and not that answer (nor the 413 of files
-// that are too large): the page said "Network error: try again". It says which limit it may be, by the name that the
-// answer of the server gives it too.
+// Over HTTP/1, a browser that is still sending finds the connection cut, and not the answer: the page says which limit
+// it may be, by the name that the server gives it.
 func TestR255_B15_ThePageSaysWhichLimitCutAnUpload(t *testing.T) {
 	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
 	if err != nil {
@@ -557,7 +548,7 @@ func TestR255_B15_ThePageSaysWhichLimitCutAnUpload(t *testing.T) {
 	}
 }
 
-// I10: the answer of a site that is deleted said only that, also when part of its files couldn't be: the log had it.
+// The answer of the deletion of a site says if part of its files couldn't be deleted.
 func TestR255_I10_ASiteWhoseFilesStay(t *testing.T) {
 	dir, servers, token := r255TimesSite(t)
 	base := servers["HTTP/1"].base

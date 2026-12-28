@@ -1,11 +1,7 @@
 package server
 
-// Review of 57cbb3c, A1: a site whose folder (or its @) is gone, for a moment or for longer, keeps its settings.
-// It is deactivated, and when the folder comes back it is activated with them, not with the defaults, with which
-// its scripts were served as text. Only "doesn't exist" counts: another error of the disk leaves the site as it
-// is, and a sites directory that can't be read deactivates nothing. Saving meanwhile keeps the site in
-// turbo.config, and a site of turbo.config whose folder isn't there when the file is read gets its settings when
-// the folder appears. A site deleted from the panel, also one without its folder, doesn't come back.
+// A site whose folder (or its @) is gone, for a moment or for longer, keeps its settings: it is deactivated, and
+// activated with them when the folder comes back. With the defaults, its scripts would be served as text.
 
 import (
 	"encoding/json"
@@ -16,8 +12,8 @@ import (
 	"testing"
 )
 
-// configureLocalhost gives localhost a preprocessor for "cgi" and a header, the settings that must come back, and
-// a script whose source must never be served.
+// configureLocalhost gives localhost a preprocessor for "cgi" and a header, the settings that must come back, and a
+// script whose source must never be served.
 func configureLocalhost(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.WriteFile(dir+"localhost/@/script.cgi", []byte("SOURCE OF THE SCRIPT"), 0644); err != nil {
@@ -80,8 +76,8 @@ func TestRA1_SiteFolderBackWithItsSettings(t *testing.T) {
 	checkLocalhostKept(t, base, "@ back")
 }
 
-// Turbo started (or turbo.config read again) while the folder isn't there: its section of turbo.config is kept,
-// saved again, and applied when the folder appears.
+// Turbo started (or turbo.config read again) while the folder isn't there: its section of turbo.config is kept, saved
+// again, and applied when the folder appears.
 func TestRA1_ConfigSiteWithoutFolderAppliesWhenItAppears(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -93,7 +89,7 @@ func TestRA1_ConfigSiteWithoutFolderAppliesWhenItAppears(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := captureLog(t)
-	resetTestState(dir) // As a new start
+	resetTestState(dir)
 	if err := updateSettings(false); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +113,8 @@ func TestRA1_ConfigSiteWithoutFolderAppliesWhenItAppears(t *testing.T) {
 	checkLocalhostKept(t, base, "folder appeared after reading turbo.config")
 }
 
-// An error of the disk that isn't "doesn't exist" (permissions, I/O, a network disk) deactivates nothing, and
-// neither does a sites directory that can't be read.
+// An error of the disk that isn't "doesn't exist" (permissions, I/O, a network disk) deactivates nothing, and neither
+// does a sites directory that can't be read.
 func TestRA1_DiskErrorsDeactivateNothing(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -135,8 +131,7 @@ func TestRA1_DiskErrorsDeactivateNothing(t *testing.T) {
 	siteDirStat = previous
 	checkLocalhostKept(t, base, "after a reload where the disk didn't answer for localhost")
 
-	// A sites directory that can't be read (here, one that isn't there): before, the folders of the sites were
-	// looked at first, and every site was deactivated.
+	// A sites directory that can't be read (here, one that isn't there).
 	sitesDir.Set(dir + "unreadable/")
 	err := updateSettings(true)
 	sitesDir.Set(dir)
@@ -147,8 +142,8 @@ func TestRA1_DiskErrorsDeactivateNothing(t *testing.T) {
 	checkLocalhostKept(t, base, "after a reload that couldn't read the sites directory")
 }
 
-// delSite deletes, from the panel, also a site without its folder (what Turbo keeps of it), and a folder with its
-// name, later, is a new site.
+// delSite deletes, from the panel, also a site without its folder (what Turbo keeps of it), and a folder with its name,
+// later, is a new site.
 func TestRA1_PanelDeletesSiteWithoutFolder(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -176,10 +171,8 @@ func TestRA1_PanelDeletesSiteWithoutFolder(t *testing.T) {
 	}
 }
 
-// Production review, B3: turbo.config read (at the start, or again) while the folder of a site can't be looked at
-// (permissions, I/O, a network disk): its section is kept, as for a folder that isn't there, saving keeps it, and it
-// applies when the folder can be used. Before, the site came from the disk later with the defaults, its scripts
-// served as text.
+// turbo.config read (at the start, or again) while the folder of a site can't be looked at (permissions, I/O, a network
+// disk): its section is kept, as for a folder that isn't there, and applies when the folder can be used.
 func TestRP_B3_ConfigReadWhileFolderUnreadable(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -195,7 +188,7 @@ func TestRP_B3_ConfigReadWhileFolderUnreadable(t *testing.T) {
 		return previous(name)
 	}
 	t.Cleanup(func() { siteDirStat = previous })
-	resetTestState(dir) // As a new start
+	resetTestState(dir)
 	if err := updateSettings(false); err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +208,8 @@ func TestRP_B3_ConfigReadWhileFolderUnreadable(t *testing.T) {
 	checkLocalhostKept(t, base, "the folder readable again")
 }
 
-// Production review, M-05: the sites kept without their folder are listed apart in the answer of sites ("~"), where
-// the panel shows them and can delete them; deleted, they are no longer listed.
+// The sites kept without their folder are listed apart in the answer of sites ("~"), where the panel shows them and can
+// delete them; deleted, they are no longer listed.
 func TestRP_M05_SitesListsThoseWithoutFolder(t *testing.T) {
 	dir := initForTest(t)
 	base := startServer(t)
@@ -252,8 +245,8 @@ func TestRP_M05_SitesListsThoseWithoutFolder(t *testing.T) {
 	}
 }
 
-// R6 O-4: a site folder is a site's when its public folder can be listed, which is asked without listing it whole:
-// an empty one, and one with many entries, are; a file called @, and a missing one, aren't.
+// A site folder is a site's when its public folder can be listed, which is asked without listing it whole: an empty
+// one, and one with many entries, are; a file called @, and a missing one, aren't.
 func TestR6_O4_PublicFolderReadable(t *testing.T) {
 	dir := t.TempDir() + "/"
 	os.MkdirAll(dir+"empty/@", 0755)

@@ -1,8 +1,7 @@
 package server
 
-// The tests of what a script reads of a query through a rewrite that sets parameters (review of v2.5.5, B3 and M9), and of
-// what an expression sees of a query or of the cookies when there are more than some scripts read (I28): each failed before
-// its fix.
+// What a script reads of a query through a rewrite that sets parameters, and what an expression sees of a long query or
+// of many cookies.
 
 import (
 	"fmt"
@@ -17,7 +16,7 @@ import (
 	"turbo/customNetHttp"
 )
 
-// r255First is the value of the first parameter name of a query among its first 1000, as dx-lua's REQUEST.params.
+// r255First is the value of the first parameter name among the first 1000 of a query, as dx-lua's REQUEST.params.
 func r255First(query, name string) (value string, found bool) {
 	read := 0
 	for _, parameter := range strings.Split(query, "&") {
@@ -34,14 +33,14 @@ func r255First(query, name string) (value string, found bool) {
 	return "", false
 }
 
-// r255PHPGet is PHP's $_GET for a query, with this max_input_vars: php_default_treat_data and php_register_variable_ex, step
-// by step, apart from the code that it checks. An array is a map, and its numbers are written as they are read.
+// r255PHPGet is PHP's $_GET for a query, written after php_default_treat_data and php_register_variable_ex, apart from
+// the code that it checks. An array is a map, whose numbers are written as they are read.
 func r255PHPGet(query string, maxInputVars int) map[string]any {
 	return r255PHPVariables(strings.Split(query, "&"), false, maxInputVars)
 }
 
-// r255PHPCookies is PHP's $_COOKIE for a header Cookie, as r255PHPGet: a name isn't decoded there, and of two cookies with
-// the same one, the first stays.
+// r255PHPCookies is PHP's $_COOKIE for a header Cookie: names aren't decoded, and the first of two with the same name
+// stays.
 func r255PHPCookies(header string, maxInputVars int) map[string]any {
 	var cookies []string
 	for _, cookie := range strings.Split(header, ";") {
@@ -112,8 +111,8 @@ func r255PHPVariables(parameters []string, cookies bool, maxInputVars int) map[s
 	return get
 }
 
-// r255Keeps tells whether get has all that set has, with its values, and r255Touches whether it has anything in the
-// places of set, inside them or over them.
+// r255Keeps tells whether get has all that set has, and r255Touches whether it has anything in, inside or over the
+// places of set.
 func r255Keeps(get, set map[string]any) bool {
 	for key, value := range set {
 		inside, isArray := value.(map[string]any)
@@ -137,7 +136,7 @@ func r255Touches(get, set map[string]any) bool {
 	return false
 }
 
-// r255Without tells whether left is value, or value without some of the parts that ";" separates, but the first.
+// r255Without tells whether left is value, or value without some of its parts between ";", but the first.
 func r255Without(value, left string) bool {
 	parts, kept := strings.Split(value, ";"), strings.Split(left, ";")
 	if parts[0] != kept[0] {
@@ -151,8 +150,8 @@ func r255Without(value, left string) bool {
 	return len(kept) == 0
 }
 
-// r255Scripts are a site's scripts of a CGI and of a worker of the mode dx that answer what they get, x.cgi and x.dxe, and
-// these rewrites, with a URL as long as Turbo takes.
+// r255Scripts are a CGI (x.cgi) and a worker script (x.dxe) that answer what they get, with these rewrites and URLs as
+// long as Turbo takes.
 func r255Scripts(t *testing.T, rewrites map[string]string) (ask func(path string, cookies ...string) (queryString, requestURI, body string)) {
 	t.Helper()
 	dir := initForTest(t)
@@ -181,8 +180,8 @@ func r255Scripts(t *testing.T, rewrites map[string]string) (ask func(path string
 	}
 }
 
-// B3: the scripts read 1000 parameters, and a rewrite's go after the client's: a client that sent 1000 hid them, and the
-// script ran without the role that the rewrite sets, or, in PHP, with the client's, in another spelling of its name.
+// The scripts read 1000 parameters, and those of a rewrite go after the client's: the client can neither push them out
+// nor replace them, nor, for PHP, with another spelling of the name.
 func TestR255_B3_AScriptReadsTheParametersOfARewrite(t *testing.T) {
 	ask := r255Scripts(t, map[string]string{"/c": "/x.cgi?user_role=user&n=1", "/d": "/x.dxe?user_role=user&n=1", "/w/": "/x.cgi"})
 	for _, path := range []string{"/x.cgi", "/x.dxe", "/w/a"} { // Without a rewrite that sets any, what the client sent
@@ -199,7 +198,7 @@ func TestR255_B3_AScriptReadsTheParametersOfARewrite(t *testing.T) {
 			{"first=1" + strings.Repeat("&a", 997), "first=1" + strings.Repeat("&a", 997)}, // 998 and the rewrite's two: 1000
 			{"first=1" + strings.Repeat("&a", 998), "first=1" + strings.Repeat("&a", 997)},
 			{"first=1" + strings.Repeat("&a", 1500), "first=1" + strings.Repeat("&a", 997)},
-			{"first=1" + strings.Repeat("&", 1500) + "a", "first=1&a"}, // Empty: PHP and dx-lua don't count them, others do
+			{"first=1" + strings.Repeat("&", 1500) + "a", "first=1&a"}, // Empty ones count for some scripts, not for PHP and dx-lua
 			{"user.role=admin" + strings.Repeat("&a", 1200), "a" + strings.Repeat("&a", 997)},
 			{"user_role=admin&user+role=admin&user[role=admin&+user_role[]=admin&first=1", "first=1"},
 			{strings.Repeat("n&", 10) + strings.Repeat("a&", 990) + "late=1", "a" + strings.Repeat("&a", 989)}, // Its 1001st
@@ -218,10 +217,9 @@ func TestR255_B3_AScriptReadsTheParametersOfARewrite(t *testing.T) {
 	}
 }
 
-// M9: a guard of an expression lets a request through by a parameter, and the script got another value of it when the
-// rewrite's query dropped a parameter of the client's: what followed a ";" of that one was joined to the one before it
-// ("id=1&role;x": "1" for the guard, "1;x" for the script) or became a parameter; and one after the first 1000, which
-// the guard doesn't read, took the place of the one dropped.
+// A script gets the values that the guard of its expression saw: when a client's parameter that the rewrite sets is
+// dropped, what follows its ";" neither joins another one nor becomes a parameter, nor does one after the first 1000
+// take its place.
 func TestR255_M9_AScriptGetsWhatItsGuardSaw(t *testing.T) {
 	guard := "=QUERY('id').matches('^[0-9]+$') ? '/x.%?role=user' : '/no.html'"
 	ask := r255Scripts(t, map[string]string{"/c": strings.Replace(guard, "%", "cgi", 1), "/d": strings.Replace(guard, "%", "dxe", 1),
@@ -235,7 +233,7 @@ func TestR255_M9_AScriptGetsWhatItsGuardSaw(t *testing.T) {
 			"role;id=2&id=1":           ";id=2&id=1",
 			"id=1&id;role=a":           "id=1&;id",
 			"id=1&id;role":             "id=1&;id",
-			"id=1&z=2;role=a;y=3":      "id=1&z=2;y=3",        // For who separates by ";" too, as it was
+			"id=1&z=2;role=a;y=3":      "id=1&z=2;y=3",        // For who separates by ";" too
 			"id=1&role[;]=a&z=3":       "id=1&;role[;]=a&z=3", // One of the rewrite's for who separates by "&" only
 			"id=1&z=a;;b;&role=a":      "id=1&z=a;;b;",        // Nothing is dropped of z: its value is the client's
 			"id=1&role=a&role=b;&&z=3": "id=1&z=3",
@@ -266,7 +264,7 @@ func TestR255_M9_AScriptGetsWhatItsGuardSaw(t *testing.T) {
 	}
 }
 
-// B3: which parameters of the client's are one that a rewrite sets, for PHP: the same place of $_GET, inside it or over it.
+// Which parameters of the client are, for PHP, one that a rewrite sets: the same place of $_GET, inside it or over it.
 func TestR255_B3_TheSameParameterForPHP(t *testing.T) {
 	for _, c := range []struct{ set, dropped, kept string }{
 		{"user_role=1", "user_role user.role user+role user[role %20user.role user_role[] user.role[x] user_role%00x user_role[x][y user%5Brole", "userrole user_role2 user]role %09user_role user%00_role [user_role] user-role User_role user[role]"},
@@ -296,8 +294,8 @@ func TestR255_B3_TheSameParameterForPHP(t *testing.T) {
 	}
 }
 
-// B3 and M9, with any query: the scripts read what the rewrite sets, where it sets it, and of what the client sent, no
-// more than what QUERY() let the guard of an expression see; and nothing is dropped that isn't one of the rewrite's.
+// With any query, the scripts read what the rewrite sets, and of the client's only what QUERY() showed the guard. Only
+// parameters of the rewrite are dropped.
 func TestR255_B3_AnyQuery(t *testing.T) {
 	seed := rand.Uint64()
 	random := rand.New(rand.NewPCG(seed, 0))
@@ -363,7 +361,7 @@ func TestR255_B3_AnyQuery(t *testing.T) {
 				fail("dx-lua doesn't read the rewrite's", key, got, want)
 			}
 		}
-		// A value may lose what comes after a ";" in it, when it is a parameter that the rewrite sets for who separates by ";"
+		// A value may lose what follows a ";" in it, if it is a parameter set by the rewrite for who separates by ";"
 		guard := &expressionRequest{request: &customNetHttp.Request{RequestURI: "/x?" + client, Header: customNetHttp.Header{}}}
 		for _, parameter := range strings.FieldsFunc(client, func(r rune) bool { return r == '&' || r == ';' }) {
 			key := queryParameterName(parameter)
@@ -400,12 +398,11 @@ func TestR255_B3_AnyQuery(t *testing.T) {
 	}
 }
 
-// r255InputVars are limits of PHP for how many parameters it reads (max_input_vars): its own, and larger ones, as a site with
-// large forms has. Other scripts read them all.
+// r255InputVars are values of max_input_vars, how many parameters PHP reads. Other scripts read them all.
 var r255InputVars = []int{1000, 1500, 1 << 20}
 
-// r255SeenByAll checks that every script reads value, which an expression saw, for a name: dx-lua, with what it reads
-// (found tells whether it reads any), and PHP, with its variables for each one of r255InputVars.
+// r255SeenByAll checks that every script reads value, which an expression saw, for a name: dx-lua, if found, and PHP
+// with each of r255InputVars.
 func r255SeenByAll(name, value, dxLua string, found bool, variables []map[string]any) (problem string) {
 	if !found || dxLua != value {
 		return "dx-lua reads " + strconv.Quote(dxLua)
@@ -419,9 +416,8 @@ func r255SeenByAll(name, value, dxLua string, found bool, variables []map[string
 	return ""
 }
 
-// I28: QUERY() read the first 1000 parameters, and COOKIE() the first 1000 cookies, as dx-lua and PHP do. PHP reads more
-// with a larger max_input_vars, and other scripts read them all: they got a value that the guard of an expression hadn't
-// seen. Now one that comes after them counts too, if it changes what a script reads.
+// QUERY() and COOKIE() count what comes after the first 1000 if it changes what a script reads: PHP with a larger
+// max_input_vars, and other scripts, read more.
 func TestR255_I28_WhatComesAfterTheFirst1000(t *testing.T) {
 	more := strings.Repeat("&a", 999)
 	for _, c := range []struct{ query, name, want string }{
@@ -474,7 +470,7 @@ func TestR255_I28_WhatComesAfterTheFirst1000(t *testing.T) {
 	}
 }
 
-// I28, through a request: a guard doesn't let through what a script would read with another value.
+// Through a request: a guard doesn't let through what a script would read with another value.
 func TestR255_I28_AGuardAndItsScript(t *testing.T) {
 	ask := r255Scripts(t, map[string]string{"/c": "=QUERY('id').matches('^[0-9]+$') ? '/x.cgi' : '/no.html'", "/k": "=COOKIE('id').matches('^[0-9]+$') ? '/x.cgi' : '/no.html'"})
 	more := strings.Repeat("&a", 1500)
@@ -486,7 +482,7 @@ func TestR255_I28_AGuardAndItsScript(t *testing.T) {
 			t.Errorf("a long query that ends in %q: the script gets %.20q…, and PHP may read id as %q; expected the page of who isn't let through", last, queryString, r255PHPGet(queryString, 5000)["id"])
 		}
 	}
-	// What fits in the headers that Turbo takes unless it is told otherwise (MHB)
+	// What fits in the default MHB
 	for last, through := range map[string]bool{"b=x": true, "id[]=x": false} {
 		_, _, body := ask("/k", "id=1"+strings.Repeat(";a", 1500)+";"+last)
 		if (body != "no") != through {
@@ -495,8 +491,8 @@ func TestR255_I28_AGuardAndItsScript(t *testing.T) {
 	}
 }
 
-// I28, with any query and any cookies: what an expression sees for a name, when it sees something, is what every script
-// reads, however many they read. And where they have nothing to disagree on, it sees it.
+// With any query and cookies, what an expression sees for a name is what every script reads; and where they don't
+// disagree, it sees it.
 func TestR255_I28_AnyScript(t *testing.T) {
 	seed := rand.Uint64()
 	random := rand.New(rand.NewPCG(seed, 0))

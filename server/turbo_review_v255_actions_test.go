@@ -1,7 +1,6 @@
 package server
 
-// The tests of B7 of the review of v2.5.5, an action of the panel whose session is closed before it is applied. Each
-// failed before its fix, but that of an upload that keeps its session, which is about the fix itself.
+// Actions of the panel whose session is closed before they are applied.
 
 import (
 	"bytes"
@@ -23,14 +22,13 @@ import (
 	"turbo/customNetHttp"
 )
 
-// r255Panel is a panel with an entry of each kind, with an administrator's session and one of a client that asks for
-// the actions.
+// r255Panel is a panel with an entry of each kind, an administrator's session and a client that asks for actions.
 type r255Panel struct {
 	t             *testing.T
 	dir, password string
-	directory     string // Another sites directory, whose turbo.config has other credentials
-	leading       string // One whose turbo.config leads to it
-	admin         string // The token of the administrator's session, whose requests renew it
+	directory     string // Its turbo.config has other credentials
+	leading       string // Its turbo.config leads to directory
+	admin         string // The token of its session, which each request renews
 }
 
 const (
@@ -90,8 +88,7 @@ func (p *r255Panel) ask(action string, form url.Values) {
 	}
 }
 
-// state is what an action can change: the configuration, as it is saved, the credentials, the sites directory in use and
-// what is on the disk.
+// state is what an action can change: the saved configuration, the credentials, the sites directory and the disk.
 func (p *r255Panel) state() string {
 	var state, config string
 	withReadLock(func() { config = createDefaultConfig(true, false, true) })
@@ -99,7 +96,7 @@ func (p *r255Panel) state() string {
 	if err := json.Unmarshal([]byte(config), &parsed); err != nil {
 		p.t.Fatal(err)
 	}
-	sorted, _ := json.Marshal(parsed) // Its order is that of the maps
+	sorted, _ := json.Marshal(parsed) // The maps have no order
 	state = fmt.Sprintf("%s\n%+v %s\n", sorted, credentialsInUse(), sitesDir.Get())
 	for _, dir := range []string{p.dir, p.directory, p.leading} {
 		filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
@@ -119,8 +116,8 @@ func (p *r255Panel) state() string {
 // r255PanelAction is an action of the panel, with what applies it on an r255Panel.
 type r255PanelAction struct {
 	name, form string
-	password   string // The parameter of its current password, if it needs one
-	onDisk     bool   // It waits for the reloads, and is applied on the disk: no hook runs right before it
+	password   string // Its parameter for the current password
+	onDisk     bool   // It is applied on the disk: no hook runs right before it
 }
 
 var r255PanelActions = []r255PanelAction{
@@ -172,7 +169,7 @@ func (action r255PanelAction) send(p *r255Panel, password string) *responseRecor
 }
 
 // meanwhile runs do once, right before the next action takes the lock to be applied or, with checking, while its
-// password is checked (the key of the password is derived: none is remembered).
+// password is checked.
 func (p *r255Panel) meanwhile(checking bool, do func()) (done func() bool) {
 	ran := false
 	run := func() {
@@ -199,16 +196,16 @@ func (p *r255Panel) meanwhile(checking bool, do func()) (done func() bool) {
 	return func() bool { restore(); return ran }
 }
 
-// closeOnceItWaits closes the sessions that aren't the administrator's once the action that is about to be applied waits
-// for the global lock (for meanwhile): from then on, only a look at its session with that lock can tell.
+// closeOnceItWaits closes the client's sessions once the action waits for the global lock: only a look at its session
+// with that lock can tell.
 func (p *r255Panel) closeOnceItWaits() {
 	globalMutex.RLock()
 	go func() {
 		defer globalMutex.RUnlock()
 		for end := time.Now().Add(10 * time.Second); globalMutex.TryRLock() && time.Now().Before(end); time.Sleep(50 * time.Microsecond) {
-			globalMutex.RUnlock() // None waits for it yet
+			globalMutex.RUnlock()
 		}
-		for key := range signedInTokens { // Nobody else reads them: the action waits
+		for key := range signedInTokens { // Nobody else reads them now
 			if key != sessionKey(r255Admin, p.admin) {
 				delete(signedInTokens, key)
 				delete(sessionDeadlines, key)
@@ -217,15 +214,13 @@ func (p *r255Panel) closeOnceItWaits() {
 	}()
 }
 
-// r255SignInAgain says whether the answer is that of a request without a session, and gives none.
+// r255SignInAgain reports whether the answer is that of a request without a session, and gives none.
 func r255SignInAgain(rec *responseRecorder) bool {
 	return rec.Header().Get("X-Turbo-Login") == "required" && rec.Header().Get("Set-Cookie") == "" && rec.Header().Get(sessionHeaderName) == ""
 }
 
-// B7: the session of an action, and its password, were checked before the action was applied, and not then: one whose
-// session was closed in between was applied all the same. Every action of the panel, with its session closed while it
-// waits for the lock, its last moment, and by the administrator (closeSessions) while its password is checked: it applies
-// nothing, and gets the answer of a request without a session.
+// An action whose session closes before it is applied changes nothing, and gets the answer of a request without a
+// session: while it waits for the lock and, by the administrator, while its password is checked.
 func TestR255_B7_AnActionWhoseSessionClosesIsNotApplied(t *testing.T) {
 	covered := make(map[string]bool)
 	for _, action := range r255PanelActions {
@@ -262,7 +257,7 @@ func TestR255_B7_AnActionWhoseSessionClosesIsNotApplied(t *testing.T) {
 				if checking && !action.onDisk {
 					return
 				}
-				// From a session that stays open, it is applied: what was sent is right
+				// It is applied from a session that stays open: what was sent is right
 				rec = action.send(p, p.password)
 				if rec.code != 200 || rec.Header().Get("X-Turbo-Login") != "" {
 					t.Errorf("from an open session: %d %q; expected it applied", rec.code, rec.body.String())
@@ -296,8 +291,8 @@ func TestR255_B7_AnActionWhoseSessionClosesIsNotApplied(t *testing.T) {
 	}
 }
 
-// B7: a save and the deletion of a site wait for the reloads before anything else: with their session closed in that
-// time, turbo.config isn't written, and the site stays with its files.
+// A save and the deletion of a site first wait for the reloads: if their session closes then, neither turbo.config nor
+// the site changes.
 func TestR255_B7_AnActionWhoseSessionClosesWhileItWaitsForAReload(t *testing.T) {
 	for _, action := range r255PanelActions {
 		if !action.onDisk {
@@ -308,7 +303,7 @@ func TestR255_B7_AnActionWhoseSessionClosesWhileItWaitsForAReload(t *testing.T) 
 			before := p.state()
 			checked, answer := make(chan bool), make(chan *responseRecorder)
 			p.meanwhile(true, func() { close(checked) })
-			settingsUpdateMutex.Lock() // As a reload does
+			settingsUpdateMutex.Lock()
 			go func() { answer <- action.send(p, p.password) }()
 			select {
 			case <-checked:
@@ -316,7 +311,7 @@ func TestR255_B7_AnActionWhoseSessionClosesWhileItWaitsForAReload(t *testing.T) 
 				settingsUpdateMutex.Unlock()
 				t.Fatalf("answered without waiting, nor checking its password: %d %q", rec.code, rec.body.String())
 			}
-			time.Sleep(20 * time.Millisecond) // It gets to where it waits: closed before that, it isn't applied either
+			time.Sleep(20 * time.Millisecond) // Time to get to where it waits
 			p.ask("closeSessions", url.Values{})
 			settingsUpdateMutex.Unlock()
 			if rec := <-answer; !r255SignInAgain(rec) || p.state() != before {
@@ -326,9 +321,8 @@ func TestR255_B7_AnActionWhoseSessionClosesWhileItWaitsForAReload(t *testing.T) 
 	}
 }
 
-// B7, with the password: an action asked for with the one that the administrator is changing was applied after the
-// change. With setP, setU or closeSessions, whoever knew the old one closed the administrator's new session, went on
-// with one of its own and, with setP, the administrator's new password was no longer valid. The first change stays.
+// An action with the password that the administrator is changing isn't applied after the change: who knew the old one
+// can't close the new session or change the password again.
 func TestR255_B7_AnActionWithThePasswordOfBeforeAChange(t *testing.T) {
 	for _, change := range []struct {
 		name  string
@@ -348,7 +342,7 @@ func TestR255_B7_AnActionWithThePasswordOfBeforeAChange(t *testing.T) {
 				p := r255PanelWithAll(t)
 				var before string
 				var credentials panelCredentials
-				changed := p.meanwhile(action.name == "setM", func() { // Its last moment holds the reloads, and the setM of the administrator
+				changed := p.meanwhile(action.name == "setM", func() { // It holds the reloads, which the administrator's setM needs
 					change.apply(p)
 					before, credentials = p.state(), credentialsInUse()
 				})
@@ -371,7 +365,7 @@ func TestR255_B7_AnActionWithThePasswordOfBeforeAChange(t *testing.T) {
 	}
 }
 
-// B7: of two changes of the password at once, from two sessions, both answered 200, and only the last one was valid.
+// Of two changes of the password at once, from two sessions, only the first is applied.
 func TestR255_B7_TwoChangesOfThePasswordAtOnce(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)
@@ -418,9 +412,8 @@ func (look r255LogLine) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
-// B7: a setM whose directory has other credentials closes the session that asked for it, and opens the new one of its
-// client, with the lock that puts them in use: kept until the answer, that session applied meanwhile actions asked for
-// with the old password.
+// A setM whose directory has other credentials closes the session that asked for it, and opens the client's new one,
+// with the lock that puts them in use: until its answer, no action with the old password is applied.
 func TestR255_B7_SetMChangesTheSessionWithTheCredentials(t *testing.T) {
 	p := r255PanelWithAll(t)
 	before, old := credentialsInUse(), sessionKey(r255Admin, p.admin)
@@ -443,8 +436,8 @@ func TestR255_B7_SetMChangesTheSessionWithTheCredentials(t *testing.T) {
 	}
 }
 
-// B7: a site is added in two sections, with its folder made in between, and one without its folder is forgotten after
-// a look at the disk: a session closed in the middle adds or forgets nothing, and leaves no folder.
+// Adding a site, and forgetting one without its folder, use the disk without the lock: if the session closes then,
+// nothing changes, and no folder is left.
 func TestR255_B7_ASiteWhoseSessionClosesWhileTheDiskIsLookedAt(t *testing.T) {
 	t.Run("addSite", func(t *testing.T) {
 		p := r255PanelWithAll(t)
@@ -485,15 +478,14 @@ func TestR255_B7_ASiteWhoseSessionClosesWhileTheDiskIsLookedAt(t *testing.T) {
 	})
 }
 
-// B7: an upload is now looked at again when its files take the place of those of the site, so its session is kept while
-// they are written too: on a slow disk, one that took longer than a session lasts idle would be dropped at its end.
+// An upload keeps its session while its files are written: it is looked at again when they replace those of the site.
 func TestR255_B7_AnUploadKeepsItsSessionWhileItIsWritten(t *testing.T) {
 	p := r255PanelWithAll(t)
 	renewal, made, swap := uploadSessionRenewal, afterUploadFolderMade, beforeUploadSwap
 	t.Cleanup(func() { uploadSessionRenewal, afterUploadFolderMade, beforeUploadSwap = renewal, made, swap })
 	uploadSessionRenewal = 0
 	var expiry int64
-	afterUploadFolderMade = func() { // Its files have arrived: what is left of its session ends while they are written
+	afterUploadFolderMade = func() { // What is left of its session ends while they are written
 		expiry = time.Now().Unix() + 2
 		withGlobalLock(func() {
 			for key := range signedInTokens {
@@ -508,7 +500,7 @@ func TestR255_B7_AnUploadKeepsItsSessionWhileItIsWritten(t *testing.T) {
 	}
 }
 
-// B7: a password compared with the one that has just replaced it is no wrong password: its session has ended.
+// A password compared with the one that has just replaced it isn't a wrong password: its session has ended.
 func TestR255_B7_AWrongPasswordOfASessionThatEnded(t *testing.T) {
 	r255QuickPasswords(t)
 	initForTest(t)

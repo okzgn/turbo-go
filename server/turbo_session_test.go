@@ -1,14 +1,12 @@
 package server
 
-// B6 (H22): the session is looked up without ambiguity between the IP and the token.
-
 import (
 	"strings"
 	"testing"
 )
 
-// H22: a session of one IP isn't valid from another whose name, next to the
-// token, forms the same string (10.0.0.1 + "5…" versus 10.0.0.15 + "…").
+// A session of one IP isn't valid from another whose name, next to the token, forms the same string (10.0.0.1 + "5…"
+// versus 10.0.0.15 + "…").
 func TestB6_SessionKeyUnambiguous(t *testing.T) {
 	initForTest(t)
 	handler := serverHandlerFn(false)
