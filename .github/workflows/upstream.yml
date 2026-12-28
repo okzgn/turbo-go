@@ -3,7 +3,8 @@
 # series that Go no longer supports gets none. It runs on every push and pull request, every week and by hand; every
 # week and by hand it also looks for new vulnerabilities (govulncheck), which a week without pushes wouldn't see: of
 # Turbo's code as it is and, as govulncheck goes by package path and doesn't see the copies in customNetHttp, of the
-# packages of Go that customNetHttp is made from, with the Go of UPSTREAM.
+# packages of Go that customNetHttp is made from, with the Go of UPSTREAM. What fails is said in an annotation, as in
+# ci.yml.
 name: Upstream Go
 
 on:
@@ -29,13 +30,13 @@ jobs:
         run: |
           pinned="$(sed -n '1p' customNetHttp/UPSTREAM | tr -d '\r')"   # go1.27.5
           series="${pinned%.*}"                                           # go1.27
-          latest="$(curl -fsS --retry 3 'https://go.dev/dl/?mode=json&include=all' |
-            jq -r --arg series "$series." '[.[] | select(.stable) | .version | select(startswith($series)) | ltrimstr($series) | tonumber] | max // empty')"
+          bash .github/annotate.sh curl -fsS --retry 3 -o releases.json 'https://go.dev/dl/?mode=json&include=all'
+          latest="$(jq -r --arg series "$series." '[.[] | select(.stable) | .version | select(startswith($series)) | ltrimstr($series) | tonumber] | max // empty' releases.json)"
           if [ -z "$latest" ]; then
-            echo "go.dev/dl lists no stable release of $series"; exit 1
+            echo "::error::go.dev/dl lists no stable release of $series"; exit 1
           fi
           if [ "$latest" -gt "${pinned##*.}" ]; then
-            echo "$series.$latest is out and customNetHttp is $pinned: regenerate it (customNetHttp/PATCHES.md, \"Updating to another Go version\")"; exit 1
+            echo "::error::$series.$latest is out and customNetHttp is $pinned: regenerate it (customNetHttp/PATCHES.md, \"Updating to another Go version\")"; exit 1
           fi
           echo "customNetHttp is $pinned, the latest $series release"
       - name: The series of UPSTREAM still gets fixes
@@ -43,8 +44,7 @@ jobs:
         # come for it, and the fork has to move to a supported one.
         run: |
           pinned="$(sed -n '1p' customNetHttp/UPSTREAM | tr -d '\r')"
-          curl -fsS --retry 3 'https://go.dev/dl/?mode=json&include=all' > releases.json
-          python3 - "$pinned" releases.json <<'EOF'
+          python3 - "$pinned" releases.json <<'EOF' # The list that the step above downloaded
           import json, re, sys
           pinned, releases = sys.argv[1], json.load(open(sys.argv[2]))
           def series(version):
@@ -53,7 +53,7 @@ jobs:
           supported = stable[-2:]
           names = ", ".join("go%d.%d" % s for s in supported)
           if series(pinned) not in supported:
-              sys.exit('%s is of a series that Go no longer fixes (it fixes %s): move customNetHttp to one of them (customNetHttp/PATCHES.md, "Updating to another Go version")' % (pinned, names))
+              sys.exit('::error::%s is of a series that Go no longer fixes (it fixes %s): move customNetHttp to one of them (customNetHttp/PATCHES.md, "Updating to another Go version")' % (pinned, names))
           print("%s is of a series that Go still fixes (%s)" % (pinned, names))
           if series(pinned) == supported[0]:
               # Fixed until the next series comes out: a warning ahead, as moving the fork takes time
@@ -75,25 +75,26 @@ jobs:
         working-directory: dx
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$channel" --profile minimal
+          bash ../.github/annotate.sh rustup toolchain install "$channel" --profile minimal
       - name: cargo deny check advisories
         working-directory: dx
         # The version of cargo-deny that the advisories were last checked with by hand; a newer one, when it is needed
         # to read the database, is put here.
         run: |
-          cargo install cargo-deny --locked --version 0.20.2
-          cargo deny check advisories
+          bash ../.github/annotate.sh cargo install cargo-deny --locked --version 0.20.2
+          bash ../.github/annotate.sh cargo deny check advisories
       - name: Newer mlua and luajit-src
         working-directory: dx
         shell: bash # With pipefail: a cargo that fails isn't hidden by the tee after it
         run: |
-          cargo update --dry-run --verbose 2>&1 | tee update.txt
+          bash ../.github/annotate.sh cargo update --dry-run --verbose | tee update.txt
           if grep -E 'Updating (mlua|mlua-sys|luajit-src) ' update.txt; then
             echo "::warning::Newer versions of mlua or LuaJIT for dx/: update dx/Cargo.lock (cargo update) and run its tests"
           fi
           for crate in mlua luajit-src; do
             locked="$(cargo pkgid "$crate" | sed 's/.*[@#]//')"
-            latest="$(cargo search "$crate" --limit 1 | sed -n 's/^'"$crate"' = "\([^"]*\)".*/\1/p')"
+            bash ../.github/annotate.sh cargo search "$crate" --limit 1 | tee search.txt
+            latest="$(sed -n 's/^'"$crate"' = "\([^"]*\)".*/\1/p' search.txt)"
             echo "$crate: $locked in Cargo.lock, $latest the latest"
             if [ -n "$latest" ] && [ "$latest" != "$locked" ]; then
               echo "::warning::$crate $latest is out, and dx/Cargo.lock has $locked"
@@ -117,8 +118,8 @@ jobs:
           cache: false
       - name: govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          govulncheck ./...
+          bash .github/annotate.sh go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          bash .github/annotate.sh govulncheck ./...
       - name: govulncheck of the Go packages that customNetHttp is made from
         # A program that uses the originals as Turbo uses its copies (the server of net/http with TLS and HTTP/2,
         # net/http/cgi and mime/multipart), with the Go of UPSTREAM: what govulncheck finds in them, the fork has.
@@ -146,4 +147,4 @@ jobs:
           	_ = http.ListenAndServeTLS(":443", "fullchain.pem", "privkey.pem", nil)
           }
           EOF
-          govulncheck -scan package ./...
+          bash "$GITHUB_WORKSPACE/.github/annotate.sh" govulncheck -scan package ./...

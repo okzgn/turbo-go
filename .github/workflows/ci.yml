@@ -2,8 +2,9 @@
 # pull request. Fuzzing runs 15 s per target in three parallel shards (about four minutes); the full fuzzing
 # (1 min per target) and the upgrade test are run by hand before a release, as the README says. The jobs of macOS
 # are in macos.yml, which says why.
-# What runs tests does it through annotate.sh, which says what failed in an annotation of the run: the log of a job can
-# only be read with a session of GitHub.
+# What fails is said in an annotation of the run, as the log of a job can only be read with a session of GitHub: by
+# annotate.sh, through which the checks and the downloads of their tools run, and by GitHub itself where a line of the
+# log starts with the file and the line of the code (setup-go has it read them): so are the warnings of staticcheck.
 # The actions are pinned by commit, with their tag in a comment, and setup-go caches nothing: a tag can be
 # moved, and a cache filled by another branch's run could change what a run builds.
 name: CI
@@ -39,10 +40,10 @@ jobs:
         run: |
           lost="$(git ls-files -s release.sh 'deploy/*.sh' | awk '$1 != "100755" {print $4}')"
           if [ -n "$lost" ]; then
-            echo "Not executable in the repository (git update-index --chmod=+x):"; echo "$lost"; exit 1
+            echo "::error title=Not executable in the repository (git update-index --chmod=+x)::"$lost; exit 1
           fi
       - name: What fails through annotate.sh, fails and is told
-        # Every test of the CI runs through it: if it lost their exit code, they would all be green.
+        # Nearly every check of the CI runs through it: if it lost their exit code, they would all be green.
         run: |
           status=0
           bash .github/annotate.sh sh -c 'echo "--- FAIL: TestX (0.00s)"; exit 3' > told.txt || status=$?
@@ -69,21 +70,21 @@ jobs:
         run: |
           unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
-            echo "Not formatted with gofmt:"; echo "$unformatted"; exit 1
+            echo "::error title=Not formatted with gofmt::"$unformatted; exit 1
           fi
       - name: go vet
         # Also as Windows builds it: its own files (server/a.turbo.y.tempfile.windows.go, customNetHttp/0.turbo.cgi_windows.go)
         # are otherwise only compiled here.
         run: |
-          go vet ./...
-          GOOS=windows go vet ./...
+          bash .github/annotate.sh go vet ./...
+          bash .github/annotate.sh env GOOS=windows go vet ./...
       - name: customNetHttp = Go of UPSTREAM + the patches
-        run: go run ./customNetHttp/regenerate -check
+        run: bash .github/annotate.sh go run ./customNetHttp/regenerate -check
       - name: staticcheck
         # The generated files of customNetHttp are Go's own code plus the patches (checked by the step above):
         # they are not analyzed.
         run: |
-          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          bash .github/annotate.sh go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           # Exit code 0: no warnings; 1: warnings (as JSON). Anything else, or a 1 with no output, means the
           # analysis did not finish. Once as Linux builds the code and once as Windows does (its own files).
           for goos in linux windows; do
@@ -92,7 +93,7 @@ jobs:
             status=$?
             set -e
             if [ "$status" -gt 1 ] || { [ "$status" -eq 1 ] && [ ! -s staticcheck.json ]; }; then
-              echo "staticcheck did not finish the analysis of $goos (exit code $status)"; exit 1
+              echo "::error::staticcheck did not finish the analysis of $goos (exit code $status)"; exit 1
             fi
             jq -r 'select(.location.file | test("/customNetHttp/[1-9a-z][^/]*\\.go$") | not)
                    | "\(.location.file):\(.location.line):\(.location.column): \(.message) (\(.code))"' staticcheck.json > warnings.txt
@@ -100,15 +101,15 @@ jobs:
           done
       - name: govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          govulncheck ./...
+          bash .github/annotate.sh go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          bash .github/annotate.sh govulncheck ./...
       - name: gosec (the program, the package server and the expressions)
         # Not customNetHttp: gosec can't load it (it merges packages of Go whose import comments differ), and its own
         # files (0.turbo.*.go) are checked by go vet and staticcheck above, as the rest of the fork.
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
-          gosec . ./server ./internal/expr
-          GOOS=windows gosec . ./server ./internal/expr # With the files of Windows
+          bash .github/annotate.sh go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          bash .github/annotate.sh gosec . ./server ./internal/expr
+          bash .github/annotate.sh env GOOS=windows gosec . ./server ./internal/expr # With the files of Windows
 
   tests:
     name: Tests (Linux)
@@ -209,14 +210,14 @@ jobs:
         working-directory: dx
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          bash ../.github/annotate.sh rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
           rustc --version
       - name: Format and clippy
         if: runner.os == 'Linux'
         working-directory: dx
         run: |
-          cargo fmt --all -- --check
-          cargo clippy --locked --all-targets -- -D warnings
+          bash ../.github/annotate.sh cargo fmt --all -- --check
+          bash ../.github/annotate.sh cargo clippy --locked --all-targets -- -D warnings
       # On Windows, LuaJIT's build runs a program of its own (minilua) by its name from the folder it is in, which
       # NoDefaultCurrentDirectoryInExePath forbids: taken out for cargo, where the image sets it.
       - name: cargo test
@@ -224,7 +225,7 @@ jobs:
         run: bash ../.github/annotate.sh env -u NoDefaultCurrentDirectoryInExePath cargo test --locked
       - name: cargo build --release
         working-directory: dx
-        run: env -u NoDefaultCurrentDirectoryInExePath cargo build --locked --release
+        run: bash ../.github/annotate.sh env -u NoDefaultCurrentDirectoryInExePath cargo build --locked --release
       - id: go
         shell: bash
         run: echo "version=$(sed -n '1s/^go//p' customNetHttp/UPSTREAM)" >> "$GITHUB_OUTPUT"
@@ -262,8 +263,8 @@ jobs:
       - name: cargo +1.88 build
         working-directory: dx
         run: |
-          rustup toolchain install 1.88 --profile minimal
-          cargo +1.88 build --locked
+          bash ../.github/annotate.sh rustup toolchain install 1.88 --profile minimal
+          bash ../.github/annotate.sh cargo +1.88 build --locked
 
   real-ports:
     name: Real ports 80 and 443 (Linux)
@@ -282,7 +283,7 @@ jobs:
       - name: Build
         env:
           CGO_ENABLED: "0"
-        run: go build -trimpath -o "$RUNNER_TEMP/turbo" .
+        run: bash .github/annotate.sh go build -trimpath -o "$RUNNER_TEMP/turbo" .
       - name: deploy/real-ports-test.sh
         # Hosted runners have sudo without a password (for unshare and setcap). The test has a network of its own, with
         # only localhost: some runners have a program of GitHub's on 127.0.0.2:443 (actions/runner-images#15496), and
@@ -308,8 +309,8 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          go build -trimpath -o "$RUNNER_TEMP/turbo" .
-          go build -trimpath -o "$RUNNER_TEMP/dxecho" ./internal/testtools/dxecho
+          bash .github/annotate.sh go build -trimpath -o "$RUNNER_TEMP/turbo" .
+          bash .github/annotate.sh go build -trimpath -o "$RUNNER_TEMP/dxecho" ./internal/testtools/dxecho
       - name: deploy/systemd-test.sh
         # Hosted runners have systemd as PID 1 and sudo without a password: the script installs the unit as its comments
         # say, checks it and removes it all. With DXECHO, a worker of the mode dx too. In a network of its own, as the
@@ -382,4 +383,4 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-        run: go build -trimpath -o /dev/null .
+        run: bash .github/annotate.sh go build -trimpath -o /dev/null .

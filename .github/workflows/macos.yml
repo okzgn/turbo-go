@@ -3,7 +3,7 @@
 # (github.com/orgs/community/discussions/211885): it cancels a job that gets none in 15 minutes, before its first step,
 # and gives its whole run as failed, which continue-on-error doesn't avoid. In ci.yml, that hid what the other jobs
 # said. A run of this workflow with a job cancelled like that says nothing of Turbo: run it again at another time.
-# The actions are pinned by commit and nothing is cached, and the tests run through annotate.sh, as in ci.yml.
+# The actions are pinned by commit and nothing is cached, and the checks run through annotate.sh, as in ci.yml.
 name: macOS
 
 on:
@@ -64,14 +64,14 @@ jobs:
         working-directory: dx
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          bash ../.github/annotate.sh rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
           rustc --version
       - name: cargo test
         working-directory: dx
         run: bash ../.github/annotate.sh cargo test --locked
       - name: cargo build --release
         working-directory: dx
-        run: cargo build --locked --release
+        run: bash ../.github/annotate.sh cargo build --locked --release
       - id: go
         run: echo "version=$(sed -n '1s/^go//p' customNetHttp/UPSTREAM)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
