@@ -3,7 +3,7 @@
 # (github.com/orgs/community/discussions/211885): it cancels a job that gets none in 15 minutes, before its first step,
 # and gives its whole run as failed, which continue-on-error doesn't avoid. In ci.yml, that hid what the other jobs
 # said. A run of this workflow with a job cancelled like that says nothing of Turbo: run it again at another time.
-# The actions are pinned by commit and nothing is cached, as in ci.yml.
+# The actions are pinned by commit and nothing is cached, and the tests run through annotate.sh, as in ci.yml.
 name: macOS
 
 on:
@@ -34,17 +34,8 @@ jobs:
         with:
           go-version: ${{ steps.go.outputs.version }}
           cache: false
-      # What fails is said in an annotation too: the log can only be read with a session of GitHub
       - name: go test
-        shell: bash
-        run: |
-          status=0
-          go test -count=1 -timeout 30m ./... 2>&1 | tee test.log || status=$?
-          if [ "$status" != 0 ]; then
-            failed="$({ grep -A 3 -E '^--- FAIL|^panic: |DATA RACE' test.log || true; } | head -n 40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
-            echo "::error title=What failed::${failed:-see the log}"
-          fi
-          exit "$status"
+        run: bash .github/annotate.sh go test -count=1 -timeout 30m ./...
       # Which names are the same one is for the disk to say (server/a.turbo.main.lookalikes.go), and each kind has its
       # rules: the run says, in a notice, those that the disk of a Mac opens
       - name: The names that this disk takes for the same one
@@ -77,7 +68,7 @@ jobs:
           rustc --version
       - name: cargo test
         working-directory: dx
-        run: cargo test --locked
+        run: bash ../.github/annotate.sh cargo test --locked
       - name: cargo build --release
         working-directory: dx
         run: cargo build --locked --release
@@ -92,11 +83,11 @@ jobs:
           program="$PWD/dx/target/release/dx-lua"
           "$program" --version
           status=0
-          TURBO_DX_LUA="$program" go test -count=1 -run 'TestDXLua' -v ./server 2>&1 | tee dx.log || status=$?
-          if grep -q -- '--- SKIP' dx.log; then echo "A test was skipped: dx-lua wasn't found"; exit 1; fi
+          TURBO_DX_LUA="$program" bash .github/annotate.sh go test -count=1 -run 'TestDXLua' -v ./server 2>&1 | tee dx.log || status=$?
+          if grep -q -- '--- SKIP' dx.log; then echo "::error::A test was skipped: dx-lua wasn't found"; exit 1; fi
           expected="$(go test -list '^TestDXLua' ./server | grep -c '^TestDXLua' || true)"
           passed="$(grep -c '^--- PASS: TestDXLua' dx.log || true)"
           if [ "$expected" = 0 ] || [ "$passed" != "$expected" ]; then
-            echo "$passed of the $expected tests TestDXLua passed"; exit 1
+            echo "::error::$passed of the $expected tests TestDXLua passed"; exit 1
           fi
           exit "$status"

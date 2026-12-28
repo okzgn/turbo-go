@@ -2,6 +2,8 @@
 # pull request. Fuzzing runs 15 s per target in three parallel shards (about four minutes); the full fuzzing
 # (1 min per target) and the upgrade test are run by hand before a release, as the README says. The jobs of macOS
 # are in macos.yml, which says why.
+# What runs tests does it through annotate.sh, which says what failed in an annotation of the run: the log of a job can
+# only be read with a session of GitHub.
 # The actions are pinned by commit, with their tag in a comment, and setup-go caches nothing: a tag can be
 # moved, and a cache filled by another branch's run could change what a run builds.
 name: CI
@@ -38,6 +40,14 @@ jobs:
           lost="$(git ls-files -s release.sh 'deploy/*.sh' | awk '$1 != "100755" {print $4}')"
           if [ -n "$lost" ]; then
             echo "Not executable in the repository (git update-index --chmod=+x):"; echo "$lost"; exit 1
+          fi
+      - name: What fails through annotate.sh, fails and is told
+        # Every test of the CI runs through it: if it lost their exit code, they would all be green.
+        run: |
+          status=0
+          bash .github/annotate.sh sh -c 'echo "--- FAIL: TestX (0.00s)"; exit 3' > told.txt || status=$?
+          if [ "$status" != 3 ] || ! grep -q '^::error title=.*TestX::' told.txt; then
+            echo "::error::annotate.sh ended with $status instead of 3, or told nothing"; exit 1
           fi
 
   analysis:
@@ -115,10 +125,10 @@ jobs:
           go-version: ${{ steps.go.outputs.version }}
           cache: false
       - name: go test
-        run: go test -count=1 -timeout 30m ./...
+        run: bash .github/annotate.sh go test -count=1 -timeout 30m ./...
       - name: Benchmarks, once
         # So that they keep building and running; their times aren't compared here.
-        run: go test -run '^$' -bench . -benchtime 1x ./...
+        run: bash .github/annotate.sh go test -run '^$' -bench . -benchtime 1x ./...
 
   tests-shuffled:
     name: Tests in a random order (Linux)
@@ -136,7 +146,7 @@ jobs:
           cache: false
       - name: go test -shuffle=on
         # A test that depends on another one's leftovers fails here; the seed it prints repeats the order.
-        run: go test -count=1 -shuffle=on -timeout 30m ./...
+        run: bash .github/annotate.sh go test -count=1 -shuffle=on -timeout 30m ./...
 
   race:
     name: Tests with the race detector (Linux)
@@ -154,7 +164,7 @@ jobs:
           cache: false
       - name: go test -race
         # About ten minutes on twelve CPUs; more on a hosted runner.
-        run: go test -race -count=1 -timeout 60m ./...
+        run: bash .github/annotate.sh go test -race -count=1 -timeout 60m ./...
 
   tests-windows:
     name: Tests (Windows)
@@ -173,7 +183,7 @@ jobs:
           cache: false
       - name: go test
         shell: bash
-        run: go test -count=1 -timeout 30m ./...
+        run: bash .github/annotate.sh go test -count=1 -timeout 30m ./...
 
   dx:
     # The workers of the mode dx (dx/, in Rust): format and clippy, their tests, and Turbo's tests with the dx-lua just
@@ -211,7 +221,7 @@ jobs:
       # NoDefaultCurrentDirectoryInExePath forbids: taken out for cargo, where the image sets it.
       - name: cargo test
         working-directory: dx
-        run: env -u NoDefaultCurrentDirectoryInExePath cargo test --locked
+        run: bash ../.github/annotate.sh env -u NoDefaultCurrentDirectoryInExePath cargo test --locked
       - name: cargo build --release
         working-directory: dx
         run: env -u NoDefaultCurrentDirectoryInExePath cargo build --locked --release
@@ -232,12 +242,12 @@ jobs:
           [ -f "$program.exe" ] && program="$program.exe"
           "$program" --version
           status=0 # The shell ends at a command that fails (-e, and pipefail): its messages below are still written
-          TURBO_DX_LUA="$program" go test -count=1 -run 'TestDXLua' -v ./server 2>&1 | tee dx.log || status=$?
-          if grep -q -- '--- SKIP' dx.log; then echo "A test was skipped: dx-lua wasn't found"; exit 1; fi
+          TURBO_DX_LUA="$program" bash .github/annotate.sh go test -count=1 -run 'TestDXLua' -v ./server 2>&1 | tee dx.log || status=$?
+          if grep -q -- '--- SKIP' dx.log; then echo "::error::A test was skipped: dx-lua wasn't found"; exit 1; fi
           expected="$(go test -list '^TestDXLua' ./server | grep -c '^TestDXLua' || true)"
           passed="$(grep -c '^--- PASS: TestDXLua' dx.log || true)"
           if [ "$expected" = 0 ] || [ "$passed" != "$expected" ]; then
-            echo "$passed of the $expected tests TestDXLua passed"; exit 1
+            echo "::error::$passed of the $expected tests TestDXLua passed"; exit 1
           fi
           exit "$status"
 
@@ -278,7 +288,7 @@ jobs:
         # only localhost: some runners have a program of GitHub's on 127.0.0.2:443 (actions/runner-images#15496), and
         # nothing else can listen on the port 443 of every address there.
         run: |
-          sudo unshare --net bash -c 'ip link set lo up && exec sudo -u "$SUDO_USER" env TURBO_BIN="$1" bash deploy/real-ports-test.sh' _ "$RUNNER_TEMP/turbo"
+          bash .github/annotate.sh sudo unshare --net bash -c 'ip link set lo up && exec sudo -u "$SUDO_USER" env TURBO_BIN="$1" bash deploy/real-ports-test.sh' _ "$RUNNER_TEMP/turbo"
 
   systemd:
     name: Reference systemd unit (Linux)
@@ -305,7 +315,7 @@ jobs:
         # say, checks it and removes it all. With DXECHO, a worker of the mode dx too. In a network of its own, as the
         # job real-ports.
         run: |
-          sudo DXECHO="$RUNNER_TEMP/dxecho" unshare --net bash -c 'ip link set lo up && exec bash deploy/systemd-test.sh "$1"' _ "$RUNNER_TEMP/turbo"
+          bash .github/annotate.sh sudo DXECHO="$RUNNER_TEMP/dxecho" unshare --net bash -c 'ip link set lo up && exec bash deploy/systemd-test.sh "$1"' _ "$RUNNER_TEMP/turbo"
       - name: Journal of the unit
         if: failure()
         run: sudo journalctl -u turbo --no-pager -n 200 || true
@@ -334,7 +344,7 @@ jobs:
         run: |
           for entry in $(for dir in server internal/expr; do grep -ho '^func Fuzz[A-Za-z0-9_]*' $dir/*_test.go | cut -c6- | sed "s|^|$dir:|"; done | sort | awk -v n=3 -v i=${{ matrix.shard }} 'NR % n == i'); do
             echo "== $entry"
-            go test -run '^$' -fuzz "^${entry#*:}\$" -fuzztime 15s -timeout 10m "./${entry%%:*}"
+            bash .github/annotate.sh go test -run '^$' -fuzz "^${entry#*:}\$" -fuzztime 15s -timeout 10m "./${entry%%:*}"
           done
       - name: Failing inputs
         if: failure()
