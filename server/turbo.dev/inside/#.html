@@ -355,7 +355,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	function renderSitesList(container, sitesMap, siteKey, settings){
 		for(siteKey in sitesMap){
 			if(isReservedKey(siteKey)){ continue; }
-		// A domain whose root is kept without its @ has no settings
+			// A domain whose root is kept without its @ has no settings
 			settings = sitesMap[siteKey][CONFIG_KEYS.SITE_CONFIG], createSiteEntry(container, siteKey, sitesMap[siteKey], !!settings && settings['S'] != null && settings['S'] != '0');
 		}
 	}
@@ -1556,7 +1556,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		if(this.attributeName == 'data-ok' && a.dataset.ok){
 			if(a.dataset.ok.length > 50 || self.scrollY != 0){ a.dataset.largeOk = ''; }
 			clearTimeout(statusMessageEl.T), (delete a.dataset.error), a.innerText = a.dataset.ok;
-		// What an upload left out stays on the screen until it is closed
+			// What an upload left out stays on the screen until it is closed
 			if(/ Discarded: /.test(a.dataset.ok)){ return; }
 			statusMessageEl.T = setTimeout(function(){ a.onclick(), (delete a.dataset.largeOk); }, 7890);
 		}

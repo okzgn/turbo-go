@@ -51,7 +51,7 @@ jobs:
               sys.exit('::error::%s is of a series that Go no longer fixes (it fixes %s): move customNetHttp to one of them (customNetHttp/PATCHES.md, "Updating to another Go version")' % (pinned, names))
           print("%s is of a series that Go still fixes (%s)" % (pinned, names))
           if series(pinned) == supported[0]:
- # A warning ahead: moving the fork takes time
+              # A warning ahead: moving the fork takes time
               print('::warning::%s is of the older series that Go fixes: it gets no fixes once the next one is out. Plan the move of customNetHttp to go%d.%d (customNetHttp/PATCHES.md, "Updating to another Go version")' % (pinned, *supported[1]))
           EOF
 
