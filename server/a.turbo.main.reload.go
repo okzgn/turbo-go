@@ -320,19 +320,16 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		return configErr
 	}
 
-	kept := keptSiteNames()
-	var configs []map[string]map[string]interface{} // The turbo.config that applies, whose domains Turbo knows
+	var known map[diskSite]bool // For scanDiskSites
 	switch {
-	case readConfig && configErr == nil:
-		configs = append(configs, config.raw)
+	case readConfig && configErr == nil && config.raw != nil:
+		known = sitesOfConfig(config.raw)
 	case carried:
-		configs = append(configs, options.carried.raw)
+		known = sitesOfConfig(options.carried.raw)
+	case !following: // Those of the directory left aren't in the one it follows to
+		known = sitesInUse()
 	}
-	known := knownSiteDomains(kept, following, configs...)
-	if following { // Those of the directory left: none of them is in this one
-		kept = nil
-	}
-	diskSites, mixedCase := scanDiskSites(baseDir, dirEntries, kept, known)
+	diskSites, mixedCase := scanDiskSites(baseDir, dirEntries, known)
 	folds, foldsKnown := probeNameFoldingKnown(baseDir, diskSites)
 	var restoring map[diskSite]map[string]interface{}
 	if !following {
@@ -802,14 +799,18 @@ type diskSite struct {
 }
 
 // scanDiskSites lists the site folders of baseDir that have a public folder (@) that can be listed, the ones a reload
-// activates. A folder whose name has capital letters isn't a site's, as no host has them. On a file system that
-// ignores case (Windows, macOS), though, the folder of a site kept without its folder (kept, from keptSiteNames) that
-// comes back with other capitals is that site's, and brings it back; the other site folders with capitals are listed
-// in mixedCase, to be logged once. The subdomains of a domain whose own @ isn't there, or can't be listed, are looked
-// at only for the domains that Turbo knows (known, from knownSiteDomains): any folder of the sites directory, a copy
-// of one ("backup/example.com/@") among them, became a host with the defaults, its scripts served as text. It reads
-// the disk, so it runs without the global lock.
-func scanDiskSites(baseDir string, dirEntries []os.DirEntry, kept map[string]map[string]bool, known map[string]bool) (found []diskSite, mixedCase []string) {
+// activates. known are the sites that Turbo knows: those of the turbo.config that the reload applies (sitesOfConfig), as
+// at a start, or without one those in use (sitesInUse). Only for them:
+//   - The subdomains of a domain whose own @ isn't there, or can't be listed, are looked at. Any folder of the sites
+//     directory, a copy of one ("backup/example.com/@") among them, became a host with the defaults, its scripts served
+//     as text; and so did, until the next start, the subdomains of such a domain taken out of turbo.config, as those in
+//     use counted then too.
+//   - On a file system that ignores case (Windows, macOS), a folder is the site's whatever its capitals, and brings back
+//     the one kept without it. The other site folders with capitals, which no host has, are listed in mixedCase, to be
+//     logged once.
+//
+// It reads the disk, so it runs without the global lock.
+func scanDiskSites(baseDir string, dirEntries []os.DirEntry, known map[diskSite]bool) (found []diskSite, mixedCase []string) {
 	for _, entry := range dirEntries { // This is used when input is like: #.domain.com
 		entryName := entry.Name()
 		if entryName == panelCertDirName { // Never a site: nothing of it is served
@@ -817,11 +818,10 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, kept map[string]map
 		}
 		wildcardName := putWildcards(entryName)
 		if lower := strings.ToLower(wildcardName); lower != wildcardName {
-			if hostValid, _ := hostOk(lower, false); !hostValid || !publicFolderThere(baseDir+entryName) {
-				continue // Not a site's folder
-			}
-			if len(kept[lower]) == 0 || !sameFolder(baseDir+entryName, baseDir+changeWildcards(lower)) {
-				mixedCase = append(mixedCase, entryName)
+			if !known[diskSite{lower, ""}] || !sameFolder(baseDir+entryName, baseDir+changeWildcards(lower)) {
+				if hostValid, _ := hostOk(lower, false); hostValid && publicFolderThere(baseDir+entryName) { // A site's folder
+					mixedCase = append(mixedCase, entryName)
+				}
 				continue
 			}
 			wildcardName = lower
@@ -830,7 +830,7 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, kept map[string]map
 			continue
 		}
 		rootReadable := publicFolderReadable(baseDir + entryName)
-		if !rootReadable && !known[wildcardName] {
+		if !rootReadable && !known[diskSite{wildcardName, ""}] {
 			continue
 		}
 		subdirEntries, err := os.ReadDir(baseDir + entryName)
@@ -844,11 +844,10 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, kept map[string]map
 			subFolder := baseDir + entryName + "/" + subEntry.Name()
 			subWildcardName := putWildcards(subEntry.Name())
 			if lower := strings.ToLower(subWildcardName); lower != subWildcardName {
-				if hostValid, _ := hostOk(lower+"."+changeWildcards(wildcardName, "x"), false); !hostValid || !publicFolderThere(subFolder) {
-					continue
-				}
-				if !kept[wildcardName][lower] || !sameFolder(subFolder, baseDir+entryName+"/"+changeWildcards(lower)) {
-					mixedCase = append(mixedCase, entryName+"/"+subEntry.Name())
+				if !known[diskSite{wildcardName, lower}] || !sameFolder(subFolder, baseDir+entryName+"/"+changeWildcards(lower)) {
+					if hostValid, _ := hostOk(lower+"."+changeWildcards(wildcardName, "x"), false); hostValid && publicFolderThere(subFolder) {
+						mixedCase = append(mixedCase, entryName+"/"+subEntry.Name())
+					}
 					continue
 				}
 				subWildcardName = lower
@@ -891,41 +890,32 @@ func sameFolder(a string, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
-// knownSiteDomains are the domains whose folder scanDiskSites looks into without a readable @ of their own: those of
-// the sites active or kept without their folder (kept), unless the reload follows to another directory, which has none
-// of them, and those of the turbo.config that applies (configs).
-func knownSiteDomains(kept map[string]map[string]bool, following bool, configs ...map[string]map[string]interface{}) map[string]bool {
-	known := make(map[string]bool)
-	if !following {
-		for domain := range kept {
-			known[domain] = true
-		}
-		withReadLock(func() {
-			for domain := range sitesMap {
-				known[domain] = true
-			}
-		})
-	}
-	for _, raw := range configs {
-		for domain := range raw {
-			known[domain] = true
-		}
-	}
+// sitesInUse are the sites active or kept without their folder (dormantSites), as scanDiskSites knows them.
+func sitesInUse() map[diskSite]bool {
+	known := make(map[diskSite]bool)
+	withReadLock(func() {
+		addKnownSites(known, sitesMap)
+		addKnownSites(known, dormantSites)
+	})
 	return known
 }
 
-// keptSiteNames are the names of the sites kept without their folder (dormantSites), for scanDiskSites.
-func keptSiteNames() map[string]map[string]bool {
-	kept := make(map[string]map[string]bool)
-	withReadLock(func() {
-		for domain, subdomains := range dormantSites {
-			kept[domain] = make(map[string]bool, len(subdomains))
-			for subdomain := range subdomains {
-				kept[domain][subdomain] = true
-			}
+// sitesOfConfig are the sites that a turbo.config names, as scanDiskSites knows them.
+func sitesOfConfig(raw map[string]map[string]interface{}) map[diskSite]bool {
+	known := make(map[diskSite]bool)
+	addKnownSites(known, raw)
+	return known
+}
+
+// addKnownSites adds to known the sites of one of the maps that have them by domain and subdomain. A domain is known
+// also when only its subdomains are there: the folder is theirs.
+func addKnownSites[Site any](known map[diskSite]bool, sites map[string]map[string]Site) {
+	for domain, subdomains := range sites {
+		known[diskSite{domain, ""}] = true
+		for subdomain := range subdomains {
+			known[diskSite{domain, subdomain}] = true
 		}
-	})
-	return kept
+	}
 }
 
 // warnMixedCaseLocked logs, once each, the site folders with capital letters that scanDiskSites found: no site is

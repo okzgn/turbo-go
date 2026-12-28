@@ -807,12 +807,12 @@ func TestR255_B20_ResponsesReplacedAtOnce(t *testing.T) {
 }
 
 // B20: whatever is taken out of turbo.config, a reload leaves what a start with that file has: each site, list, entry
-// and setting, one by one, over a configuration with all of them. The credentials are the exception (see below). Every
-// site has its own folder: the subdomains of one without it are looked for while Turbo knows it (knownSiteDomains).
+// and setting, one by one, over a configuration with all of them. The credentials are the exception (see below). The
+// domain c.test has no @ of its own (I25).
 func TestR255_B20_AReloadLeavesWhatAStartHas(t *testing.T) {
 	r255QuickPasswords(t)
 	dir := initForTest(t)
-	for _, site := range []string{"a.test/@", "b.test/@", "b.test/sub/@"} {
+	for _, site := range []string{"a.test/@", "b.test/@", "b.test/sub/@", "c.test/sub/@"} {
 		if err := os.MkdirAll(dir+site, 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -821,6 +821,7 @@ func TestR255_B20_AReloadLeavesWhatAStartHas(t *testing.T) {
 		"localhost":{"":{"!":{"R":"1","E":"a%40example.com","A":"dns-one","Z":"1"},"=":{"/r":"/x"},"$":{"x":"text/x"},".":{"X-A":"1"},"?":{"cgi":` + jsonString(toolPath("cgiecho")) + `},"-":{"a.htm":"1","index.html":"2"},"&":{"one.example":""}}},
 		"a.test":{"":{".":{"X-B":"2"}}},
 		"b.test":{"sub":{"=":{"/s":"https://example.org/"},"-":{"index.html":"1"}}},
+		"c.test":{"sub":{".":{"X-C":"3"}}},
 		"@":{"203.0.113.7":"4102444800","2001:db8::1":"4102444801"},
 		"#":{"0":"Mine","404":"Not here"},
 		"_":{"!":"-1-"},
