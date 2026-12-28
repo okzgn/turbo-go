@@ -12,10 +12,10 @@ import (
 	"testing"
 )
 
-// r255KnownConfig is a turbo.config with the sites given, where RUN is a section that runs their scripts.
+// r255KnownConfig is a turbo.config with the sites given, where the value RUN is a section that runs their scripts.
 func r255KnownConfig(sites string) string {
-	if sites != "" {
-		sites = "," + strings.ReplaceAll(sites, "RUN", `{"?":{"cgi":`+jsonString(toolPath("cgiecho"))+`}}`)
+	if sites != "" { // Only a value: the path of a temporary folder may have RUN too (RUNNER~1, on GitHub's Windows)
+		sites = "," + strings.ReplaceAll(sites, `":RUN`, `":{"?":{"cgi":`+jsonString(toolPath("cgiecho"))+`}}`)
 	}
 	return `{"^":{"v":"2"}` + sites + `}`
 }
