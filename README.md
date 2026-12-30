@@ -6,6 +6,8 @@
 ![Go Version](https://img.shields.io/github/go-mod/go-version/okzgn/turbo-go)
 ![Status](https://img.shields.io/badge/Status-Stable-green)
 
+**English** | [Español](README.es.md)
+
 A cross-platform HTTP web server with a real-time, visual management interface, in a single binary.
 
 ![Turbo GUI](turbo.gui.png)

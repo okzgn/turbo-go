@@ -797,7 +797,7 @@ El cuerpo de un 200 o de un 400 es un mensaje para mostrar al usuario, salvo en 
 
 ## Licencia
 
-Turbo está bajo la GNU AGPL v3 o una licencia comercial, y `customNetHttp`, una copia modificada del `net/http` de Go, bajo la licencia BSD de 3 cláusulas. Véase el [README](./README.md#license).
+Turbo está bajo la GNU AGPL v3 o una licencia comercial, y `customNetHttp`, una copia modificada del `net/http` de Go, bajo la licencia BSD de 3 cláusulas. Véase el [README](./README.es.md#licencia).
 
 Copyright (C) 2026 [OKZGN](https://okzgn.com)
 
