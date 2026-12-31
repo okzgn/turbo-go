@@ -677,6 +677,14 @@ func readOrder(folder string) string {
 	return `icacls "` + strings.TrimSuffix(filepath.FromSlash(folder), `\`) + `" /grant "*` + usersID.String() + `:(OI)(CI)RX"`
 }
 
+// orderToReach is the order that lets the web process, and the users of the sites, run a program.
+func orderToReach(executable string) string {
+	if rootProcess == nil {
+		return ""
+	}
+	return ". To let it, and the users of the sites, as administrator: " + readOrder(filepath.Dir(executable))
+}
+
 // openProgramFolder lets every user read and run what a folder next to the sites has, with the program of a
 // preprocessor that a site uses: only those of a folder that isn't of a site, nor of Turbo.
 func (server *rootServer) openProgramFolder(program string) bool {
@@ -892,7 +900,7 @@ func processOwners() (map[uint32]securityID, error) {
 
 // endProcessesOf ends the programs that an account runs. One may be starting others: it looks several times.
 func endProcessesOf(id securityID) error {
-	for range 5 {
+	for range 50 {
 		owners, err := processOwners()
 		if err != nil {
 			return err

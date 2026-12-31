@@ -77,4 +77,6 @@ func sitesDirChanged() {}
 
 func giveUnreadable(string) {}
 
+func orderToReach(string) string { return "" }
+
 func sitesDirWithoutUsers(string) string { return "" }

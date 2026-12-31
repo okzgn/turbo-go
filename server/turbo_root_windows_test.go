@@ -63,7 +63,7 @@ var userToken = sync.OnceValues(func() (syscall.Token, error) {
 		return 0, err
 	}
 	defer own.Close()
-	ok, _, err := lazySystemProc("advapi32.dll", "CreateRestrictedToken").Call(uintptr(own), forUser, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(&user)))
+	ok, _, err := procCreateRestrictedToken.Call(uintptr(own), forUser, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(&user)))
 	if ok == 0 {
 		return 0, err
 	}

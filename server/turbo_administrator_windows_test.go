@@ -140,7 +140,7 @@ func prepareSites(t *testing.T, config string, files map[string]string) *adminis
 		os.WriteFile(system.dir+"tools/"+tool+".exe", program, 0700)
 	}
 	os.MkdirAll(system.dir+"localhost/@", 0700)
-	config = strings.NewReplacer("{cgi}", `"?":{"cgi":"`+system.dir+`tools/cgiecho.exe"}`, "{dx}", `"?":{"dx":"dx>`+system.dir+`tools/dxecho.exe"}`).Replace(config)
+	config = `".":{"MHB":"20480"},` + strings.NewReplacer("{cgi}", `"?":{"cgi":"`+system.dir+`tools/cgiecho.exe"}`, "{dx}", `"?":{"dx":"dx>`+system.dir+`tools/dxecho.exe"}`).Replace(config)
 	os.WriteFile(system.dir+configFileName, []byte(`{"^":{"v":"2"},`+config+`}`), 0600)
 	return system
 }
@@ -281,6 +281,19 @@ func (system *administratorSystem) webProcess(t *testing.T) uint32 {
 	return found[0]
 }
 
+// killProcess ends a process as the task manager does: an administrator can, whoever it is of.
+func killProcess(t *testing.T, number uint32) {
+	t.Helper()
+	process, err := syscall.OpenProcess(syscall.PROCESS_TERMINATE, false, number)
+	if err == nil {
+		err = syscall.TerminateProcess(process, 1)
+		syscall.CloseHandle(process)
+	}
+	if err != nil {
+		t.Fatalf("the process %d can't be ended: %v", number, err)
+	}
+}
+
 // programOf is the path of the program of a process, "" if it has ended.
 func programOf(number uint32) string {
 	const queryLimited = 0x1000
@@ -309,7 +322,7 @@ func (system *administratorSystem) checkLog(t *testing.T) {
 func TestAdministratorSitesAreIsolated(t *testing.T) {
 	system := prepareSites(t, `"a.test":{"":{{cgi},"!":{"D":"uploads"}},"shop":{{cgi},"!":{"D":""}}},"b.test":{"":{{cgi},"!":{"D":""}}},"old.test":{"":{{cgi}}}`, map[string]string{
 		"a.test/@/secret": "of a", "a.test/@/uploads/before": "", "a.test/@/uploads/deep/before": "", "a.test/shop/@/secret": "of the shop", "b.test/@/secret": "of b", "old.test/@/secret": "of old", "old.test/@/folder/file": "", "a.test/privkey.pem": "a key",
-	}).start(t)
+	}).start(t, "PATH="+os.Getenv("PATH")+strings.Repeat(`;C:\nothing`, 1400))
 	dir := system.dir
 	names := map[string]string{}
 	for _, site := range []string{"a.test", "a.test/shop", "b.test", "old.test"} {
@@ -321,7 +334,7 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 	if names["a.test"] != names["a.test/shop"] || names["a.test"] == names["b.test"] || names["b.test"] == names["old.test"] || names["a.test"] == names["old.test"] {
 		t.Errorf("users: %v", names)
 	}
-	if rights := system.output(t, "a.test", "whoami.exe", "/priv"); strings.Count(rights, "Se") > 3 || strings.Contains(rights, "SeDebug") || strings.Contains(rights, "SeImpersonate") {
+	if rights := system.output(t, "a.test", "whoami.exe", "/priv"); strings.Count(rights, "Privilege ") != 1 || !strings.Contains(rights, "SeChangeNotifyPrivilege ") {
 		t.Errorf("the rights of a script:\n%s", rights)
 	}
 	web, root := system.webProcess(t), system.cmd.Process.Pid
@@ -360,17 +373,16 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 			t.Errorf("%s: %v %v %q", path, err, response, body)
 		}
 	}
-	request, _ := http.NewRequest("GET", system.base+"/x.cgi?env=HTTP_X_LONG", nil) // Variables too long for the function that starts a program with an account
+	request, _ := http.NewRequest("GET", system.base+"/x.cgi", nil) // With that PATH, variables too long for the function that starts a program with an account
 	request.Host = "a.test"
-	request.Header.Set("Cookie", strings.Repeat("c", 20_000))
-	request.Header.Set("X-Long", strings.Repeat("x", 20_000))
+	request.Header.Set("Cookie", strings.Repeat("c", 18_000))
 	if response, err := http.DefaultClient.Do(request); err != nil || response.StatusCode != 200 {
 		t.Errorf("a script with long variables: %v %v", response, err)
 	} else {
 		var body bytes.Buffer
 		body.ReadFrom(response.Body)
 		response.Body.Close()
-		if !strings.Contains(body.String(), "HTTP_COOKIE="+strings.Repeat("c", 20_000)+"\n") || !strings.Contains(body.String(), "HTTP_X_LONG="+strings.Repeat("x", 20_000)+"\n") {
+		if !strings.Contains(body.String(), "HTTP_COOKIE="+strings.Repeat("c", 18_000)+"\n") {
 			t.Errorf("a script with long variables: %.300s", body.String())
 		}
 	}
@@ -385,6 +397,9 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 	}
 	if err := logon(names["a.test"], "", 2); err == nil {
 		t.Error("the account of a site starts a session without a password")
+	}
+	if output := system.output(t, "a.test", "cscript.exe", "//?"); !strings.HasPrefix(output, "<nil>") { // It needs a desktop, as php-cgi does
+		t.Errorf("a program that needs a desktop: %q", output)
 	}
 	log := system.out.String()
 	if !strings.Contains(log, "Per-user isolation of sites and subdomains") || !strings.Contains(log, "user="+webName) || !strings.Contains(log, "it runs a copy") {
@@ -442,18 +457,29 @@ func TestAdministratorPanel(t *testing.T) {
 		t.Error("b.test still writes once it may not")
 	}
 
-	// A program that the users of the sites can't run, until an administrator lets them
+	// A program in a closed folder: the log says how to let the web process look at it, and the users of the sites run it
 	os.WriteFile(dir+"c.test/@/x.cgi", nil, 0600)
-	order := ""
-	for start := time.Now(); order == ""; time.Sleep(100 * time.Millisecond) {
-		if response, body, err := rawGet(system.base, "c.test", "/x.cgi"); err != nil || response.StatusCode == 200 {
-			t.Errorf("a program that a site can't run: %v %v %q", err, response, body)
-		}
-		order = regexp.MustCompile(`icacls "[^"]*\\away" /grant "[^"]+"`).FindString(strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(system.out.String()))
-		if order == "" && time.Since(start) > 10*time.Second {
-			t.Fatalf("the log doesn't say how to let the sites run a program:\n%s", system.out.String())
+	orderAfter := func(what string) (order string) {
+		t.Helper()
+		for start := time.Now(); ; time.Sleep(100 * time.Millisecond) {
+			if response, body, err := rawGet(system.base, "c.test", "/x.cgi"); err != nil || response.StatusCode == 200 {
+				t.Errorf("a program that a site can't run: %v %v %q", err, response, body)
+			}
+			_, log, found := strings.Cut(strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(system.out.String()), what)
+			if order = regexp.MustCompile(`icacls "[^"]*\\away" /grant "[^"]+"`).FindString(log); found && order != "" {
+				return order
+			}
+			if time.Since(start) > 10*time.Second {
+				t.Fatalf("the log doesn't say how to let the sites run a program (%q):\n%s", what, system.out.String())
+			}
 		}
 	}
+	orderAfter("can't look at the executable")
+	webName, _ := system.accountOf(t, "")
+	if output, err := exec.Command("icacls", filepath.FromSlash(system.folder+"away"), "/grant", webName+":(OI)(CI)RX").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, output)
+	}
+	order := orderAfter("the user of the site, " + siteUserPrefix)
 	command := exec.Command("cmd")
 	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `/c "` + order + `"`}
 	if output, err := command.CombinedOutput(); err != nil {
@@ -530,9 +556,7 @@ func TestAdministratorEnds(t *testing.T) {
 			lazySystemProc("kernel32.dll", "GenerateConsoleCtrlEvent").Call(ctrlBreak, uintptr(system.cmd.Process.Pid))
 		}, 0, "msg=Stopped"},
 		{"the web process killed", func(_ *administratorSystem, web uint32) {
-			if process, err := os.FindProcess(int(web)); err == nil {
-				process.Kill()
-			}
+			killProcess(t, web)
 		}, 1, "The web process has ended"},
 		{"the first process killed", func(system *administratorSystem, _ uint32) { system.cmd.Process.Kill() }, 1, ""},
 	} {
@@ -765,10 +789,15 @@ func TestAdministratorAccounts(t *testing.T) {
 	}
 }
 
-// There is room for the desktops of many sites, and programs with windows start in them.
+// There is room for the desktops of many sites, and programs that need one start in them.
 func TestAdministratorDesktops(t *testing.T) {
-	needsAdministrator(t)
-	token, err := userToken()
+	server, dir := administratorServer(t)
+	os.MkdirAll(dir+"a.test/@", 0700)
+	_, owner, err := server.userOf("a.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := server.users.sessionOf(owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,15 +810,16 @@ func TestAdministratorDesktops(t *testing.T) {
 	start := time.Now()
 	const wanted = 200
 	for i := range wanted {
-		desktop, err := ownDesktop(ownID())
+		desktop, err := ownDesktop(session.user.id)
 		if err != nil {
 			t.Fatalf("the desktop %d: %v", i+1, err)
 		}
 		if i%20 != 0 && i != wanted-1 {
 			continue
 		}
-		session := &accountSession{token: syscall.Handle(token), asUser: true, desktop: desktop}
-		process, err := session.start(launch{path: system + "cscript.exe", order: "cscript.exe //?", folder: system, variables: os.Environ(), files: null})
+		another := *session
+		another.desktop = desktop
+		process, err := another.start(launch{path: system + "cscript.exe", order: "cscript.exe //?", folder: system, variables: os.Environ(), files: null})
 		if err != nil {
 			t.Fatalf("a program in the desktop %d: %v", i+1, err)
 		}
@@ -891,17 +921,18 @@ func TestAdministratorService(t *testing.T) {
 			t.Errorf("a script of the service can %s", what)
 		}
 	}
-	if output, _ := sc("qfailure", name); strings.Count(output, "RESTART") != 3 {
+	if output, _ := sc("qfailure", name); !strings.Contains(output, " 5000 ") || !strings.Contains(output, " 30000 ") || !strings.Contains(output, " 60000 ") { // The words are in the language of Windows
 		t.Errorf("what Windows does if it fails:\n%s", output)
 	}
 	if dirExists(system.data + "/" + programCopyName) {
 		t.Error("a copy of a program that every user can run")
 	}
 
-	if process, err := os.FindProcess(int(system.webProcess(t))); err == nil {
-		process.Kill()
-	}
-	for start := time.Now(); state() == "RUNNING" && time.Since(start) < 5*time.Second; time.Sleep(50 * time.Millisecond) {
+	killProcess(t, system.webProcess(t))
+	for start := time.Now(); state() == "RUNNING"; time.Sleep(50 * time.Millisecond) {
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("without its web process, the service goes on\n%s", events())
+		}
 	}
 	waitFor("RUNNING", 30*time.Second)
 	answers()
@@ -910,7 +941,7 @@ func TestAdministratorService(t *testing.T) {
 		t.Fatalf("%v %s", err, output)
 	}
 	waitFor("STOPPED", 20*time.Second)
-	if output, _ := sc("query", name); !strings.Contains(strings.ReplaceAll(output, " ", ""), "WIN32_EXIT_CODE:0") {
+	if output, _ := sc("query", name); strings.Count(output, "(0x0)") != 2 { // Its two exit codes
 		t.Errorf("stopped:\n%s", output)
 	}
 	if log := events(); !strings.Contains(log, "msg=Starting") || !strings.Contains(log, "msg=Stopped") || !strings.Contains(log, "The web process has ended") {
@@ -920,7 +951,7 @@ func TestAdministratorService(t *testing.T) {
 
 // events are the last ones of Turbo in the event log.
 func events() string {
-	output, err := exec.Command("wevtutil", "qe", "Application", `/q:*[System[Provider[@Name='`+serverName+`'] and TimeCreated[timediff(@SystemTime) <= 120000]]]`, "/c:60", "/rd:true", "/f:text").CombinedOutput()
+	output, err := exec.Command("wevtutil", "qe", "Application", `/q:*[System[Provider[@Name='`+serverName+`'] and TimeCreated[timediff(@SystemTime) <= 120000]]]`, "/c:300", "/rd:true", "/f:text").CombinedOutput()
 	if err != nil {
 		return err.Error() + ": " + string(output)
 	}

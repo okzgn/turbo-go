@@ -1866,7 +1866,7 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 		mode, executable, problem := preprocessorParts(preprocessor)
 		if problem == "" {
 			if info, err := os.Stat(executable); err != nil || info.IsDir() {
-				problem = "the executable does not exist or is a folder"
+				problem = noProgram(executable, err)
 			}
 		}
 		if problem != "" { // Fail closed: never serve the source of a preprocessed file

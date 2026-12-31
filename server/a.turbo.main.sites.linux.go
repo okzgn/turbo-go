@@ -355,6 +355,9 @@ func closedAbove(path string, account systemUser) string {
 
 // ---------------------------------------------------------------- Programs and connections
 
+// orderToReach is empty: which folder is closed to the web process, only root sees.
+func orderToReach(string) string { return "" }
+
 // programClosedTo says what keeps the user of a site from running the program of a preprocessor, with the order that
 // solves it, or "".
 func programClosedTo(site string, executable string) string {

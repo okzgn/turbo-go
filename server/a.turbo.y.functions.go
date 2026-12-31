@@ -1621,6 +1621,17 @@ func expiryAttributes(expiry time.Time) []any {
 	return []any{"expires", expiry.UTC().Format(time.RFC3339), "daysLeft", int(math.Floor(time.Until(expiry).Hours() / 24))}
 }
 
+// closedToTurbo says whether the user that Turbo runs as can't look at something, by the error of trying it.
+func closedToTurbo(err error) bool { return errors.Is(err, os.ErrPermission) }
+
+// noProgram says why the program of a preprocessor can't be run: err is that of looking at it, or nil if it is a folder.
+func noProgram(executable string, err error) string {
+	if closedToTurbo(err) {
+		return "the user that Turbo runs as can't look at the executable: " + executable + orderToReach(executable)
+	}
+	return "the executable does not exist or is a folder: " + executable
+}
+
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()

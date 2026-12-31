@@ -55,8 +55,9 @@ var (
 	procNetLocalGroupGetInfo = lazySystemProc("netapi32.dll", "NetLocalGroupGetInfo")
 	procNetServerGetInfo     = lazySystemProc("netapi32.dll", "NetServerGetInfo")
 
-	procLogonUser        = lazySystemProc("advapi32.dll", "LogonUserW")
-	procDuplicateTokenEx = lazySystemProc("advapi32.dll", "DuplicateTokenEx")
+	procLogonUser             = lazySystemProc("advapi32.dll", "LogonUserW")
+	procDuplicateTokenEx      = lazySystemProc("advapi32.dll", "DuplicateTokenEx")
+	procCreateRestrictedToken = lazySystemProc("advapi32.dll", "CreateRestrictedToken")
 
 	procLsaOpenPolicy          = lazySystemProc("advapi32.dll", "LsaOpenPolicy")
 	procLsaAddAccountRights    = lazySystemProc("advapi32.dll", "LsaAddAccountRights")
@@ -227,9 +228,16 @@ func startSession(name string, password string) (syscall.Handle, error) {
 		return 0, err
 	}
 	defer syscall.CloseHandle(session)
-	const maximumAllowed, impersonation, primaryToken = 0x02000000, 2, 1
+	// Without its rights, but for that of going through a folder: those of every user let it turn the machine off
+	const noRights, maximumAllowed, impersonation, primaryToken = 0x1, 0x02000000, 2, 1
+	var without syscall.Handle
 	// #nosec G103 -- as above
-	if ok, _, err := procDuplicateTokenEx.Call(uintptr(session), maximumAllowed, 0, impersonation, primaryToken, uintptr(unsafe.Pointer(&primary))); ok == 0 {
+	if ok, _, err := procCreateRestrictedToken.Call(uintptr(session), noRights, 0, 0, 0, 0, 0, 0, uintptr(unsafe.Pointer(&without))); ok == 0 {
+		return 0, err
+	}
+	defer syscall.CloseHandle(without)
+	// #nosec G103 -- as above
+	if ok, _, err := procDuplicateTokenEx.Call(uintptr(without), maximumAllowed, 0, impersonation, primaryToken, uintptr(unsafe.Pointer(&primary))); ok == 0 {
 		return 0, err
 	}
 	return primary, nil

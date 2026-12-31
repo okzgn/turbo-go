@@ -600,12 +600,15 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 			}
 			if info, err := diskStat(executable); err != nil || info.IsDir() {
 				if printErrors {
+					if closedToTurbo(err) {
+						return false, "Preprocessor not found. The user that Turbo runs as can't look at it" + orderToReach(executable)
+					}
 					if err != nil {
 						return false, "Preprocessor not found"
 					}
 					return false, "Invalid preprocessor"
 				}
-				keepFailing(value, "the executable does not exist or is a folder: "+executable)
+				keepFailing(value, noProgram(executable, err))
 				continue
 			}
 
