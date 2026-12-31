@@ -111,17 +111,24 @@ func TestR6_P12_PanelCertificateWithASlowDisk(t *testing.T) {
 	}
 }
 
-// A certificate just issued is read before taking the global lock that puts it in use.
+// A certificate just issued is read before taking the global lock that puts it in use: a request is answered while it
+// is still being read.
 func TestR6_V08_IssuedCertificateLoadedWithoutTheGlobalLock(t *testing.T) {
 	dir := initForTest(t)
 	useFakeCertbot(t, "ok")
 	base := startServer(t)
 	withGlobalLock(func() { siteSSLConfig["localhost"].email, siteSSLConfig["localhost"].https = "a@b.co", true })
-	entered := make(chan struct{})
+	entered, answered := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	load := certificatePairLoad
 	certificatePairLoad = func(chain, key string) (tls.Certificate, error) { // The first load: the certificate issued
-		once.Do(func() { close(entered); time.Sleep(time.Second) })
+		once.Do(func() {
+			close(entered)
+			select {
+			case <-answered:
+			case <-time.After(2 * clientTimeout()): // A request that waits for this one gives up before
+			}
+		})
 		return load(chain, key)
 	}
 	t.Cleanup(func() { certificatePairLoad = load })
@@ -131,10 +138,10 @@ func TestR6_V08_IssuedCertificateLoadedWithoutTheGlobalLock(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the certificate issued wasn't loaded")
 	}
-	elapsed := requestWhileLockWaits(t, base, func() {})
-	if elapsed > 300*time.Millisecond {
-		t.Errorf("a request while the certificate issued is loaded took %v; expected less than 300 ms", elapsed)
+	if elapsed := requestWhileLockWaits(t, base, func() {}); elapsed >= clientTimeout() {
+		t.Errorf("a request wasn't answered in %v while the certificate issued was loaded", elapsed)
 	}
+	close(answered)
 	waitIdle()
 	if certificateFor("localhost") == nil {
 		t.Error("the certificate issued isn't in use")

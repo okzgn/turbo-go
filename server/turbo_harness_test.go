@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -64,6 +65,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	mime.TypeByExtension(".html") // The first one reads the registry on Windows (0.2 s or more): no request timed pays it
 	flag.Parse()
 	if bench := flag.Lookup("test.bench"); bench == nil || bench.Value.String() == "" {
 		keptViewCheck = checkKeptView // Not while measuring: it makes each one again

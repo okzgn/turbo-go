@@ -40,18 +40,18 @@ func markAppears(path string, within time.Duration) bool {
 	return false
 }
 
-// The CGI exits and its child keeps the output open: the response arrives at once, complete, and the child isn't
-// killed.
+// The CGI exits and its child keeps the output open: the response arrives complete while the child still runs, and the
+// child isn't killed.
 func TestN12_CGIChildDoesNotHoldResponse(t *testing.T) {
-	base, mark := childCGISetup(t, "10s")
-	start := time.Now()
-	code, body, err := get(base, "/x.cgi?"+url.Values{"child": {"4000"}, "childmark": {mark}}.Encode(), nil)
-	elapsed := time.Since(start)
+	base, mark := childCGISetup(t, "30s")
+	// A client that gave up before, as on a busy machine, would end the child
+	code, body, err := getWithin(20*time.Second, base, "/x.cgi?"+url.Values{"child": {"4000"}, "childmark": {mark}}.Encode(), nil)
+	_, unmarked := os.Stat(mark)
 	if err != nil || code != 200 || !strings.Contains(body, "BODY_BYTES=") {
 		t.Fatalf("GET: %d %q %v", code, body, err)
 	}
-	if elapsed > 3*time.Second {
-		t.Errorf("the response took %v: it waited for the child that inherited the output", elapsed)
+	if unmarked == nil { // The child makes it as it ends
+		t.Error("the response waited for the child that inherited the output")
 	}
 	if !markAppears(mark, 8*time.Second) {
 		t.Error("the child didn't finish on its own: it was killed when the CGI exited normally")
