@@ -14,6 +14,7 @@ They need only the Go of `go.mod`: no network, no ports of the system and no Cer
 - **Fuzzing:** `go test -run '^$' -fuzz '^FuzzHost$' -fuzztime 1m ./server`, one target at a time. The seeds run in every test run.
 - **Benchmarks:** `go test -run '^$' -bench ResolveRequest -benchtime 2s ./server`.
 - **PHP and Lua:** the tests with a real PHP run where `php-cgi` is installed, and those of `dx-lua` where `TURBO_DX_LUA` names it or it is in the `PATH`. Elsewhere they are skipped.
+- **As root, on Linux:** the tests of the two processes that Turbo then is are skipped without root: `sudo env "PATH=$PATH" go test -count=1 -run 'Root|BothProcesses|GiveFolder|InheritedCapabilities' ./server`. They make accounts only in a private copy of `/etc`.
 - **On Windows,** if you set `TOOLS_BIN` (the folder of the helper tools that the tests build), use a short path: Turbo refuses programs with a path of more than 128 bytes.
 
 What the panel's pages do in a browser, and Certbot against a real authority, are checked by hand.

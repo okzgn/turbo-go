@@ -51,7 +51,7 @@ check() { # description, value got, value expected (regular expression)
 start_turbo() { # binary, name of the log
 	cp "$1" "$TMPD/turbo-$2"
 	sudo -n setcap cap_net_bind_service=+ep "$TMPD/turbo-$2" || { echo "sudo -n setcap is not allowed" >&2; exit 2; }
-	(cd "$RUN" && TURBO_DIR="$RUN/" exec "$TMPD/turbo-$2" >"$TMPD/$2.log" 2>&1) &
+	(cd "$RUN" && TURBO_DIR="$RUN/" TURBO_SCRIPTS_WITHOUT_ISOLATION=1 exec "$TMPD/turbo-$2" >"$TMPD/$2.log" 2>&1) &
 	PID=$!
 	for _ in $(seq 100); do curl -s -o /dev/null http://localhost/ && return 0; sleep 0.1; done
 	echo "  FAIL  $2 does not answer on port 80. Its output:"

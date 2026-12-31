@@ -26,7 +26,7 @@ aside > section, header, .breadcrumb-frame, .btn-add-entry, .entry-list { width:
 [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { height: 1.5rem; }
 h1 img { height: 2rem; }
 legend { text-transform: uppercase; }
-header p, .breadcrumb-frame, .btn-add-entry, [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { text-align: center; }
+header p, #isolation-notice, .breadcrumb-frame, .btn-add-entry, [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { text-align: center; }
 header a, .breadcrumb-frame, .breadcrumb-frame + ul, .btn-add-entry, legend, fieldset a::before, [href$="setC"] { font-weight: bold; }
 .data-block a i { font-style: normal; }
 [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { line-height: 1.5; }
@@ -36,6 +36,7 @@ h2, aside > section a, section > a:first-child { font-size: 1.2rem; }
 ul { list-style: none; }
 aside, section, #link-site-breadcrumb + ul, #panel-subdomain > ul, #sec-aliases .entry-list { justify-content: center; }
 header h1, header h2, header p, .data-block a, header a > *, header a::after, aside > fieldset { align-self: center; }
+#isolation-notice { padding: 0.75rem 1rem 0; }
 header p { flex-grow: 1; }
 header a { flex-shrink: 0; }
 aside, .breadcrumb-frame + ul, section, .data-block, .entry-list { flex-wrap: wrap; }
@@ -50,7 +51,7 @@ main[data-active-site], section[data-active-subdomain], .breadcrumb-frame { disp
 [data-action-delete], .data-block a span, #sec-aliases .entry-list a::after { background: rgba(0, 0, 0, 0.125); }
 legend { background: linear-gradient(to top, transparent, #fff 50%); }
 header, section, fieldset, .data-block { background: linear-gradient(to top, transparent calc(100% - 1rem), #fff); }
-[data-error], [data-action-delete], #btn-delete-entity, #sec-aliases .entry-list a::after { color: #c00; }
+[data-error], #isolation-notice, [data-action-delete], #btn-delete-entity, #sec-aliases .entry-list a::after { color: #c00; }
 .btn-add-entry { color: #004e9b !important; }
 [data-ok], .data-block a span::after { color: #090 !important; }
 [data-has-https] { color: #360 !important }
@@ -617,12 +618,16 @@ document.addEventListener('DOMContentLoaded', function(){
 	function updatePanelAccessWarning(link){
 		link = $q('[href="/admin:inside:setPA"]', 1), link.innerText = 'Where the panel answers' + (panelHasOwnHost(generalSettingsDefs['PA'].value) ? '' : ' (warning: no host of its own)');
 	}
+	function updateIsolationNotice(notice, noticeEl){ // Fixed while the sites have no users of their own
+		noticeEl = $q('#isolation-notice', 1), noticeEl.innerText = (notice && notice != '1' ? notice : '');
+		if(noticeEl.innerText){ delete noticeEl.dataset.isHidden; } else{ noticeEl.dataset.isHidden = ''; }
+	}
 	function loadInitialData(isRetry){
 		(delete mainPanel.loaded), apiRequest.call(parseProxyResponse, '/admin:inside:sites', function(a, b, isRetry, d){
 			if(typeof (a = parseJsonResponse(a)) == 'string'){ return (statusMessageEl.dataset.error = a); }
 			renderSitesList(sitesListSection, a), renderDormantSites(dormantSitesSection, a['~']), charReplacementMap = {};
 			for(b in a[CONFIG_KEYS.GENERAL_CONFIG]){ if(b in generalSettingsDefs && typeof generalSettingsDefs[b].value == 'undefined'){ generalSettingsDefs[b].value = a[CONFIG_KEYS.GENERAL_CONFIG][b]; } }
-			updatePanelAccessWarning(), updatePanelCertificate(a[CONFIG_KEYS.GENERAL_CONFIG]);
+			updatePanelAccessWarning(), updatePanelCertificate(a[CONFIG_KEYS.GENERAL_CONFIG]), updateIsolationNotice(a[CONFIG_KEYS.GENERAL_CONFIG]['ISO']);
 			for(b in a[CONFIG_KEYS.CHARS_REPLACE]){
 				isRetry = a[CONFIG_KEYS.CHARS_REPLACE][b], d = 0;
 				switch(typeof isRetry){
@@ -1590,6 +1595,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		<a target="_blank" rel="noopener noreferrer" href="https://okzgn.com"><span>Help</span></a>
 		<a href="/admin:signout:"><span>Sign out</span></a>
 	</header>
+	<p id="isolation-notice" data-is-hidden></p>
 	<aside>
 		<fieldset id="sec-general-settings">
 			<legend>General settings</legend>

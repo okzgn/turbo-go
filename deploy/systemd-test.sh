@@ -140,7 +140,7 @@ install -d -o root -g root -m 0755 /etc/turbo
 install -o root -g root -m 0600 /dev/null /etc/turbo/credentials
 PANEL_USER=tester
 PANEL_PASSWORD="$(openssl rand -hex 8)"
-printf 'TURBO_USER=%s\nTURBO_PASSWORD=%s\n' "$PANEL_USER" "$PANEL_PASSWORD" >/etc/turbo/credentials
+printf 'TURBO_USER=%s\nTURBO_PASSWORD=%s\nTURBO_SCRIPTS_WITHOUT_ISOLATION=1\n' "$PANEL_USER" "$PANEL_PASSWORD" >/etc/turbo/credentials
 cp "$SRC_UNIT" "$UNIT"
 if [ "$(readlink /proc/self/ns/net)" != "$(readlink /proc/1/ns/net)" ]; then
 	echo "== The unit goes to the network of this test, which isn't that of the system"

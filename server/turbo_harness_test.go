@@ -105,6 +105,7 @@ func resetTestState(dir string) {
 	settingsUpdateMutex.Unlock()
 
 	resetSettings()
+	isolationInUse.Store(&isolationState{notice: "The tests run scripts without isolation.", scripts: true})
 
 	globalMutex.Lock()
 	httpResponses.Store(&map[int]string{0: serverName + `\n{TURBO_RESPONSE_CODE}`})
@@ -552,7 +553,7 @@ func waitIdle() {
 }
 
 // testEnviron is the environment of the process without the variables of Turbo (TURBO_*, in any case, as Windows
-// doesn't tell them apart), for the copies of Turbo that the tests start.
+// doesn't tell them apart), for the copies of Turbo that the tests start. They run scripts without isolation.
 func testEnviron() []string {
 	var kept []string
 	for _, variable := range os.Environ() {
@@ -561,7 +562,7 @@ func testEnviron() []string {
 		}
 		kept = append(kept, variable)
 	}
-	return kept
+	return append(kept, withoutIsolationVariable+"=1")
 }
 
 // fileExists says whether path exists and is a file (not a folder).

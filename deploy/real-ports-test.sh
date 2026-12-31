@@ -74,7 +74,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext su
 mkdir -p "$RUN/turbo.panel" # Certificate of the panel's own host
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=panel.test -addext subjectAltName=DNS:panel.test \
 	-keyout "$RUN/turbo.panel/privkey.pem" -out "$RUN/turbo.panel/fullchain.pem" >/dev/null 2>&1
-(cd "$RUN" && exec "$BIN" >"$TMPD/stdout.txt" 2>&1) &
+(cd "$RUN" && TURBO_SCRIPTS_WITHOUT_ISOLATION=1 exec "$BIN" >"$TMPD/stdout.txt" 2>&1) &
 PID=$!
 for _ in $(seq 50); do curl -s -o /dev/null http://localhost/ && break; sleep 0.1; done
 if ! curl -s -o /dev/null http://localhost/; then

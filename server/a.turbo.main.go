@@ -38,7 +38,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/signal"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -189,6 +188,7 @@ func buildDescription() (version string, commit string, goVersion string) {
 func Main(version string) {
 	turboVersion = version
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil))) // systemd keeps stdout in the journal
+	splitProcesses()                                               // As root, only the web process goes on from here
 	version, commit, goVersion := buildDescription()
 	slog.Info("Starting", "server", serverName, "version", version, "commit", commit, "go", goVersion) // They say which advisories apply
 
@@ -232,32 +232,14 @@ func Main(version string) {
 		os.Exit(1)
 	}
 
-	sitesDirValue.Set("{" + currentDirPlaceholder + "}")
-	envValue, envExists = os.LookupEnv("TURBO_DIR")
-	if envExists {
+	if envValue, envExists = os.LookupEnv("TURBO_DIR"); envExists {
 		slog.Info("Sites directory taken from TURBO_DIR", "directory", envValue)
-		sitesDirValue.Set(envValue)
 	}
-	resolvedDir, err := resolveSitesDir(sitesDirValue.Get())
-	if err != nil {
-		slog.Error("Invalid sites directory: Turbo does not start", "directory", sitesDirValue.Get(), "error", err)
-		os.Exit(1)
-	}
+	dirValue, resolvedDir := startSitesDir()
+	sitesDirValue.Set(dirValue)
 	sitesDir.Set(resolvedDir)
 	startDir = resolvedDir
-
-	if httpAddr, err = listenAddress("TURBO_HTTP_ADDR", httpAddr); err != nil {
-		slog.Error("Invalid TURBO_HTTP_ADDR", "error", err)
-		os.Exit(1)
-	}
-	if httpsAddr, err = listenAddress("TURBO_HTTPS_ADDR", httpsAddr); err != nil {
-		slog.Error("Invalid TURBO_HTTPS_ADDR", "error", err)
-		os.Exit(1)
-	}
-	if sameListenAddress(httpAddr, httpsAddr) {
-		slog.Error("TURBO_HTTP_ADDR and TURBO_HTTPS_ADDR are the same address: Turbo does not start", "http", httpAddr, "https", httpsAddr)
-		os.Exit(1)
-	}
+	readListenAddresses()
 
 	setHTTPResponses(func(responses map[int]string) { maps.Copy(responses, fixedHTTPResponses) })
 
@@ -275,14 +257,47 @@ func Main(version string) {
 	}
 	warnDefaultCredentials()
 	warnUnlimitedTimeouts()
+	decideIsolation()
 	clearInheritedCapabilities() // Before any CGI can run; opening the ports needs only the effective set
 	servers[0] = createSafeServer(tlsConfig)
 	servers[1] = createHTTPServer()
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM) // systemd sends SIGTERM
+	notifyStop(stop)
 	renewTicker := time.NewTicker(24 * time.Hour)
 	renewAtStart := func() { runRecovering("renewCertificates", renewCertificates) }
 	runMaintenance(stop, renewAtStart, renewTicker.C, configCheckTicker.C, cleanupTicker.C)
+}
+
+// startSitesDir is the sites directory that Turbo starts with, as written and resolved: TURBO_DIR, or the working
+// directory. Without a valid one, Turbo doesn't start.
+func startSitesDir() (value string, resolved string) {
+	value, given := os.LookupEnv("TURBO_DIR")
+	if !given {
+		value = "{" + currentDirPlaceholder + "}"
+	}
+	resolved, err := resolveSitesDir(value)
+	if err != nil {
+		slog.Error("Invalid sites directory: Turbo does not start", "directory", value, "error", err)
+		os.Exit(1)
+	}
+	return value, resolved
+}
+
+// readListenAddresses takes httpAddr and httpsAddr from the environment. Without valid ones, Turbo doesn't start.
+func readListenAddresses() {
+	var err error
+	if httpAddr, err = listenAddress("TURBO_HTTP_ADDR", httpAddr); err != nil {
+		slog.Error("Invalid TURBO_HTTP_ADDR", "error", err)
+		os.Exit(1)
+	}
+	if httpsAddr, err = listenAddress("TURBO_HTTPS_ADDR", httpsAddr); err != nil {
+		slog.Error("Invalid TURBO_HTTPS_ADDR", "error", err)
+		os.Exit(1)
+	}
+	if sameListenAddress(httpAddr, httpsAddr) {
+		slog.Error("TURBO_HTTP_ADDR and TURBO_HTTPS_ADDR are the same address: Turbo does not start", "http", httpAddr, "https", httpsAddr)
+		os.Exit(1)
+	}
 }
 
 // runMaintenance does the periodic work until a signal arrives in stop, and then shuts down: first atStart, if it isn't
@@ -616,12 +631,13 @@ func safeServerStart(server *customNetHttp.Server, tlsConfig *tls.Config) *custo
 	if httpsListening.Load() {
 		return server
 	}
-	listener, err := tls.Listen("tcp", httpsAddr, tlsConfig) // #nosec G102 -- a web server listens on every interface by default; TURBO_HTTPS_ADDR narrows it
+	plain, err := openPort("https", httpsAddr)
 	if err != nil {
 		slog.Error("Can't open the HTTPS address: will retry", "address", httpsAddr, "error", err)
 		retryHTTPS(server, tlsConfig)
 		return server
 	}
+	listener := tls.NewListener(plain, tlsConfig)
 	httpsListening.Store(true)
 
 	go func() {
@@ -723,7 +739,7 @@ func sameListenAddress(a, b string) bool {
 
 // httpServerStart serves on httpAddr. Without it Turbo can't work: it exits with an error, for systemd to restart it.
 func httpServerStart(server *customNetHttp.Server) *customNetHttp.Server {
-	listener, err := net.Listen("tcp", httpAddr) // #nosec G102 -- a web server listens on every interface by default; TURBO_HTTP_ADDR narrows it
+	listener, err := openPort("http", httpAddr)
 	if err != nil {
 		slog.Error("Can't open the HTTP address", "address", httpAddr, "error", err)
 		os.Exit(1)

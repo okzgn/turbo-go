@@ -182,6 +182,11 @@ func percentUnescape(text string, plusIsSpace bool) string {
 // headers that the expressions of the site's headers read, for the response's Vary. What every mode shares is done
 // here.
 func dynamic(mode preprocessorMode, basePath string, requestPath string, queryString string, executable string, vary []string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
+	if state := isolation(); !state.scripts {
+		cgiErrorLog.Print("A script wasn't run. " + state.notice)
+		siteErrorMsg(responseWriter, 500)
+		return
+	}
 	limits := serverTimeLimits.Load()
 	timeout := limits.WT // Zero (no write timeout) leaves the script without limit
 	if request.ContentLength > maxBodySize.Load() {

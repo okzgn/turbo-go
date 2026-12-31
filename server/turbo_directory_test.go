@@ -24,8 +24,17 @@ var (
 	turboBinaryErr  error
 )
 
-// turboBinary builds Turbo once for all the tests of this file.
+// turboBinary is Turbo built, for the tests that start it, which don't run as root.
 func turboBinary(t *testing.T) string {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("as root, Turbo would give its folder to the account turbo, and make it")
+	}
+	return builtTurbo(t)
+}
+
+// builtTurbo builds Turbo once for all the tests.
+func builtTurbo(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds the binary")

@@ -10,7 +10,7 @@
 //	child=<ms>          leaves a child that inherits its output, waits that long and creates the file childmark=<path>
 //	childstdin=<ms>     the same, with a child that inherits its input instead
 //	childstderr=<ms>    the same, with one that inherits its standard error, and writes a line to it before the file
-//	procstatus=1        writes the Cap* lines of /proc/self/status (Linux)
+//	procstatus=1        writes the Uid and Cap* lines of /proc/self/status (Linux)
 //	env=<NAME,NAME…>    also writes those variables
 //	stderr=<n>          writes n lines to its standard error, as a PHP with log_errors
 //	early=1             writes its headers and a line before it reads its body
@@ -125,7 +125,7 @@ func main() {
 	if q.Get("procstatus") != "" {
 		status, _ := os.ReadFile("/proc/self/status")
 		for _, line := range strings.Split(string(status), "\n") {
-			if strings.HasPrefix(line, "Cap") {
+			if strings.HasPrefix(line, "Cap") || strings.HasPrefix(line, "Uid:") {
 				fmt.Println(line)
 			}
 		}
