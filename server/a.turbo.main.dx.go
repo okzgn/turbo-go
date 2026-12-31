@@ -46,7 +46,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -84,15 +83,22 @@ var (
 // stops its script and answers before Turbo kills it.
 const dxTimeoutMargin = 250 * time.Millisecond
 
-// dxMode keeps the workers of each program, by its path.
+// dxMode keeps the workers, apart for each system user and program.
 type dxMode struct {
 	mutex sync.Mutex
-	pools map[string]*dxPool
+	pools map[dxPoolKey]*dxPool
 	// starting counts the starts of workers whose result nobody has taken yet: stop waits for them
 	starting int
 	// unsettled are the workers of those starts, until each has a place (its request, the idle workers, or its end):
 	// stop kills those left when its wait is over
 	unsettled map[*dxWorker]bool
+}
+
+// dxPoolKey is what the workers of a pool have in common. A worker keeps what the scripts before left in it: it never
+// serves those of two system users.
+type dxPoolKey struct {
+	user    string // dynamicJob.user
+	program string // Its path
 }
 
 type dxPool struct {
@@ -112,7 +118,7 @@ type dxWorker struct {
 	lastUse int64 // monotonicNow when its last request ended
 }
 
-var dxWorkers = &dxMode{pools: map[string]*dxPool{}, unsettled: map[*dxWorker]bool{}}
+var dxWorkers = &dxMode{pools: map[dxPoolKey]*dxPool{}, unsettled: map[*dxWorker]bool{}}
 
 func init() { registerPreprocessorMode("dx", dxWorkers) }
 
@@ -134,7 +140,8 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 	if ctx.Err() == context.Canceled {
 		panic(customNetHttp.ErrAbortHandler)
 	}
-	worker, waited, err := mode.take(job.executable, ctx)
+	key := dxPoolKey{user: job.user, program: job.executable}
+	worker, waited, err := mode.take(key, ctx)
 	if err != nil {
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
@@ -153,7 +160,7 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 		return false
 	}
 	if ctx.Err() != nil { // Nothing has reached the worker: it waits for the next request
-		mode.give(job.executable, worker)
+		mode.give(key, worker)
 		if ctx.Err() == context.DeadlineExceeded {
 			dxLogFailure(job, "dx preprocessor out of time (WT) while its worker started: 504", ctx.Err())
 			siteErrorMsg(job.output, 504)
@@ -166,12 +173,12 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 	_, _ = rand.Read(id[:]) // Never fails (crypto/rand): an id that nothing in the worker can guess
 	answered, err := worker.exchange(job, binary.LittleEndian.Uint64(id[:]))
 	if stopWatching() && err == nil && worker.reader.Buffered() == 0 {
-		mode.give(job.executable, worker)
+		mode.give(key, worker)
 		return false
 	}
 	worker.kill()
 	go worker.release()
-	mode.lose(job.executable)
+	mode.lose(key)
 	if waited && retry && ctx.Err() == nil && (errors.Is(err, errDXGone) || errors.Is(err, errDXNoAnswer) && job.request.ContentLength == 0 && idempotentMethod(job.request.Method)) {
 		return true
 	}
@@ -198,15 +205,15 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 	return false
 }
 
-// take returns a worker of the program for a request, and whether it was waiting for one: the last used of those that
+// take returns a worker of the pool for a request, and whether it was waiting for one: the last used of those that
 // wait, or a new one. If ctx ends while a new one starts, take returns ctx's error and the worker, once it greets,
 // waits for the next request: a program slower to start than WT would never have one otherwise.
-func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, bool, error) {
+func (mode *dxMode) take(key dxPoolKey, ctx context.Context) (*dxWorker, bool, error) {
 	mode.mutex.Lock()
-	pool := mode.pools[executable]
+	pool := mode.pools[key]
 	if pool == nil {
 		pool = &dxPool{}
-		mode.pools[executable] = pool
+		mode.pools[key] = pool
 	}
 	for n := len(pool.idle); n > 0; n = len(pool.idle) {
 		worker := pool.idle[n-1]
@@ -248,7 +255,7 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 	started := make(chan start, 1)
 	go func() {
 		var process *dxWorker
-		worker, err := startDXWorker(executable, func(starting *dxWorker) {
+		worker, err := startDXWorker(key.program, func(starting *dxWorker) {
 			mode.mutex.Lock()
 			mode.unsettled[starting] = true
 			mode.mutex.Unlock()
@@ -277,7 +284,7 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 		go func() {
 			// Ready for the next request or, if Turbo is stopping, ended here, where stop waits for it
 			result := <-started
-			if result.err == nil && !mode.keep(executable, result.worker) {
+			if result.err == nil && !mode.keep(key, result.worker) {
 				result.worker.end(dxGreetingWait)
 			}
 			settled(result.worker)
@@ -286,18 +293,18 @@ func (mode *dxMode) take(executable string, ctx context.Context) (*dxWorker, boo
 	}
 }
 
-// give returns a worker whose request ended well; it ends if stop let go of its program.
-func (mode *dxMode) give(executable string, worker *dxWorker) {
-	if !mode.keep(executable, worker) {
+// give returns a worker whose request ended well; it ends if stop let go of its pool.
+func (mode *dxMode) give(key dxPoolKey, worker *dxWorker) {
+	if !mode.keep(key, worker) {
 		go worker.end(dxGreetingWait)
 	}
 }
 
-func (mode *dxMode) keep(executable string, worker *dxWorker) bool {
+func (mode *dxMode) keep(key dxPoolKey, worker *dxWorker) bool {
 	worker.lastUse = monotonicNow()
 	mode.mutex.Lock()
 	defer mode.mutex.Unlock()
-	pool := mode.pools[executable]
+	pool := mode.pools[key]
 	if pool == nil {
 		return false
 	}
@@ -307,10 +314,10 @@ func (mode *dxMode) keep(executable string, worker *dxWorker) bool {
 }
 
 // lose counts a worker that ended with its request.
-func (mode *dxMode) lose(executable string) {
+func (mode *dxMode) lose(key dxPoolKey) {
 	mode.mutex.Lock()
 	defer mode.mutex.Unlock()
-	if pool := mode.pools[executable]; pool != nil {
+	if pool := mode.pools[key]; pool != nil {
 		pool.busy--
 	}
 }
@@ -320,10 +327,10 @@ func (mode *dxMode) idle(inUse func(executable string) bool) {
 	now := monotonicNow()
 	var ending []*dxWorker
 	mode.mutex.Lock()
-	for executable, pool := range mode.pools {
+	for key, pool := range mode.pools {
 		kept := pool.idle[:0]
 		for _, worker := range pool.idle {
-			if inUse(executable) && now-worker.lastUse < int64(dxIdleAfter) {
+			if inUse(key.program) && now-worker.lastUse < int64(dxIdleAfter) {
 				kept = append(kept, worker)
 			} else {
 				ending = append(ending, worker)
@@ -331,8 +338,8 @@ func (mode *dxMode) idle(inUse func(executable string) bool) {
 		}
 		clear(pool.idle[len(kept):])
 		pool.idle = kept
-		if len(pool.idle) == 0 && pool.busy == 0 && (!inUse(executable) || pool.failures == 0) {
-			delete(mode.pools, executable)
+		if len(pool.idle) == 0 && pool.busy == 0 && (!inUse(key.program) || pool.failures == 0) {
+			delete(mode.pools, key)
 		}
 	}
 	mode.mutex.Unlock()
@@ -347,9 +354,9 @@ func (mode *dxMode) stop(wait time.Duration) {
 	deadline := time.Now().Add(wait)
 	mode.mutex.Lock()
 	var ending []*dxWorker
-	for executable, pool := range mode.pools {
+	for key, pool := range mode.pools {
 		ending = append(ending, pool.idle...)
-		delete(mode.pools, executable)
+		delete(mode.pools, key)
 	}
 	mode.mutex.Unlock()
 	var wg sync.WaitGroup
@@ -396,22 +403,19 @@ func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) 
 		closeAll(inputRead, inputWrite)
 		return nil, err
 	}
-	// exec.Command would look a bare name up in the PATH, and a relative path would be resolved again from Dir.
+	// A relative path would be resolved again from Dir.
 	program, err := filepath.Abs(executable)
 	if err != nil {
 		closeAll(inputRead, inputWrite, outputRead, outputWrite)
 		return nil, err
 	}
-	// Its standard error. With a pipe made here, exec makes no goroutine of its own, which Wait would wait for.
 	stderrRead, stderrWrite, err := os.Pipe()
 	if err != nil {
 		closeAll(inputRead, inputWrite, outputRead, outputWrite)
 		return nil, err
 	}
-	cmd := &exec.Cmd{Path: program, Args: []string{program}, Dir: filepath.Dir(program)}
-	cmd.Env = dxEnvironment()
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = inputRead, outputWrite, stderrWrite
-	process, err := customNetHttp.TurboStartProcess(cmd)
+	process, err := customNetHttp.TurboStartProgram(customNetHttp.TurboProgram{Path: program, Args: []string{program}, Dir: filepath.Dir(program),
+		Env: dxEnvironment(), Stdin: inputRead, Stdout: outputWrite, Stderr: stderrWrite, Worker: true})
 	closeAll(inputRead, outputWrite, stderrWrite) // The worker's ends: its output closes when the worker ends
 	if err != nil {
 		closeAll(inputWrite, outputRead, stderrRead)
@@ -456,8 +460,7 @@ func closeAll(files ...*os.File) {
 	}
 }
 
-// dxEnvironment is the environment of a worker: what a CGI gets of Turbo's, and nothing of a request. Never nil: exec
-// would give the worker Turbo's whole environment, TURBO_PASSWORD with it.
+// dxEnvironment is the environment of a worker: what a CGI gets of Turbo's, and nothing of a request.
 func dxEnvironment() []string {
 	path := os.Getenv("PATH")
 	if path == "" {

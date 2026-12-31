@@ -13,8 +13,7 @@ import (
 	"time"
 )
 
-// CGIs that end at once leave a process in their group, without their output. If the client leaves then, when exec no
-// longer kills the group, that process must die before writing its mark.
+// CGIs that end at once leave a process in their group, without their output. If the client leaves then, that process must die before writing its mark.
 func TestN81_GroupKilledWhenClientLeavesAfterCGIEnds(t *testing.T) {
 	switch os.Getenv("TURBO_N81_HELPER") {
 	case "cgi":
@@ -35,26 +34,25 @@ func TestN81_GroupKilledWhenClientLeavesAfterCGIEnds(t *testing.T) {
 	os.MkdirAll(marks, 0o755)
 	os.MkdirAll(ready, 0o755)
 	type cgi struct {
-		cmd    *exec.Cmd
-		output *turboCGIOutput
-		group  *turboCGIGroup
+		process *TurboProcess
+		output  *turboCGIOutput
 	}
 	var cgis []cgi
 	for i := 0; i < total; i++ {
-		// As in P12, but with a context that doesn't expire: exec kills nothing, and the CGI ends by itself.
-		cmd := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestN81_GroupKilledWhenClientLeavesAfterCGIEnds$")
+		// As in P12, but nobody watches them yet: the CGI ends by itself.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestN81_GroupKilledWhenClientLeavesAfterCGIEnds$")
 		cmd.Env = append(os.Environ(), "TURBO_N81_HELPER=cgi", "TURBO_N81_MARK="+filepath.Join(marks, fmt.Sprint(i)), "TURBO_N81_READY="+filepath.Join(ready, fmt.Sprint(i)))
 		output, writeEnd, err := turboCGIOutputPipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		cmd.Stdout = writeEnd
-		group := turboCGIPrepare(cmd)
-		if err := group.start(cmd); err != nil {
+		process, err := turboStart(cmd, false)
+		if err != nil {
 			t.Fatal(err)
 		}
 		writeEnd.Close()
-		cgis = append(cgis, cgi{cmd, output, group})
+		cgis = append(cgis, cgi{process, output})
 	}
 	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) { // Every CGI left its child
 		if entries, _ := os.ReadDir(ready); len(entries) == total {
@@ -69,7 +67,7 @@ func TestN81_GroupKilledWhenClientLeavesAfterCGIEnds(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			<-c.output.watch(gone, c.cmd, c.group)
+			<-c.output.watch(gone, c.process)
 			c.output.stop()
 		}()
 	}

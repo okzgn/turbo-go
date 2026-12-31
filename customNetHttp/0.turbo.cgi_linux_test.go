@@ -29,19 +29,19 @@ func processState(pid int) string {
 // The leader of a CGI's group stays a zombie until the group is released, so that no other process gets its PID, the
 // group's ID, while the group can be killed. After that, the group is never killed.
 func TestS14_LeaderKeptUntilGroupCannotBeKilled(t *testing.T) {
-	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", "exit 0")
+	cmd := exec.Command("/bin/sh", "-c", "exit 0")
 	output, writeEnd, err := turboCGIOutputPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd.Stdout = writeEnd
-	group := turboCGIPrepare(cmd)
-	if err := group.start(cmd); err != nil {
+	process, err := turboStart(cmd, false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	writeEnd.Close()
 	pid := cmd.Process.Pid
-	done := output.watch(context.Background(), cmd, group)
+	done := output.watch(context.Background(), process)
 	deadline := time.Now().Add(5 * time.Second)
 	for processState(pid) != "Z" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -61,7 +61,7 @@ func TestS14_LeaderKeptUntilGroupCannotBeKilled(t *testing.T) {
 	if state := processState(pid); state != "" {
 		t.Errorf("the group released: the leader is still there (state %q); expected it reaped", state)
 	}
-	if err := group.signal(pid); !errors.Is(err, os.ErrProcessDone) {
+	if err := process.group.signal(pid); !errors.Is(err, os.ErrProcessDone) {
 		t.Errorf("killing a released group: %v; expected nothing sent", err)
 	}
 }

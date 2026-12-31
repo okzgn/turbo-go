@@ -235,7 +235,7 @@ func TestR255_B29_AProgramWithoutAJobObjectRuns(t *testing.T) {
 	turboOwnJob.job = 0
 	defer func() { turboOwnJob.job = own }()
 	cmd, file := r255Launcher(t, context.Background())
-	process, err := TurboStartProcess(cmd)
+	process, err := turboStart(cmd, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestR255_B29_AProgramThatCantBeResumedIsEnded(t *testing.T) {
 	}()
 	for _, runs := range []bool{false, true} {
 		cmd, file := r255Launcher(t, context.Background())
-		process, err := TurboStartProcess(cmd)
+		process, err := turboStart(cmd, true)
 		if err != nil {
 			t.Fatal(err)
 		}

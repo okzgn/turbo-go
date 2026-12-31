@@ -44,6 +44,7 @@ type dynamicJob struct {
 	queryString string        // The client's query without the parameters the rewrite's sets, then the rewrite's
 	requestURI  string        // What the client asked for, without the parameters that a rewrite's query sets
 	timeout     time.Duration // WT; 0, without a limit
+	user        string        // The system user that runs the script; "", Turbo's own, still the only one
 }
 
 // uri is the REQUEST_URI of the job.

@@ -6,6 +6,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"io"
@@ -442,5 +443,41 @@ func TestDXBodiesAndMethodsAsACGI(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	if code, body := post(&http.Client{Transport: transport, Timeout: 15 * time.Second}, "https://"+listener.Addr().String()+"/x.dx?echo=body", 5000); code != 200 || body != "HTTP/2.0 "+strings.Repeat("a", 5000) {
 		t.Errorf("HTTP/2 without a length: %d %.40q", code, body)
+	}
+}
+
+// A worker never serves the scripts of two system users, though they use the same program: it could keep something of
+// the first. Those of a program that no preprocessor names go for every user.
+func TestDXWorkersOfTwoUsersAreApart(t *testing.T) {
+	setupDX(t, toolPath("dxecho"))
+	mode := preprocessorModes["dx"].(*dxMode)
+	one, other := dxPoolKey{user: "one", program: toolPath("dxecho")}, dxPoolKey{user: "other", program: toolPath("dxecho")}
+	take := func(key dxPoolKey, waits bool) *dxWorker {
+		t.Helper()
+		worker, waited, err := mode.take(key, context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waited != waits {
+			t.Errorf("a worker for %q: was it waiting? %v", key.user, waited)
+		}
+		return worker
+	}
+	first := take(one, false)
+	mode.give(one, first)
+	second := take(other, false) // The one that waits is of another user
+	if second == first {
+		t.Error("two users share a worker")
+	}
+	mode.give(other, second)
+	if again := take(one, true); again != first {
+		t.Error("the worker of a user isn't given to it again")
+	}
+	mode.give(one, first)
+	mode.idle(func(string) bool { return false })
+	mode.mutex.Lock()
+	defer mode.mutex.Unlock()
+	if len(mode.pools) != 0 {
+		t.Errorf("%d pools of a program that is no longer used", len(mode.pools))
 	}
 }

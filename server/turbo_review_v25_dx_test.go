@@ -223,7 +223,7 @@ func TestV25R_D6_NoWorkerStartsForAClientAlreadyGone(t *testing.T) {
 	time.Sleep(700 * time.Millisecond) // A worker started for it would have greeted by now
 	mode.mutex.Lock()
 	defer mode.mutex.Unlock()
-	if pool := mode.pools[toolPath("dxecho")]; pool != nil && (len(pool.idle) != 0 || pool.busy != 0) {
+	if pool := mode.pools[dxPoolKey{program: toolPath("dxecho")}]; pool != nil && (len(pool.idle) != 0 || pool.busy != 0) {
 		t.Errorf("%d workers that wait and %d in use after a request whose client was gone; expected none", len(pool.idle), pool.busy)
 	}
 }

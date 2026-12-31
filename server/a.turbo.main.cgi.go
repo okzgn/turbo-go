@@ -1123,8 +1123,8 @@ func (cgiMode) serve(job *dynamicJob) {
 	handler.Path = job.executable
 	handler.Logger = cgiErrorLog // Grouped (errorLines): a client could cause one with each request
 	// Its standard error is read until the CGI, and what it left running, have closed it. With a writer that isn't a
-	// file, exec waits up to WaitDelay for that and closes the pipe: a process left behind would hold the answer and
-	// the slot meanwhile, and then write to a closed pipe, which ends most programs.
+	// file, the host waits up to 1 s for that and closes the pipe: a process left behind would hold the answer and the
+	// slot meanwhile, and then write to a closed pipe, which ends most programs.
 	if stderrRead, stderrWrite, err := os.Pipe(); err == nil {
 		handler.Stderr = stderrWrite
 		defer stderrWrite.Close() // #nosec G307 -- Turbo's end of the pipe, once the CGI has its own: nothing was written through it
@@ -1134,7 +1134,7 @@ func (cgiMode) serve(job *dynamicJob) {
 			stderr.flush()
 			_ = stderrRead.Close()
 		}()
-	} else { // No descriptors left: exec's own pipe, if it can make one
+	} else { // No descriptors left: the host's own pipe, if it can make one
 		stderr := newScriptStderr(job.executable)
 		defer stderr.flush()
 		handler.Stderr = stderr

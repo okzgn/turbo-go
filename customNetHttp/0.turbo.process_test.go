@@ -1,18 +1,23 @@
 package customNetHttp
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-// A process that Turbo keeps (TurboStartProcess) ends with what it started, whether it is killed or released once it
-// has ended by itself.
+// A worker ends with what it started, whether it is killed or released once it has ended by itself. What a CGI left
+// running goes on, unless the CGI is killed.
 func TestTurboProcessEndsWithWhatItStarted(t *testing.T) {
 	switch os.Getenv("TURBO_PROCESS_HELPER") {
 	case "keeps", "leaves": // Starts a child, and then runs on (keeps) or ends (leaves)
@@ -30,13 +35,18 @@ func TestTurboProcessEndsWithWhatItStarted(t *testing.T) {
 		os.WriteFile(os.Getenv("TURBO_PROCESS_MARK"), nil, 0o644)
 		os.Exit(0)
 	}
-	for _, helper := range []string{"keeps", "leaves"} {
-		t.Run(helper, func(t *testing.T) {
+	for _, test := range []struct {
+		helper string
+		worker bool
+	}{{"keeps", true}, {"leaves", true}, {"keeps", false}, {"leaves", false}} {
+		helper := test.helper
+		t.Run(fmt.Sprintf("%s, a worker: %v", helper, test.worker), func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			mark, ready := filepath.Join(dir, "mark"), filepath.Join(dir, "ready")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestTurboProcessEndsWithWhatItStarted$")
 			cmd.Env = append(os.Environ(), "TURBO_PROCESS_HELPER="+helper, "TURBO_PROCESS_MARK="+mark, "TURBO_PROCESS_READY="+ready)
-			process, err := TurboStartProcess(cmd)
+			process, err := turboStart(cmd, test.worker)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,8 +65,8 @@ func TestTurboProcessEndsWithWhatItStarted(t *testing.T) {
 			}
 			process.Release()
 			time.Sleep(2500 * time.Millisecond)
-			if _, err := os.Stat(mark); err == nil {
-				t.Error("the child it left kept running")
+			if _, err := os.Stat(mark); (err == nil) != (helper == "leaves" && !test.worker) {
+				t.Errorf("the child it left went on: %v", err == nil)
 			}
 			process.Kill() // Already released: no other process's group is reached
 		})
@@ -161,5 +171,93 @@ func TestTurboCombinedOutput(t *testing.T) {
 	}
 	if runs(500 * time.Millisecond) {
 		t.Error("what a program whose context ended had started goes on")
+	}
+}
+
+// A program gets the files and the environment that it is given, and nothing of Turbo's when it is given none.
+func TestTurboProgramGetsOnlyWhatItIsGiven(t *testing.T) {
+	if slices.Contains(flag.Args(), "says") {
+		input, err := io.ReadAll(os.Stdin)
+		fmt.Printf("input: %q %v\nenvironment: %q\n", input, err, os.Environ())
+		os.Exit(0)
+	}
+	t.Setenv("TURBO_PASSWORD", "a secret")
+	for _, test := range []struct {
+		environment []string
+		input       string
+	}{{nil, ""}, {[]string{"A_VARIABLE=its value"}, "some input"}} {
+		output, theirs, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		program := TurboProgram{Path: os.Args[0], Args: []string{os.Args[0], "-test.run=^TestTurboProgramGetsOnlyWhatItIsGiven$", "says"}, Env: test.environment, Stdout: theirs}
+		if test.input != "" {
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.WriteString(write, test.input)
+			write.Close()
+			defer read.Close()
+			program.Stdin = read
+		}
+		process, err := TurboStartProgram(program)
+		theirs.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		said, _ := io.ReadAll(output)
+		output.Close()
+		process.Release()
+		text := string(said)
+		if !strings.Contains(text, fmt.Sprintf("input: %q <nil>", test.input)) {
+			t.Errorf("given the input %q, it says %q", test.input, text)
+		}
+		if strings.Contains(text, "TURBO_PASSWORD") || strings.Contains(text, "A_VARIABLE=its value") != (test.environment != nil) {
+			t.Errorf("given the environment %q, it says %q", test.environment, text)
+		}
+	}
+}
+
+// What a CGI leaves running with its input and its standard error open holds neither the answer nor the end of the
+// request, though the body isn't read whole and the standard error isn't a file.
+func TestP17_WhatACGILeavesDoesntHoldItsRequest(t *testing.T) {
+	const run = "-test.run=^TestP17_WhatACGILeavesDoesntHoldItsRequest$"
+	switch os.Getenv("TURBO_P17_HELPER") {
+	case "cgi":
+		child := exec.Command(os.Args[0], run)
+		child.Env = append(os.Environ(), "TURBO_P17_HELPER=child")
+		child.Stdin, child.Stderr = os.Stdin, os.Stderr
+		if child.Start() != nil {
+			os.Exit(1)
+		}
+		fmt.Fprint(os.Stderr, "a message")
+		fmt.Print("Content-Type: text/plain\r\n\r\nan answer")
+		os.Exit(0)
+	case "child":
+		fileComes(os.Getenv("TURBO_P17_OVER"))
+		os.Exit(0)
+	}
+	over := filepath.Join(t.TempDir(), "over")
+	defer func() {
+		os.WriteFile(over, nil, 0o644)
+		time.Sleep(200 * time.Millisecond) // The child ends before its folder goes
+	}()
+	var stderr bytes.Buffer
+	handler := &CgiHandler{Path: os.Args[0], Args: []string{run}, Stderr: &stderr}
+	handler.Env = append(os.Environ(), "TURBO_P17_HELPER=cgi", "TURBO_P17_OVER="+over)
+	body := strings.Repeat("0", 1<<20) // More than a pipe holds
+	request, err := NewRequest("POST", "http://localhost/x.cgi", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := &answerNoted{header: Header{}, began: make(chan struct{})}
+	start := time.Now()
+	handler.ServeHTTP(answer, request)
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("the request ended after %v: it waited for what the CGI left", elapsed)
+	}
+	if answer.status != 200 || answer.body.String() != "an answer" || stderr.String() != "a message" {
+		t.Errorf("%d %q, its standard error: %q", answer.status, answer.body.String(), stderr.String())
 	}
 }

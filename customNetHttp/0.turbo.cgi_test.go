@@ -35,19 +35,19 @@ func TestN106_GroupKilledAfterOutputEnds(t *testing.T) {
 	}
 	dir := t.TempDir()
 	mark, ready := filepath.Join(dir, "mark"), filepath.Join(dir, "ready")
-	cmd := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestN106_GroupKilledAfterOutputEnds$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestN106_GroupKilledAfterOutputEnds$")
 	cmd.Env = append(os.Environ(), "TURBO_N106_HELPER=cgi", "TURBO_N106_MARK="+mark, "TURBO_N106_READY="+ready)
 	output, writeEnd, err := turboCGIOutputPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd.Stdout = writeEnd
-	group := turboCGIPrepare(cmd)
-	if err := group.start(cmd); err != nil {
+	process, err := turboStart(cmd, false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	writeEnd.Close()
-	finished := output.watch(context.Background(), cmd, group)
+	finished := output.watch(context.Background(), process)
 	io.Copy(io.Discard, output) // Until the output closes: the CGI has ended
 	for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(ready); err == nil {
@@ -55,7 +55,7 @@ func TestN106_GroupKilledAfterOutputEnds(t *testing.T) {
 		}
 	}
 	time.Sleep(200 * time.Millisecond) // watch has seen the end of the CGI and of its output
-	group.kill()                       // The response couldn't be used
+	process.Kill()                     // The response couldn't be used
 	output.stop()
 	<-finished
 	time.Sleep(2500 * time.Millisecond)

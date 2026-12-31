@@ -22,34 +22,72 @@ For commercial licensing, please visit one of the following:
 
 package customNetHttp
 
-// Programs other than CGIs that run in a group of their own too (0.turbo.cgi_unix.go, 0.turbo.cgi_windows.go): the
-// workers of the preprocessors, which are kept running, and Certbot, which runs to its end.
+// How Turbo starts programs, each in a group of its own (0.turbo.cgi_unix.go, 0.turbo.cgi_windows.go). Those that run
+// the scripts of the sites, a CGI or a worker of the preprocessors, all go through TurboStartProgram. Certbot, which runs
+// to its end and isn't a script, through TurboCombinedOutput.
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
 )
 
-// TurboProcess is a process that Turbo keeps running in its own group. Killing it ends whatever it started, and on
-// Windows so does the end of Turbo.
+// TurboProgram is a program that runs scripts. It has nothing that only this process could give it: its input and its
+// output are files. turbo:P17
+type TurboProgram struct {
+	Path   string   // From Dir, if it is relative
+	Args   []string // The name of the program first
+	Dir    string
+	Env    []string // All its environment: without one it gets none, and never Turbo's
+	Stdin  *os.File // Without one, there is nothing to read
+	Stdout *os.File // Without one, as Stderr, what it writes is lost
+	Stderr *os.File
+	Worker bool // Kept running for many requests: what it started ends with it. What a CGI leaves goes on
+}
+
+// TurboProcess is a TurboProgram that runs, in its own group. Killing it ends whatever it started, and on Windows so
+// does the end of Turbo.
 type TurboProcess struct {
 	cmd    *exec.Cmd
 	group  *turboCGIGroup
+	worker bool
 	exited chan struct{}
 }
 
-// TurboStartProcess starts cmd, which isn't one of exec.CommandContext: Kill ends it. Its input and output are best
-// *os.File, which exec hands over without goroutines of its own.
-func TurboStartProcess(cmd *exec.Cmd) (*TurboProcess, error) {
+// TurboStartProgram starts a program that runs scripts: nothing else does. Whoever calls it closes its own copies of the
+// program's files, and calls Release in the end.
+func TurboStartProgram(program TurboProgram) (*TurboProcess, error) {
+	cmd := &exec.Cmd{Path: program.Path, Args: program.Args, Dir: program.Dir, Env: program.Env}
+	if cmd.Env == nil {
+		cmd.Env = []string{} // With nil, exec would give it Turbo's whole environment, TURBO_PASSWORD with it
+	}
+	// One by one: a nil *os.File in these fields isn't nil for exec
+	if program.Stdin != nil {
+		cmd.Stdin = program.Stdin
+	}
+	if program.Stdout != nil {
+		cmd.Stdout = program.Stdout
+	}
+	if program.Stderr != nil {
+		cmd.Stderr = program.Stderr
+	}
+	return turboStart(cmd, program.Worker)
+}
+
+// turboStart starts cmd, whose input and output are files: with something else, exec makes goroutines that Exited may
+// wait for.
+func turboStart(cmd *exec.Cmd, worker bool) (*TurboProcess, error) {
 	group := turboCGIPrepare(cmd)
-	cmd.Cancel = nil // Go only allows it in a command of CommandContext
+	cmd.Cancel = nil // Kill ends it, and Go only allows it in a command of CommandContext
 	if err := group.start(cmd); err != nil {
 		return nil, err
 	}
-	process := &TurboProcess{cmd: cmd, group: group, exited: make(chan struct{})}
+	process := &TurboProcess{cmd: cmd, group: group, worker: worker, exited: make(chan struct{})}
 	go func() {
-		group.wait(cmd)
-		group.exited()
+		group.wait(cmd) // On Linux the leader stays a zombie until Release
+		if worker {
+			group.exited()
+		}
 		close(process.exited)
 	}()
 	return process, nil
@@ -68,10 +106,13 @@ func (p *TurboProcess) Kill() {
 	p.cmd.Process.Kill() // On Windows it may have no Job Object
 }
 
-// Release waits for the end of the process, kills what it left running and lets its group go.
+// Release waits for the end of the process and lets its group go, which nothing kills afterwards. What a worker left
+// running is killed.
 func (p *TurboProcess) Release() {
 	<-p.exited
-	p.group.kill()
+	if p.worker {
+		p.group.kill()
+	}
 	p.group.release(p.cmd)
 }
 

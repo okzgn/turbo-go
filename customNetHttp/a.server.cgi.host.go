@@ -25,7 +25,6 @@ import (
 	"net"
 	"net/textproto"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -234,60 +233,32 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
 		ctx, cancel = context.WithTimeout(ctx, h.Timeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, h.Path) // turbo:P12: with the full path, CommandContext doesn't search PATH
-	cmd.Path, cmd.Err = path, nil           // as exec.Cmd{Path: path}, relative to Dir
-	cmd.Args = append([]string{h.Path}, h.Args...)
-	cmd.Dir = cwd
-	cmd.Env = env
-	cmd.Stderr = h.stderr()
-	cmd.WaitDelay = time.Second // don't wait for children that keep the input open
 	// turbo:P16: if the body can't be read whole, the CGI ends before its input does (see 0.turbo.cgi.go)
 	var input *turboCGIInput
 	if req.ContentLength != 0 {
 		input = newTurboCGIInput(req.Body, req.ContentLength)
-		cmd.Stdin = input
 	}
 	// turbo:P12: the output is read separately and the process goes in a group of its own (a Job Object on
 	// Windows): when the context expires the whole group is killed, and if the CGI ends, the processes it left
 	// with the output open are not waited for (see 0.turbo.cgi.go).
-	stdoutRead, stdoutWrite, err := turboCGIOutputPipe()
+	// turbo:P17: it is started as the workers are (TurboStartProgram).
+	cgi, err := turboStartCGI(ctx, TurboProgram{Path: path, Args: append([]string{h.Path}, h.Args...), Dir: cwd, Env: env}, input, h.stderr())
 	if err != nil {
-		internalError(err)
-		return
-	}
-	cmd.Stdout = stdoutWrite
-	group := turboCGIPrepare(cmd)
-	err = group.start(cmd)
-	stdoutWrite.Close()
-	if err != nil {
-		stdoutRead.stop()
 		if ctx.Err() == context.Canceled { // turbo:P14: the client went away before the CGI started: no one to answer, and no error of the CGI
 			panic(ErrAbortHandler)
 		}
 		internalError(err)
 		return
 	}
-	input.started(func() { // turbo:P16
-		group.kill()
-		cmd.Process.Kill() // Also where it has no group to kill (Windows, without its Job Object)
-	})
 	if hook := testHookStartProcess; hook != nil {
-		hook(cmd.Process)
+		hook(cgi.process.cmd.Process)
 	}
-	finished := stdoutRead.watch(ctx, cmd, group)
 	served := false // Until the response comes out of the CGI: if it doesn't (an error), its end is not waited for
-	defer func() {
-		if !served {
-			group.kill()
-			cmd.Process.Kill() // turbo:P14: also where it has no group to kill (Windows, without its Job Object): the error doesn't wait for the CGI
-		}
-		stdoutRead.stop()
-		<-finished
-	}()
+	defer func() { cgi.end(served) }()
 
 	// turbo:P12: header lines of up to 16 KiB (a long Set-Cookie or CSP) and 64 KiB in total; the
 	// errors respond with the template.
-	linebody := bufio.NewReaderSize(stdoutRead, turboCGIMaxHeaderLine)
+	linebody := bufio.NewReaderSize(cgi.output, turboCGIMaxHeaderLine)
 	headers := make(Header)
 	statusCode := 0
 	headerLines := 0
@@ -403,7 +374,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
 		// (because the child died itself), then the extra
 		// kill of an already-dead process is harmless (the PID
 		// won't be reused until the Wait above).
-		cmd.Process.Kill()
+		cgi.process.Kill() // turbo:P17: with what it started, as when ctx ends
 	}
 	if ctx.Err() != nil { // turbo:P12: cut off when the time ran out or because the client went away: it mustn't look complete
 		panic(ErrAbortHandler)

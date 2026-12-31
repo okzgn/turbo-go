@@ -22,15 +22,14 @@ For commercial licensing, please visit one of the following:
 
 package customNetHttp
 
-// The input of a CGI, its output and the end of its processes (turbo:P12, turbo:P16). A process that the CGI leaves
-// running inherits its output: the request doesn't wait for it to close it. The process group, or the Job Object on
-// Windows, is in 0.turbo.cgi_unix.go and 0.turbo.cgi_windows.go.
+// The input of a CGI, its output and the end of its processes (turbo:P12, turbo:P16, turbo:P17). A process that the CGI
+// leaves running inherits its output: the request doesn't wait for it to close it. The process group, or the Job Object
+// on Windows, is in 0.turbo.cgi_unix.go and 0.turbo.cgi_windows.go.
 
 import (
 	"context"
 	"io"
 	"os"
-	"os/exec"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,29 +45,18 @@ var turboCGIClockStart = time.Now()
 // turboCGINow is the time in nanoseconds on the monotonic clock, which a change of the system time doesn't affect.
 func turboCGINow() int64 { return int64(time.Since(turboCGIClockStart)) }
 
-// turboCGIInput is the body of a request on its way to a CGI (turbo:P16). exec closes the input of the CGI when the
-// body ends, also if it ends in an error, and the CGI would take a part for the whole: on an error, Read ends the CGI
-// first.
+// turboCGIInput is the body of a request on its way to a CGI (turbo:P16). The input of the CGI is closed when the body
+// ends, also if it ends in an error, and the CGI would take a part for the whole: on an error, Read ends the CGI first.
 type turboCGIInput struct {
 	body    io.Reader
-	missing int64         // What is left of the declared length, or -1 if it isn't known
-	running chan struct{} // Closed once end can be used
-	end     func()        // Ends the CGI and what it started
+	missing int64  // What is left of the declared length, or -1 if it isn't known
+	end     func() // Ends the CGI and what it started: set once it runs, before the first Read
 	failure atomic.Pointer[error]
 }
 
 // newTurboCGIInput is the input of a CGI that doesn't run yet, for a body of a length (-1: not known).
 func newTurboCGIInput(body io.Reader, length int64) *turboCGIInput {
-	return &turboCGIInput{body: body, missing: length, running: make(chan struct{})}
-}
-
-// started says how to end the CGI, which runs. Read may be waiting for it: exec reads the body from before Start
-// returns.
-func (in *turboCGIInput) started(end func()) {
-	if in != nil {
-		in.end = end
-		close(in.running)
-	}
+	return &turboCGIInput{body: body, missing: length}
 }
 
 func (in *turboCGIInput) Read(p []byte) (int, error) {
@@ -80,7 +68,6 @@ func (in *turboCGIInput) Read(p []byte) (int, error) {
 		err = io.ErrUnexpectedEOF
 	}
 	if err != nil && err != io.EOF {
-		<-in.running
 		in.failure.Store(&err) // Before the CGI ends, so that what it leaves of an answer isn't taken for one
 		in.end()
 	}
@@ -190,30 +177,23 @@ func (o *turboCGIOutput) stop() {
 // watch follows the process of a CGI, already started, and returns a channel that is closed when everything is settled.
 //
 // When the process ends, the output is read until turboCGIOutputGrace passes without new data, and what the process
-// left running goes on. When ctx ends, reading stops at once and the group is killed: by exec (cmd.Cancel) if the
-// process still ran, and here if it had ended.
+// left running goes on. When ctx ends, reading stops at once and the group is killed, also if the process had ended.
 //
-// The reader must call stop before waiting for the channel. Until then the group isn't released, and can still be
-// killed: P12 does it if the answer can't be used.
-func (o *turboCGIOutput) watch(ctx context.Context, cmd *exec.Cmd, group *turboCGIGroup) <-chan struct{} {
+// Unless ctx ends, the reader must call stop before waiting for the channel. Until then the group isn't released, and
+// can still be killed: P12 does it if the answer can't be used.
+func (o *turboCGIOutput) watch(ctx context.Context, process *TurboProcess) <-chan struct{} {
 	done := make(chan struct{})
-	exited := make(chan struct{})
-	go func() {
-		group.wait(cmd) // On Linux the leader stays a zombie until release
-		close(exited)
-	}()
 	go func() {
 		defer close(done)
 		defer func() {
 			<-o.stopped
-			group.release(cmd)
+			process.Release()
 		}()
 		select {
-		case <-exited:
+		case <-process.Exited():
 		case <-ctx.Done():
 			o.stop()
-			<-exited
-			group.kill() // exec kills no one if the process had already ended
+			process.Kill()
 			return
 		}
 		exitedAt := turboCGINow()
@@ -229,21 +209,120 @@ func (o *turboCGIOutput) watch(ctx context.Context, cmd *exec.Cmd, group *turboC
 			select {
 			case <-o.stopped:
 				if ctx.Err() != nil { // What it left doesn't go on
-					group.kill()
+					process.Kill()
 				}
 				return
 			case <-o.ended: // All the output is read
 				if ctx.Err() != nil {
-					group.kill()
+					o.stop()
+					process.Kill()
 				}
 				return
 			case <-ctx.Done():
-				group.kill()
 				o.stop()
+				process.Kill()
 				return
 			case <-time.After(max(turboCGIOutputGrace-idle, 50*time.Millisecond)):
 			}
 		}
 	}()
 	return done
+}
+
+// turboCGICopyGrace is how long, once a CGI has ended, its input and its standard error are still copied: what it left
+// running may keep them open.
+const turboCGICopyGrace = time.Second
+
+// turboCGI is a CGI that runs for a request. A program only gets files (TurboProgram): the body of the request goes to
+// it through a pipe, as what it writes to a standard error that isn't a file does. turbo:P17
+type turboCGI struct {
+	process  *TurboProcess
+	output   *turboCGIOutput
+	finished <-chan struct{} // From watch
+	pipes    []*os.File      // Turbo's ends of those pipes
+	copying  sync.WaitGroup
+}
+
+// turboStartCGI starts the program of a CGI, whose files it sets, for a request whose context is ctx. A request without
+// a body has no input (nil).
+func turboStartCGI(ctx context.Context, program TurboProgram, input *turboCGIInput, stderr io.Writer) (_ *turboCGI, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cgi := &turboCGI{}
+	var theirs []*os.File // The CGI's ends: once it has started, it has its own
+	defer func() {
+		turboCloseAll(theirs)
+		if err != nil {
+			turboCloseAll(cgi.pipes)
+			if cgi.output != nil {
+				cgi.output.stop()
+			}
+		}
+	}()
+	var copies []func()
+	if input != nil {
+		read, write, err := os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		program.Stdin, theirs, cgi.pipes = read, append(theirs, read), append(cgi.pipes, write)
+		copies = append(copies, func() {
+			io.Copy(write, input) // To its end, or until the CGI and what it left let go of their input
+			write.Close()
+		})
+	}
+	if file, isFile := stderr.(*os.File); isFile {
+		program.Stderr = file
+	} else {
+		read, write, err := os.Pipe()
+		if err != nil {
+			return nil, err
+		}
+		program.Stderr, theirs, cgi.pipes = write, append(theirs, write), append(cgi.pipes, read)
+		copies = append(copies, func() { io.Copy(stderr, read) })
+	}
+	output, stdout, err := turboCGIOutputPipe()
+	if err != nil {
+		return nil, err
+	}
+	cgi.output, program.Stdout, theirs = output, stdout, append(theirs, stdout)
+	if cgi.process, err = TurboStartProgram(program); err != nil {
+		return nil, err
+	}
+	if input != nil {
+		input.end = cgi.process.Kill // turbo:P16
+	}
+	for _, copyOne := range copies {
+		cgi.copying.Go(copyOne)
+	}
+	cgi.finished = output.watch(ctx, cgi.process)
+	return cgi, nil
+}
+
+// end returns once nothing of the request is in use. If its answer wasn't served (an error), the CGI is ended first,
+// with what it started: the error doesn't wait for it.
+func (cgi *turboCGI) end(served bool) {
+	if !served {
+		cgi.process.Kill()
+	}
+	cgi.output.stop()
+	<-cgi.finished
+	copied := make(chan struct{})
+	go func() {
+		cgi.copying.Wait()
+		close(copied)
+	}()
+	select {
+	case <-copied:
+	case <-time.After(turboCGICopyGrace):
+	}
+	turboCloseAll(cgi.pipes) // What still copies ends now
+	<-copied
+}
+
+func turboCloseAll(files []*os.File) {
+	for _, file := range files {
+		file.Close()
+	}
 }
