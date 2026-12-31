@@ -459,7 +459,9 @@ A proxy is a rewrite whose answer Turbo asks another server for, the **backend**
 
 In the panel they are under **Add proxy**, apart from the rewrites, and their target is only the address: `http://127.0.0.1:3000`. In `turbo.config` and in `addRewrite`, which have both in the same list, `proxy>` before the target says that it is a proxy and not a redirection: `"/api/": "proxy>http://127.0.0.1:3000"`.
 
-**The endpoint** is the [source](#rewrites) of a rewrite: `/api/` takes `/api` and everything inside, for every method, and `/`, the whole site. A longer source wins, so `/api/private/` → `/404.html` covers a part of the backend, and a rewrite to a page of the site leaves it out of a proxy of `/`. As that is what closes it, adding or deleting any rewrite in the endpoint of a proxy, or inside it, needs the current password ([§1.2]).
+**The endpoint** is the [source](#rewrites) of a rewrite: `/api/` takes `/api` and everything inside, for every method, and `/`, the whole site. A longer source wins, so `/api/private/` → `/404.html` covers a part of the backend, and a rewrite to a page of the site leaves it out of a proxy of `/`. As that is what closes it, adding or deleting any rewrite in the endpoint of a proxy, or inside it, in any capitals, needs the current password ([§1.2]).
+
+What covers a part of a backend covers it however the request writes it, as some backends take different spellings for the same: a request that a proxy would get, and that such a rewrite would take if capitals, a final `/`, the dots and spaces that end a name and what follows a `;` in it didn't count, gets 404.
 
 **The target** starts with `http://` or `https://` and has a host, without a user or a password, and maybe a port:
 
@@ -472,7 +474,7 @@ In the panel they are under **Add proxy**, apart from the rewrites, and their ta
 
 - The keywords may go in the path and in the query, never in the host. The parameters of the target win, as in a script.
 - **An expression** ([§6.3]) can choose the backend, or who gets in: `proxy>=IP == '203.0.113.7' ? 'http://127.0.0.1:3000' : ''`. The host is always written in it.
-- A request that goes above its folder (`..`), or has a `\` or `%00`, gets 404. One with `%2F` arrives as it was written, or gets 404 if the target has a path.
+- A request that goes above its folder (`..`, also followed by a `;`, which some servers drop), or has a `\` or `%00`, gets 404. One with `%2F` arrives as it was written, or gets 404 if the target has a path.
 - With HTTPS, the certificate of the backend has to be valid for its name, by the authorities that the system trusts.
 
 **The `Host` that the backend gets** depends on how its address is written:
@@ -490,7 +492,7 @@ In the panel they are under **Add proxy**, apart from the rewrites, and their ta
 - The other headers and the body, as they come and while they come, up to `MBB`. The panel's session cookies and the header `ok` never go out.
 - HTTP/1.1 always, whatever the visitor uses.
 
-**Its answer** goes out as it comes, whole, with its status, also if it is an error. The [headers of the site](#mime-types-and-headers) replace those of the same name. `Server` is Turbo's. Neither the MIME types, the indexes, the error pages nor the precompressed files of the site apply. Events (`text/event-stream`) and **WebSockets** work, these over HTTP/1.1, which browsers use for them.
+**Its answer** goes out as it comes, whole, with its status, also if it is an error. The [headers of the site](#mime-types-and-headers) replace those of the same name, but for a `Content-Security-Policy`, which goes with the backend's: browsers apply both. `Server` is Turbo's. Neither the MIME types, the indexes, the error pages nor the precompressed files of the site apply. Events (`text/event-stream`) and **WebSockets** work, these asked with a `GET` of HTTP/1.1 without a body, as browsers do: any other request goes on without asking for the change.
 
 **Its time** isn't limited by `WT` nor `WFT`, but by [`BT`](#5-general-configuration-api-setkey): how long it may go without a byte in either direction. A program that is silent for longer has to send something now and then: a WebSocket, a ping. The body of the request has to arrive within `RT`, as that of a script: raise it, with `MBB`, for large uploads.
 
@@ -502,6 +504,8 @@ In the panel they are under **Add proxy**, apart from the rewrites, and their ta
 | It has its [`BR`](#requests-to-a-backend) requests | 503 with `Retry-After: 2` |
 | The backend is Turbo itself, directly or through another server | 508 |
 | It ends halfway, or is silent for `BT` then | What came, and the connection is cut |
+
+A backend that asks Turbo for something mustn't send it the `Cdn-Loop` that it got, or the request gets 508.
 
 The page of those errors is the one of [§7.2], without the reason, which is in the log once a minute at most. The limits of each client, the denied IPs, HTTPS and the log of visits are those of the rest of the site.
 
@@ -553,7 +557,7 @@ The program runs the files of an extension: `cgi>`, the default, starts it for e
 | `delIndex` | File name | | `"Index deleted"`; `"Index not found"` |
 | `delAlias` | Host | | `"Alias deleted"`; `"Alias not found"`, `"Alias of another site"` |
 
-**`delSite`** deletes the folder of the site, with its subdomains, or that of the subdomain in `d`. Before that, it ends all that the user of the site has running ([§8.5]), empties its home folder and takes away its password. The account stays: if the site comes back, it is the same one. While it does, they answer 503 with `Retry-After: 2`. If its client closes the connection while it waits, nothing is deleted.
+**`delSite`** deletes the folder of the site, with its subdomains, or that of the subdomain in `d`. Before that, it ends all that the scripts of what it deletes have running ([§8.5]), and empties the home folder of its account and takes away its password, unless it is the account of the site of a deleted subdomain, which stays as it is. The account stays: if the site comes back, it is the same one. While it does, they answer 503 with `Retry-After: 2`. If its client closes the connection while it waits, nothing is deleted.
 
 | Answer | When |
 |---|---|
@@ -761,7 +765,7 @@ A token can't have a replaced character, nor contain another token or be inside 
 | 400 | `"The certificate wasn't asked for, as its files can't be written in their folder: …"` | The permissions of the site's folder |
 | 400 | `"The certificate was issued, but by the clock of this system it is already due for its renewal: check the clock"` | It is in place. Asking again would issue another |
 
-Certbot works in `turbo.certificates/<site>` or, on Windows as administrator, in `C:\ProgramData\Turbo\certificates\<site>`. The new `fullchain.pem` and `privkey.pem` go to the folder of the site and are put in use at once; until then, the previous ones stay in use. Without an adapter, the site serves the files of the challenges as they are: without redirections, rewrites, preprocessors nor computed headers.
+Certbot works in `turbo.certificates/<site>` or, on Windows as administrator, in `C:\ProgramData\Turbo\certificates\<site>`. On Windows it also reads `C:\Certbot\cli.ini`, whatever folders it is given: as administrator, Turbo makes `C:\Certbot` for the administrators only if it isn't there, and doesn't run Certbot while someone else can change that folder or that file. The new `fullchain.pem` and `privkey.pem` go to the folder of the site and are put in use at once; until then, the previous ones stay in use. Without an adapter, the site serves the files of the challenges as they are: without redirections, rewrites, preprocessors nor computed headers.
 
 **To delete it,** send `a=0`:
 
@@ -810,8 +814,8 @@ On Linux as root, and on Windows as administrator, the scripts of each site run 
 
 | Endpoint | `a` | Answers: 200, and 400 |
 |---|---|---|
-| `cfgU` | The new name of the account: `tb-` and 1 to 17 lower-case letters, digits, `-` or `_`. Empty, the one that Turbo gave it or, in a subdomain, the account of its site again | `"User renamed"`, `"The subdomain has its own user now"`, `"The subdomain uses the user of its site"`; `"User name unchanged"`, `"User name taken"`, `"Invalid user name: …"` |
-| `cfgK` | A password of 12 to 64 bytes, to use the account out of Turbo. Empty, none | `"Password saved. …"`, `"Password removed"`; `"The password must have 12 to 64 bytes, without control characters"`, `"The system refuses this password"`, `"This subdomain uses the user of its site: …"`, `"This user has no account in the system"` |
+| `cfgU` | The new name of the account: `tb-` and 1 to 17 lower-case letters, digits, `-` or `_`. Empty, the one that Turbo gave it or, in a subdomain, the account of its site again | `"User renamed"`, `"The subdomain has its own user now"`, `"The subdomain uses the user of its site"`; `"User name unchanged"`, `"User name taken"`, `"Invalid user name: …"`, `"The permissions of this site are still being set: try again"`, `"The @ of this site is that of …: change it there"` |
+| `cfgK` | A password of 12 to 64 bytes, to use the account out of Turbo. Empty, none | `"Password saved. …"`, `"Password removed"`; `"The password must have 12 to 64 bytes, without control characters"`, `"The system refuses this password"`, `"This subdomain uses the user of its site: …"`, `"This user has no account in the system"`, `"The @ of this site is that of …: change it there"` |
 | `cfgD` | The folders of the `@` in which the scripts can write, between commas; `/` for all of it, and empty for none | `"Writable folders saved"`; `"Folder not found: <folder>"`, `"Invalid folder: …"` |
 
 - The three need the current password of the panel in `b`.
@@ -822,6 +826,9 @@ On Linux as root, and on Windows as administrator, the scripts of each site run 
 - **`cfgD` is saved with `setC`,** as the other settings. The other two are applied in the system at once, and aren't in `turbo.config`. The same value again in `cfgD` sets the permissions again.
 - **If the permissions can't be set,** the answer 200 ends in `", but its scripts won't run for now: …"`, with the reason. Turbo tries again every 30 seconds, and the scripts answer 503 meanwhile.
 - **Two sites whose `@` is the same folder,** or that have one inside the other, use the same account, which is changed in the one that `UI` says.
+- **On Linux,** `turbo.config`, `turbo.visits`, `turbo.certificates`, `turbo.panel` and every `privkey*.pem` of the sites folder are closed to the sites every 30 seconds, also those put there by hand. What belongs to someone else can't be closed: the log says which, and the order that does.
+- **The data folder** (`STATE_DIRECTORY`) keeps the accounts of the sites, with their numbers, names and passwords. Keep it in a container: without it, the sites get new accounts (on Linux, never with the number of an `@`), without the names and passwords that you gave.
+- **On Windows, with `/` in `D`,** the `@` gets an empty file `turbo.keep`, which the scripts can't delete: an `@` that isn't empty can't be replaced with a link.
 
 ---
 

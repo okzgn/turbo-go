@@ -182,6 +182,9 @@ func testRootServer(t *testing.T, sites map[string]uint32) (server *rootServer, 
 	if real, err := realFolder(base); err == nil { // Without the short names of the variable TEMP
 		base = real
 	}
+	previousFolder, previousOwners := certbotDefaultFolder, certbotDefaultOwners
+	certbotDefaultFolder, certbotDefaultOwners = filepath.FromSlash(base)+`\certbot-defaults`, []securityID{systemID, administratorsID, ownID()}
+	t.Cleanup(func() { certbotDefaultFolder, certbotDefaultOwners = previousFolder, previousOwners })
 	data := base + "/data"
 	dir = base + "/sites/"
 	os.Mkdir(data, 0700)
@@ -362,13 +365,144 @@ func TestPermissionsOfSites(t *testing.T) {
 	linkFolder(t, outsideFolder, dir+"link.test")
 	os.Mkdir(dir+"c.test", 0700)
 	linkFolder(t, outsideFolder+"/@", dir+"c.test/@")
-	for _, folder := range []string{dir + "link.test/@", dir + "c.test/@"} {
-		if _, err := server.give(rootRequest{Site: "a.test", Folder: folder}); err == nil || !strings.Contains(err.Error(), "link") {
-			t.Errorf("%s, through a link, is given: %v", folder, err)
+	for i, site := range []string{"link.test", "c.test"} {
+		server.users.list.Users[site], server.users.made[site] = siteUser{Name: "tb-link", ID: uint32(4006 + i)}, true
+		if _, err := server.give(rootRequest{Site: site, Folder: dir + site + "/@"}); err == nil || !strings.Contains(err.Error(), "link") {
+			t.Errorf("%s, through a link, is given: %v", site, err)
+		}
+	}
+	// Only the @ of the site, or an upload of it, whatever is asked
+	for _, folder := range []string{dir, dir + "a.test", dir + "a.test/@/uploads", dir + "b.test/@", dir + "a.test/shop/@", dir + "a.test/@.upload-1/x"} {
+		if _, err := server.give(rootRequest{Site: "a.test", Folder: folder, Writable: []string{wholePublicFolder}}); err == nil {
+			t.Errorf("%s is given to a.test", folder)
 		}
 	}
 	if now := accessOf(t, filepath.FromSlash(outsideFolder+"/@")); !slices.Equal(now.entries, kept.entries) {
 		t.Errorf("what a link leads to has now\n%s", show(now.entries))
+	}
+}
+
+// A user that can write in all its @ could empty it and make it a junction, to another site or to the whole sites
+// directory, which the web process would answer with. A file that it can't delete keeps it from being empty.
+func TestAtThatCantBeEmptied(t *testing.T) {
+	server, dir := testRootServer(t, map[string]uint32{"a.test": 4001})
+	os.MkdirAll(dir+"a.test/@/uploads", 0700)
+	if problem := server.useDir(dir); problem != "" {
+		t.Fatal(problem)
+	}
+	account, public, kept := testAccount(4001), dir+"a.test/@", dir+"a.test/@/"+keptFileName
+	check := func(when string) {
+		t.Helper()
+		if now := accessOf(t, filepath.FromSlash(public)); now.can(account, accessDeleteBelow) || now.can(account, accessDelete) {
+			t.Errorf("%s, the user can delete the @ or what it has whatever its list is\n%s", when, show(now.entries))
+		}
+		if info, err := os.Lstat(kept); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("%s, there is no %s: %v", when, keptFileName, err)
+		}
+		if now := accessOf(t, filepath.FromSlash(kept)); !now.can(account, accessRead) || now.can(account, accessDelete) || now.can(account, 0x2) || now.can(account, accessWriteList) || !now.can(server.web.id, accessDelete) {
+			t.Errorf("%s, %s has\n%s", when, keptFileName, show(now.entries))
+		}
+	}
+	server.mustGive(t, dir, "a.test", wholePublicFolder)
+	check("given")
+	server.mustGive(t, dir, "a.test", wholePublicFolder)
+	check("given again")
+	if !writableGiven(public, wholePublicFolder) {
+		t.Error("given, but it says it isn't")
+	}
+	os.Remove(kept) // By someone who can, as an administrator
+	if writableGiven(public, wholePublicFolder) {
+		t.Errorf("without %s it says it is given: Turbo wouldn't put it back", keptFileName)
+	}
+	if err := os.WriteFile(kept, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if now := accessOf(t, filepath.FromSlash(kept)); !now.can(account, accessDelete) {
+		t.Fatalf("a file made there can't be deleted by the user, so the test says nothing\n%s", show(now.entries))
+	}
+	server.mustGive(t, dir, "a.test", wholePublicFolder)
+	check("made by someone else")
+	outside := filepath.ToSlash(t.TempDir())
+	os.WriteFile(outside+"/data", nil, 0600)
+	os.Remove(kept)
+	linkFolder(t, outside, kept)
+	server.mustGive(t, dir, "a.test", wholePublicFolder)
+	check("made a junction")
+	if _, err := os.Stat(outside + "/data"); err != nil {
+		t.Errorf("what the junction led to was deleted: %v", err)
+	}
+	server.mustGive(t, dir, "a.test", "uploads")
+	if now := accessOf(t, filepath.FromSlash(kept)); now.can(account, accessDelete) || now.can(account, 0x2) {
+		t.Errorf("once it can't write in all of it, %s has\n%s", keptFileName, show(now.entries))
+	}
+}
+
+// The user of a site may empty its home folder and make it a junction, to a folder whose content the administrator
+// process would delete with its rights.
+func TestHomeMadeAJunction(t *testing.T) {
+	server, _ := testRootServer(t, map[string]uint32{"a.test": 4001})
+	home, account := server.users.home("a.test"), siteUser{ID: 4001}
+	old := time.Now().Add(-2 * temporariesAge)
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(home+"/temporary", nil, 0600)
+	if err := server.accountTask(account, "a.test", "empty"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(home + "/temporary"); err == nil {
+		t.Error("a home folder isn't emptied")
+	}
+	victim := filepath.ToSlash(t.TempDir())
+	os.WriteFile(victim+"/data", nil, 0600)
+	os.Chtimes(victim+"/data", old, old)
+	os.Remove(home)
+	linkFolder(t, victim, home)
+	for _, task := range []string{"clean", "empty"} {
+		if err := server.accountTask(account, "a.test", task); err == nil {
+			t.Errorf("%s goes on through a junction", task)
+		}
+	}
+	if _, err := os.Stat(victim + "/data"); err != nil {
+		t.Errorf("what a junction leads to was deleted: %v", err)
+	}
+}
+
+// Certbot on Windows reads C:\Certbot\cli.ini, whose hooks it runs, and any user can make C:\Certbot.
+func TestCertbotDefaultsFolder(t *testing.T) {
+	trusted := []securityID{systemID, administratorsID, ownID()}
+	base := filepath.FromSlash(t.TempDir())
+	folder := base + `\Certbot`
+	if problem := certbotDefaultsProblem(folder, trusted); problem != "" {
+		t.Fatal(problem)
+	}
+	if now := accessOf(t, folder); now.can(testAccount(5000), 0x2) || !now.protected {
+		t.Errorf("made for others than the trusted\n%s", show(now.entries))
+	}
+	closed := accessList{protected: true, entries: []accessEntry{allow(ownID(), accessAll, allBelow)}}
+	open := accessList{protected: true, entries: []accessEntry{allow(ownID(), accessAll, allBelow), allow(testAccount(5000), accessModify, allBelow)}}
+	setAccess(t, folder, open)
+	if certbotDefaultsProblem(folder, trusted) == "" {
+		t.Error("another user can put a cli.ini there")
+	}
+	setAccess(t, folder, closed)
+	if err := os.WriteFile(folder+`\cli.ini`, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if problem := certbotDefaultsProblem(folder, trusted); problem != "" {
+		t.Error(problem)
+	}
+	setAccess(t, folder+`\cli.ini`, open)
+	if certbotDefaultsProblem(folder, trusted) == "" {
+		t.Error("another user can change cli.ini")
+	}
+	if certbotDefaultsProblem(folder, []securityID{systemID, administratorsID}) == "" {
+		t.Error("someone that isn't an administrator can change what Certbot reads")
+	}
+	other := filepath.FromSlash(t.TempDir())
+	linkFolder(t, other, base+`\linked`)
+	if certbotDefaultsProblem(base+`\linked`, trusted) == "" {
+		t.Error("a junction is taken for the folder")
 	}
 }
 
@@ -416,7 +550,8 @@ func TestDirAllowed(t *testing.T) {
 	}
 	programs, profile := filepath.ToSlash(os.Getenv("ProgramFiles")), filepath.ToSlash(os.Getenv("USERPROFILE"))
 	for folder, never := range map[string]bool{"C:/Windows": true, "c:/windows/system32/": true, "C:/": true, programs: true, programs + "/Turbo": false, "C:/ProgramData": true, "C:/ProgramData/Turbo": true, "C:/ProgramData/Turbo/sites/": false, "C:/ProgramData/Turbo/web": true,
-		profile: true, filepath.ToSlash(filepath.Dir(profile)): true, profile + "/sites": false, "D:/sites": false, "C:/WindowsSites": false} {
+		profile: true, filepath.ToSlash(filepath.Dir(profile)): true, profile + "/sites": false, "D:/sites": false, "C:/WindowsSites": false,
+		filepath.ToSlash(filepath.Dir(profile)) + "/someone-else/": true, filepath.ToSlash(filepath.Dir(profile)) + "/someone-else/sites": false} {
 		if why := neverSites(folder, "C:/ProgramData/Turbo"); (why != "") != never {
 			t.Errorf("%s: %q; expected it to be refused: %v", folder, why, never)
 		}

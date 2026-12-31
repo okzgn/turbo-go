@@ -543,7 +543,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	function isProxy(value){ return proxyOf(value) != null; }
 	function withoutProxyMark(value){ return (isProxy(value) ? proxyOf(value) : value); }
 	function proxyTakes(context, source){ // As the server: a rewrite there covers a part of the backend, and without it the visitors would reach it
-		var rewrites = (subdomainOf(context) || {})[CONFIG_KEYS.REWRITES] || {}; return Object.keys(rewrites).some(function(k){ return isProxy(rewrites[k]) && (k == source || /\/$/.test(k) && (source + '/').indexOf(k) == 0); });
+		var rewrites = (subdomainOf(context) || {})[CONFIG_KEYS.REWRITES] || {}; return Object.keys(rewrites).some(function(k){ return isProxy(rewrites[k]) && (k = k.toLowerCase(), k == source.toLowerCase() || /\/$/.test(k) && (source.toLowerCase() + '/').indexOf(k) == 0); });
 	}
 	function renderRewrites(container, entries, lists){
 		lists = [{}, {}], Object.keys(entries || {}).forEach(function(k){ lists[+isProxy(entries[k])][k] = entries[k]; });
@@ -1400,7 +1400,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	siteUserPasswordLink.onclick = function(a, context){
 		a.preventDefault(), a.stopPropagation(), context = getCurrentContext();
 		showDialog('prompt', {
-			text: 'New password for the account "' + (siteSettingsDefs['U'].value || '') + '", to use it out of Turbo (12 to 64 characters; empty: only Turbo uses it):',
+			text: 'New password for the account "' + (siteSettingsDefs['U'].value || '') + '", to use it out of Turbo (12 to 64 bytes; empty: only Turbo uses it):',
 			secret: true,
 			okFn: function(o, password){
 				if(!password){
@@ -1485,7 +1485,9 @@ document.addEventListener('DOMContentLoaded', function(){
 		});
 	};
 	const PROXY_CHOICES = [
-		{ value: 'keep', label: 'With the endpoint: /api/a goes as /api/a', wrap: function(t){ return t.replace(/\/+$/, ''); }, unwrap: function(v){ return (/^(https?:\/\/[^\/?#]*)?$/i.test(v) ? v : null); } },
+		{ value: 'keep', label: 'With the endpoint: /api/a goes as /api/a', wrap: function(t){ return t.replace(/\/+$/, ''); }, unwrap: function(v){ return (/^(https?:\/\/[^\/?#]*)?$/i.test(v) ? v : null); }, problem: function(t){
+			return (/^https?:\/\//i.test(t.trim()) && !/^https?:\/\/[^\/?#]*\/*$/i.test(t.trim()) ? 'With a path, every request would ask the backend for it: write only the host, or choose Another target' : '');
+		} },
 		{ value: 'strip', label: 'Without the endpoint: /api/a goes as /a', wrap: function(t){ return t.replace(/\/+$/, '') + '/{REWRITE_COMPLEMENT}'; }, unwrap: function(v){ return ((v = /^([^=?#][^?#]*)\/\{REWRITE_COMPLEMENT\}$/.exec(v)) ? v[1] : null); } },
 		{ value: 'other', label: 'Another target, with keywords', fallback: true, wrap: function(t){ return t; }, unwrap: function(v){ return v; } },
 		EXPRESSION_CHOICES[1]

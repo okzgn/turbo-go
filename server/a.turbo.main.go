@@ -2473,6 +2473,10 @@ func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *
 	}
 	var vary []string
 	rewriteResult, proxied := strings.CutPrefix(rewriteResult, "P")
+	if proxied && coveredSpelledOtherwise(pathWithoutQuery, matchedRewrite, site.siteDomain, site.siteSubdomain) {
+		reqMsg(responseWriter, 404)
+		return chosenPath{}, false
+	}
 	if source, isExpression := strings.CutPrefix(rewriteResult, "X"); isExpression {
 		read := &expressionRequest{request: request, site: site, rewriteMatch: matchedRewrite, requestPath: pathWithoutQuery, overTLS: overTLS}
 		var answered bool
@@ -2522,6 +2526,7 @@ func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *
 		}
 		// The backend gets no fragment, and the parameters of the target win, as in a script
 		_, sent, _ := strings.Cut(request.RequestURI, "?")
+		sent = strings.ReplaceAll(sent, "#", "%23") // As writeQueryAsSent writes it
 		if own, both := strings.CutSuffix(query, "&"+sent); both && sent != "" {
 			query = own
 			if kept := clientParameters(sent, own[1:]); kept != "" {
@@ -2872,10 +2877,11 @@ func writePathSegments(result *strings.Builder, value string) {
 	}
 }
 
-// writeQueryAsSent writes a query as the request sent it, but for its control characters.
+// writeQueryAsSent writes a query as the request sent it, but for its control characters, and its "#": a request has no
+// fragment, and one would cut there what the target adds.
 func writeQueryAsSent(result *strings.Builder, query string) {
 	for i := 0; i < len(query); i++ {
-		if c := query[i]; c < 0x20 || c == 0x7f {
+		if c := query[i]; c < 0x20 || c == 0x7f || c == '#' {
 			fmt.Fprintf(result, "%%%02X", c)
 		} else {
 			result.WriteByte(c)

@@ -51,7 +51,8 @@ const (
 // siteUsersSystem is what siteUsers needs only on Linux.
 type siteUsersSystem struct {
 	first, last uint32
-	onlyNumbers string // Why the users don't have an account in the system; "" if they have it
+	onlyNumbers string        // Why the users don't have an account in the system; "" if they have it
+	sites       func() string // The sites directory, once there is one
 }
 
 func (account siteUser) systemUser() systemUser {
@@ -171,7 +172,11 @@ func (users *siteUsers) newAccount(_ string, name string) (siteUser, error) {
 
 // freeNumber is the first number that no user of the list and no account of the system has. Callers hold accounts.
 func (users *siteUsers) freeNumber() (uint32, error) {
-	taken := map[uint32]bool{users.web.uid: true, users.web.gid: true}
+	taken := map[uint32]bool{}
+	if users.sites != nil {
+		taken = numbersOfFolders(users.sites())
+	}
+	taken[users.web.uid], taken[users.web.gid] = true, true
 	users.mutex.Lock()
 	for _, account := range users.list.Users {
 		taken[account.ID] = true
@@ -191,6 +196,34 @@ func (users *siteUsers) freeNumber() (uint32, error) {
 		return number, nil
 	}
 	return 0, errors.New("there is no free number for the user of the site")
+}
+
+// numbersOfFolders are those of the owner and the group of each @ of the sites directory dir, of its domains and of
+// their subdomains. With the list of the users lost, as in a container without a volume for its data, an @ still opens
+// to the number that its site had, until the site is given another: no site gets a number that opens the @ of one.
+func numbersOfFolders(dir string) map[uint32]bool {
+	numbers := map[uint32]bool{}
+	var look func(folder string, depth int)
+	look = func(folder string, depth int) {
+		entries, _ := os.ReadDir(folder)
+		for _, entry := range entries {
+			path := folder + entry.Name()
+			switch {
+			case strings.HasPrefix(entry.Name(), publicDirName): // Also what an interrupted upload left
+				if info, err := os.Stat(path); err == nil { // Also one deployed through a link
+					if status, ok := sysStat(info); ok {
+						numbers[status.Uid], numbers[status.Gid] = true, true
+					}
+				}
+			case depth > 0 && (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0):
+				look(path+"/", depth-1)
+			}
+		}
+	}
+	if dir != "" {
+		look(dir, 2)
+	}
+	return numbers
 }
 
 // makeAccount has the account and the home folder of a user of the list as they should be. Callers hold accounts.
@@ -236,7 +269,7 @@ func (users *siteUsers) makeAccount(site string, entry *siteUser) error {
 		return err
 	}
 	// Just made, or of the number that the user had before the list was lost
-	changeOwner(folder, entry.systemUser(), func(uint32) bool { return true }, nil, nil)
+	changeOwner(folder, entry.systemUser(), func(uint32) bool { return true }, nil, nil, nil)
 	return folder.Lchown(".", int(entry.ID), int(entry.ID))
 }
 
@@ -348,10 +381,15 @@ func siteAccountTask(arguments []string) int {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-	case "clean":
-		cleanHome(home, time.Now().Add(-temporariesAge))
-	case "empty":
-		cleanHome(home, time.Now().Add(time.Hour))
+	case "clean", "empty":
+		limit := time.Now().Add(-temporariesAge)
+		if task == "empty" {
+			limit = time.Now().Add(time.Hour)
+		}
+		if inside, err := os.OpenRoot(home); err == nil { // With the account of the site: no more than it can do
+			cleanHome(inside, limit)
+			_ = inside.Close()
+		}
 	default:
 		return 1
 	}

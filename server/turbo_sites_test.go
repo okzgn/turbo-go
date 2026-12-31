@@ -16,7 +16,10 @@ func TestCleanWritable(t *testing.T) {
 		{"", "", true}, {" , ,", "", true}, {"/", "/", true}, {"uploads", "uploads", true}, {"/wp-content/uploads/", "wp-content/uploads", true},
 		{"b, a,b/", "a,b", true}, {"a//b,./c", "a/b,c", true}, {".", "/", true}, {"files with spaces,ñ", "files with spaces,ñ", true},
 		{"..", "", false}, {"a/../../b", "", false}, {"a/..", "", false}, {"a\\b", "", false}, {"a\nb", "", false}, {"a\x00", "", false}, {"a\xff", "", false},
-		{"..a", "..a", true}, {strings.Repeat("a", maxWritableBytes), strings.Repeat("a", maxWritableBytes), true}, {strings.Repeat("a", maxWritableBytes+1), "", false},
+		{"..a", "..a", true}, {"/, uploads", "/", true}, {"uploads,.", "/", true},
+		// Each folder loses its spaces by itself: a ".." can't pass for them and become all of the @.
+		{"uploads, ..", "", false}, {"uploads/.. ", "", false}, {" ..", "", false}, {".. ,a", "", false}, {"a/ .. /b", "", false}, {"uploads,../cache", "", false},
+		{strings.Repeat("a", maxWritableBytes), strings.Repeat("a", maxWritableBytes), true}, {strings.Repeat("a", maxWritableBytes+1), "", false},
 	} {
 		writable, valid := cleanWritable(test.value)
 		if valid != test.valid || valid && writable != test.writable {

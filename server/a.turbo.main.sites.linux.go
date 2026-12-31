@@ -124,7 +124,16 @@ func (access *siteAccess) setPermissions(site string, folder string, upload bool
 		return err
 	}
 	defer inside.Close()
-	if err := inside.Chmod(".", publicPermissions(access.writable)); err != nil { // First: from here on, no one else enters
+	// First: from here on, no one else enters. Nor its group while it isn't the user of the site: it may be that of
+	// another one, until "give" sets it
+	mode := publicPermissions(access.writable)
+	closed := mode
+	if info, err := inside.Stat("."); err != nil {
+		return err
+	} else if status, ok := sysStat(info); ok && status.Gid != access.account.ID {
+		closed = 0o700
+	}
+	if err := inside.Chmod(".", closed); err != nil {
 		return err
 	}
 	writable := writableFolders(access.writable)
@@ -151,6 +160,11 @@ func (access *siteAccess) setPermissions(site string, folder string, upload bool
 		}
 		if answer.Left > 0 {
 			slog.Warn("Some of what a site has belongs to someone else, and stays as it is. To give it to Turbo: sudo chown -R "+ownName()+": "+folder, "site", site, "how much", answer.Left, "some of it", answer.Example)
+		}
+		if closed != mode {
+			if err := inside.Chmod(".", mode); err != nil {
+				return err
+			}
 		}
 		if info, err := inside.Stat("."); err != nil {
 			return err
@@ -256,23 +270,21 @@ func keepSitesClosed(dir string) {
 	if folder := closedAbove(dir, systemUser{uid: highestSiteNumber, gid: highestSiteNumber}); folder != "" {
 		slog.Warn("The users of the sites can't go through a folder above the sites directory: their scripts will fail. To let them: sudo chmod o+x "+folder, "directory", dir)
 	}
-	if startDir != dir {
-		closeOwn(startDir+configFileName, 0o600)
-	}
+	closeSecrets(dir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	var readable []string
 	sites := writableOfSites()
-	isSite := func(folder string) bool {
-		if _, active := sites[folder]; active {
-			return true
-		}
-		_, err := os.Lstat(dir + folder + "/" + publicDirName)
-		return err == nil
+	isSite := func(folder string) bool { // An active one: a copy, or one that isn't, is like any other folder
+		_, active := sites[folder]
+		return active
 	}
 	note := func(path string, entry fs.DirEntry) {
+		if public, err := os.Lstat(dir + path + "/" + publicDirName); err == nil && public.IsDir() && public.Mode().Perm()&0o005 == 0 {
+			return // That of a site, closed already: what it has is what matters
+		}
 		if info, err := entry.Info(); err == nil && info.Mode()&fs.ModeSymlink == 0 && info.Mode().Perm()&0o004 != 0 {
 			readable = append(readable, dir+path)
 		}
@@ -280,11 +292,8 @@ func keepSitesClosed(dir string) {
 	for _, entry := range entries {
 		name := entry.Name()
 		switch {
-		case name == devGUIDirName || name == "lost+found" || strings.HasPrefix(name, deletedFolderMark):
-		case name == certificatesDirName || name == panelCertDirName:
-			closeOwn(dir+name, 0o700)
-		case !entry.IsDir() && strings.HasPrefix(name, "turbo."):
-			closeOwn(dir+name, 0o600)
+		case name == devGUIDirName || name == "lost+found" || strings.HasPrefix(name, deletedFolderMark) ||
+			name == certificatesDirName || name == panelCertDirName || !entry.IsDir() && strings.HasPrefix(name, "turbo."): // closeSecrets
 		case !entry.IsDir():
 			note(name, entry)
 		default:
@@ -319,24 +328,71 @@ func keepSiteFolderClosed(dir string, site string) {
 	domain, _, _ := strings.Cut(site, "/")
 	closeOwn(dir+domain, 0o711)
 	closeOwn(dir+site, 0o711)
-	entries, _ := os.ReadDir(dir + site)
+	closeKeys(dir+site, 0)
+}
+
+// closeSecrets keeps the users of the sites from reading the settings, the certificates and the private keys that are in
+// the sites directory, also those put there by hand since the last time: reviewSites does it every 30 s.
+func closeSecrets(dir string) {
+	if startDir != dir {
+		closeOwn(startDir+configFileName, 0o600)
+	}
+	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), keyFileName) && entry.Type().IsRegular() {
-			closeOwn(dir+site+"/"+entry.Name(), 0o600)
+		switch name := entry.Name(); {
+		case name == certificatesDirName || name == panelCertDirName:
+			closeOwn(dir+name, 0o700)
+		case !entry.IsDir() && strings.HasPrefix(name, "turbo."):
+			permissions := fs.FileMode(0o600)
+			if info, err := entry.Info(); err == nil {
+				permissions |= info.Mode().Perm() & 0o100 // A script of yours with such a name stays one
+			}
+			closeOwn(dir+name, permissions)
+		case entry.IsDir() || entry.Type()&fs.ModeSymlink != 0: // A domain, and its subdomains
+			closeKeys(dir+name, 1)
 		}
 	}
 }
 
-// closeOwn gives something of Turbo's its permissions.
+// closeKeys closes the private keys of a folder, and of the folders in it down to depth.
+func closeKeys(folder string, depth int) {
+	entries, _ := os.ReadDir(folder)
+	for _, entry := range entries {
+		switch name := entry.Name(); {
+		case strings.HasPrefix(name, keyFileName) && entry.Type().IsRegular():
+			closeOwn(folder+"/"+name, 0o600)
+		case depth > 0 && entry.IsDir() && !siteFolderEntry(name):
+			closeKeys(folder+"/"+name, depth-1)
+		}
+	}
+}
+
+// readableSecrets are the secrets of someone else's that the users of the sites can read, once said.
+var readableSecrets sync.Map
+
+// closeOwn gives something of Turbo's its permissions. Of someone else's, which it can't change, it says once that the
+// users of the sites can read it, if it has a secret.
 func closeOwn(path string, permissions fs.FileMode) {
 	path = strings.TrimSuffix(path, "/")
 	info, err := os.Lstat(path)
-	if status, ok := sysStat(info); err != nil || !ok || status.Uid != ownNumber() || info.Mode()&fs.ModeSymlink != 0 || info.Mode().Perm() == permissions {
+	status, ok := sysStat(info)
+	if err != nil || !ok || info.Mode()&fs.ModeSymlink != 0 {
 		return
 	}
-	if err := os.Chmod(path, permissions); err != nil {
-		slog.Warn("The permissions of something of Turbo's can't be set", "path", path, "error", err)
+	switch {
+	case status.Uid != ownNumber():
+		if permissions&0o077 == 0 && info.Mode().Perm()&0o007 != 0 {
+			if _, said := readableSecrets.LoadOrStore(path, true); !said {
+				slog.Warn("Settings or keys of "+serverName+" belong to someone else, and the scripts of the sites can read them. To close them: sudo chown -R "+ownName()+": "+path+" && sudo chmod -R o-rwx "+path, "path", path)
+			}
+			return
+		}
+	case info.Mode().Perm() != permissions:
+		if err := os.Chmod(path, permissions); err != nil {
+			slog.Warn("The permissions of something of Turbo's can't be set", "path", path, "error", err)
+		}
 	}
+	readableSecrets.Delete(path)
 }
 
 // closedAbove is the first folder above path, as the disk has it, that an account can't go through, or "".

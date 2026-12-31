@@ -57,6 +57,10 @@ func cleanWritable(value string) (writable string, valid bool) {
 		if folder == "" {
 			continue
 		}
+		// Each one by itself, without its spaces: Clean would make something else of a "..", up to all of the @.
+		if slices.ContainsFunc(strings.Split(folder, "/"), func(name string) bool { return strings.TrimSpace(name) == ".." }) {
+			return "", false
+		}
 		if folder = strings.TrimPrefix(path.Clean("/"+folder), "/"); folder == "" {
 			folder = wholePublicFolder
 		}
@@ -65,8 +69,8 @@ func cleanWritable(value string) (writable string, valid bool) {
 		}
 		folders = append(folders, folder)
 	}
-	if strings.Contains("/"+value+"/", "/../") { // Clean would make something else of it
-		return "", false
+	if slices.Contains(folders, wholePublicFolder) { // The others are inside it
+		folders = []string{wholePublicFolder}
 	}
 	slices.Sort(folders)
 	writable = strings.Join(slices.Compact(folders), ",")

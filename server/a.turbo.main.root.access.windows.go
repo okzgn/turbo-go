@@ -57,6 +57,7 @@ var (
 	procRtlNtStatusToDosError      = lazySystemProc("ntdll.dll", "RtlNtStatusToDosError")
 	procGetFinalPathNameByHandle   = lazySystemProc("kernel32.dll", "GetFinalPathNameByHandleW")
 	procGetFileInformationByHandle = lazySystemProc("kernel32.dll", "GetFileInformationByHandleEx")
+	procSetFileInformationByHandle = lazySystemProc("kernel32.dll", "SetFileInformationByHandle")
 )
 
 // Access rights (winnt.h)
@@ -493,6 +494,15 @@ type ntStatus struct {
 // openInside opens something by its path from an open folder, with "/" or "\". A link anywhere in the path is an error,
 // but at its end, where it is the link that is opened.
 func openInside(folder syscall.Handle, path string, access uint32) (syscall.Handle, error) {
+	return ntOpenInside(folder, path, access, 1 /* FILE_OPEN */)
+}
+
+// makeInside is openInside that makes a file if there is nothing there.
+func makeInside(folder syscall.Handle, name string, access uint32) (syscall.Handle, error) {
+	return ntOpenInside(folder, name, access, 3 /* FILE_OPEN_IF */)
+}
+
+func ntOpenInside(folder syscall.Handle, path string, access uint32, disposition uintptr) (syscall.Handle, error) {
 	fail := func(err error) (syscall.Handle, error) {
 		return syscall.InvalidHandle, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -509,7 +519,7 @@ func openInside(folder syscall.Handle, path string, access uint32) (syscall.Hand
 	open := func() uint32 {
 		// #nosec G103 -- NtCreateFile takes its arguments by address
 		result, _, _ := procNtCreateFile.Call(uintptr(unsafe.Pointer(&handle)), uintptr(access|accessSynchronize|fileReadAttributes), uintptr(unsafe.Pointer(&object)), uintptr(unsafe.Pointer(&status)),
-			0, 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|4 /* FILE_SHARE_DELETE */, 1 /* FILE_OPEN */, fileOpenReparsePoint|fileOpenForBackup|fileSynchronous, 0, 0)
+			0, 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|4 /* FILE_SHARE_DELETE */, disposition, fileOpenReparsePoint|fileOpenForBackup|fileSynchronous, 0, 0)
 		return uint32(result)
 	}
 	result := open()
@@ -522,6 +532,17 @@ func openInside(folder syscall.Handle, path string, access uint32) (syscall.Hand
 		return fail(syscall.Errno(code))
 	}
 	return handle, nil
+}
+
+// deleteOpened deletes what was opened with accessDelete, once its handle is closed.
+func deleteOpened(handle syscall.Handle) error {
+	const dispositionInfo = 4 // FileDispositionInfo
+	remove := byte(1)
+	// #nosec G103 -- SetFileInformationByHandle takes the structure by address
+	if ok, _, err := procSetFileInformationByHandle.Call(uintptr(handle), dispositionInfo, uintptr(unsafe.Pointer(&remove)), unsafe.Sizeof(remove)); ok == 0 {
+		return err
+	}
+	return nil
 }
 
 // openedFile is what is known of something open.

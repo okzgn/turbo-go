@@ -459,7 +459,9 @@ Un proxy es una reescritura cuya respuesta pide Turbo a otro servidor, el **back
 
 En el panel están bajo **Add proxy**, aparte de las reescrituras, y su destino es solo la dirección: `http://127.0.0.1:3000`. En `turbo.config` y en `addRewrite`, que tienen los dos en la misma lista, `proxy>` delante del destino dice que es un proxy y no una redirección: `"/api/": "proxy>http://127.0.0.1:3000"`.
 
-**El endpoint** es el [origen](#reescrituras) de una reescritura: `/api/` toma `/api` y todo lo que hay dentro, con cualquier método, y `/`, el sitio entero. Un origen más largo gana, así que `/api/private/` → `/404.html` tapa una parte del backend, y una reescritura a una página del sitio la deja fuera de un proxy de `/`. Como eso es lo que la cierra, añadir o borrar cualquier reescritura en el endpoint de un proxy, o dentro de él, pide la contraseña actual ([§1.2]).
+**El endpoint** es el [origen](#reescrituras) de una reescritura: `/api/` toma `/api` y todo lo que hay dentro, con cualquier método, y `/`, el sitio entero. Un origen más largo gana, así que `/api/private/` → `/404.html` tapa una parte del backend, y una reescritura a una página del sitio la deja fuera de un proxy de `/`. Como eso es lo que la cierra, añadir o borrar cualquier reescritura en el endpoint de un proxy, o dentro de él, con las mayúsculas que sea, pide la contraseña actual ([§1.2]).
+
+Lo que tapa una parte de un backend la tapa como sea que la escriba la petición, porque hay backends que toman formas distintas por la misma: una petición que recibiría un proxy, y que una de esas reescrituras tomaría si no contaran las mayúsculas, una `/` final, los puntos y espacios con que termina un nombre ni lo que sigue a un `;` en él, recibe 404.
 
 **El destino** empieza por `http://` o `https://` y tiene un host, sin usuario ni contraseña, y si hace falta un puerto:
 
@@ -472,7 +474,7 @@ En el panel están bajo **Add proxy**, aparte de las reescrituras, y su destino 
 
 - Las palabras clave pueden ir en la ruta y en la consulta, nunca en el host. Ganan los parámetros del destino, como en un script.
 - **Una expresión** ([§6.3]) puede elegir el backend, o quién entra: `proxy>=IP == '203.0.113.7' ? 'http://127.0.0.1:3000' : ''`. El host siempre está escrito en ella.
-- Una petición que sube de su carpeta (`..`), o que tiene una `\` o `%00`, recibe 404. Una con `%2F` llega tal como se escribió, o recibe 404 si el destino tiene una ruta.
+- Una petición que sube de su carpeta (`..`, también seguido de un `;`, que hay servidores que quitan), o que tiene una `\` o `%00`, recibe 404. Una con `%2F` llega tal como se escribió, o recibe 404 si el destino tiene una ruta.
 - Con HTTPS, el certificado del backend tiene que valer para su nombre, según las autoridades en las que confía el sistema.
 
 **El `Host` que recibe el backend** depende de cómo está escrita su dirección:
@@ -490,7 +492,7 @@ En el panel están bajo **Add proxy**, aparte de las reescrituras, y su destino 
 - Las demás cabeceras y el cuerpo, tal como llegan y mientras llegan, hasta `MBB`. Nunca salen las cookies de sesión del panel ni la cabecera `ok`.
 - HTTP/1.1 siempre, use lo que use el visitante.
 
-**Su respuesta** sale según llega, entera, con su estado, también si es un error. Las [cabeceras del sitio](#tipos-mime-y-cabeceras) sustituyen a las del mismo nombre. `Server` es la de Turbo. No se aplican los tipos MIME, los índices, las páginas de error ni los archivos precomprimidos del sitio. Funcionan los eventos (`text/event-stream`) y los **WebSockets**, estos por HTTP/1.1, que es lo que usan los navegadores para ellos.
+**Su respuesta** sale según llega, entera, con su estado, también si es un error. Las [cabeceras del sitio](#tipos-mime-y-cabeceras) sustituyen a las del mismo nombre, salvo una `Content-Security-Policy`, que va con la del backend: el navegador aplica las dos. `Server` es la de Turbo. No se aplican los tipos MIME, los índices, las páginas de error ni los archivos precomprimidos del sitio. Funcionan los eventos (`text/event-stream`) y los **WebSockets**, estos pedidos con un `GET` de HTTP/1.1 sin cuerpo, como hacen los navegadores: cualquier otra petición sigue sin pedir el cambio.
 
 **Su tiempo** no lo limitan `WT` ni `WFT`, sino [`BT`](#5-api-de-configuración-general-setclave): cuánto puede estar sin que pase un byte en ningún sentido. Un programa que calla más tiempo tiene que enviar algo de vez en cuando: un WebSocket, un ping. El cuerpo de la petición tiene que llegar en `RT`, como el de un script: súbalo, con `MBB`, para las subidas grandes.
 
@@ -502,6 +504,8 @@ En el panel están bajo **Add proxy**, aparte de las reescrituras, y su destino 
 | Tiene ya sus [`BR`](#peticiones-a-un-backend) peticiones | 503 con `Retry-After: 2` |
 | El backend es el propio Turbo, directamente o a través de otro servidor | 508 |
 | Termina a medias, o calla entonces durante `BT` | Lo que llegó, y la conexión se corta |
+
+Un backend que pide algo a Turbo no debe enviarle el `Cdn-Loop` que recibió, o la petición recibe 508.
 
 La página de esos errores es la de [§7.2], sin el motivo, que va al registro una vez por minuto como máximo. Los límites de cada cliente, las IP denegadas, HTTPS y el registro de visitas son los del resto del sitio.
 
@@ -553,7 +557,7 @@ El programa ejecuta los archivos de una extensión: `cgi>`, el modo por defecto,
 | `delIndex` | Nombre de archivo | | `"Index deleted"`; `"Index not found"` |
 | `delAlias` | Host | | `"Alias deleted"`; `"Alias not found"`, `"Alias of another site"` |
 
-**`delSite`** borra la carpeta del sitio, con sus subdominios, o la del subdominio de `d`. Antes termina todo lo que tenga en marcha el usuario del sitio ([§8.5]), vacía su carpeta personal y le quita la contraseña. La cuenta se queda: si el sitio vuelve, es la misma. Mientras lo hace, responden 503 con `Retry-After: 2`. Si su cliente cierra la conexión mientras espera, no se borra nada.
+**`delSite`** borra la carpeta del sitio, con sus subdominios, o la del subdominio de `d`. Antes termina todo lo que tengan en marcha los scripts de lo que borra ([§8.5]), vacía la carpeta personal de su cuenta y le quita la contraseña, salvo que sea la cuenta del sitio de un subdominio borrado, que se queda como está. La cuenta se queda: si el sitio vuelve, es la misma. Mientras lo hace, responden 503 con `Retry-After: 2`. Si su cliente cierra la conexión mientras espera, no se borra nada.
 
 | Respuesta | Cuándo |
 |---|---|
@@ -761,7 +765,7 @@ Un token no puede tener un carácter reemplazado, ni contener otro token o estar
 | 400 | `"The certificate wasn't asked for, as its files can't be written in their folder: …"` | Los permisos de la carpeta del sitio |
 | 400 | `"The certificate was issued, but by the clock of this system it is already due for its renewal: check the clock"` | Está en su sitio. Pedirlo otra vez emitiría otro |
 
-Certbot trabaja en `turbo.certificates/<sitio>` o, en Windows como administrador, en `C:\ProgramData\Turbo\certificates\<sitio>`. Los `fullchain.pem` y `privkey.pem` nuevos van a la carpeta del sitio y se usan al momento; hasta entonces, siguen en uso los anteriores. Sin un adaptador, el sitio sirve los archivos de los desafíos tal cual: sin redirecciones, reescrituras, preprocesadores ni cabeceras calculadas.
+Certbot trabaja en `turbo.certificates/<sitio>` o, en Windows como administrador, en `C:\ProgramData\Turbo\certificates\<sitio>`. En Windows lee además `C:\Certbot\cli.ini`, sean cuales sean las carpetas que se le den: como administrador, Turbo crea `C:\Certbot` solo para los administradores si no está, y no ejecuta Certbot mientras otro pueda cambiar esa carpeta o ese archivo. Los `fullchain.pem` y `privkey.pem` nuevos van a la carpeta del sitio y se usan al momento; hasta entonces, siguen en uso los anteriores. Sin un adaptador, el sitio sirve los archivos de los desafíos tal cual: sin redirecciones, reescrituras, preprocesadores ni cabeceras calculadas.
 
 **Para borrarlo,** envíe `a=0`:
 
@@ -810,8 +814,8 @@ En Linux como root, y en Windows como administrador, los scripts de cada sitio s
 
 | Endpoint | `a` | Respuestas: 200, y 400 |
 |---|---|---|
-| `cfgU` | El nombre nuevo de la cuenta: `tb-` y de 1 a 17 letras minúsculas, cifras, `-` o `_`. Vacío, el que le puso Turbo o, en un subdominio, otra vez la cuenta de su sitio | `"User renamed"`, `"The subdomain has its own user now"`, `"The subdomain uses the user of its site"`; `"User name unchanged"`, `"User name taken"`, `"Invalid user name: …"` |
-| `cfgK` | Una contraseña de 12 a 64 bytes, para usar la cuenta fuera de Turbo. Vacío, ninguna | `"Password saved. …"`, `"Password removed"`; `"The password must have 12 to 64 bytes, without control characters"`, `"The system refuses this password"`, `"This subdomain uses the user of its site: …"`, `"This user has no account in the system"` |
+| `cfgU` | El nombre nuevo de la cuenta: `tb-` y de 1 a 17 letras minúsculas, cifras, `-` o `_`. Vacío, el que le puso Turbo o, en un subdominio, otra vez la cuenta de su sitio | `"User renamed"`, `"The subdomain has its own user now"`, `"The subdomain uses the user of its site"`; `"User name unchanged"`, `"User name taken"`, `"Invalid user name: …"`, `"The permissions of this site are still being set: try again"`, `"The @ of this site is that of …: change it there"` |
+| `cfgK` | Una contraseña de 12 a 64 bytes, para usar la cuenta fuera de Turbo. Vacío, ninguna | `"Password saved. …"`, `"Password removed"`; `"The password must have 12 to 64 bytes, without control characters"`, `"The system refuses this password"`, `"This subdomain uses the user of its site: …"`, `"This user has no account in the system"`, `"The @ of this site is that of …: change it there"` |
 | `cfgD` | Las carpetas de la `@` en las que los scripts pueden escribir, entre comas; `/` para toda, y vacío para ninguna | `"Writable folders saved"`; `"Folder not found: <carpeta>"`, `"Invalid folder: …"` |
 
 - Los tres necesitan la contraseña actual del panel en `b`.
@@ -822,6 +826,9 @@ En Linux como root, y en Windows como administrador, los scripts de cada sitio s
 - **`cfgD` se guarda con `setC`,** como los demás ajustes. Los otros dos se aplican en el sistema en el momento y no están en `turbo.config`. Repetir el mismo valor en `cfgD` vuelve a poner los permisos.
 - **Si no se pueden poner los permisos,** la respuesta 200 termina en `", but its scripts won't run for now: …"`, con el motivo. Turbo lo vuelve a intentar cada 30 segundos, y mientras tanto los scripts responden 503.
 - **Dos sitios cuya `@` es la misma carpeta,** o que tienen una dentro de otra, usan la misma cuenta, que se cambia en el que dice `UI`.
+- **En Linux,** `turbo.config`, `turbo.visits`, `turbo.certificates`, `turbo.panel` y cada `privkey*.pem` de la carpeta de sitios se cierran a los sitios cada 30 segundos, también los que se ponen a mano. Lo que es de otro no se puede cerrar: el log dice cuál, y la orden que lo hace.
+- **La carpeta de datos** (`STATE_DIRECTORY`) guarda las cuentas de los sitios, con sus números, nombres y contraseñas. Consérvela en un contenedor: sin ella, los sitios reciben cuentas nuevas (en Linux, nunca con el número de una `@`), sin los nombres ni las contraseñas que usted puso.
+- **En Windows, con `/` en `D`,** la `@` recibe un archivo vacío `turbo.keep`, que los scripts no pueden borrar: una `@` que no está vacía no se puede sustituir por un enlace.
 
 ---
 

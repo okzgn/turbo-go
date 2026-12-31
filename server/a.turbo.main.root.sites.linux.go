@@ -35,6 +35,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,8 +94,8 @@ func keepsOwners(dir string, number uint32) bool {
 // what skip says, with what it has. It doesn't leave the folder nor follow links, and goes on if something disappears:
 // who has a folder in it may be changing it meanwhile. A folder is given before it is listed: once it isn't of who had
 // it, nothing else can appear in it. With left, a file that also has a name elsewhere isn't given: it may be a copy
-// that someone keeps.
-func changeOwner(inside *os.Root, to systemUser, whose func(uint32) bool, skip func(path string) bool, left *leftAlone) (changed int) {
+// that someone keeps. then, if not nil, is told what was given.
+func changeOwner(inside *os.Root, to systemUser, whose func(uint32) bool, skip func(path string) bool, left *leftAlone, then func(path string, info fs.FileInfo)) (changed int) {
 	_ = fs.WalkDir(inside.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if path == "." || err != nil {
 			return nil
@@ -115,6 +116,9 @@ func changeOwner(inside *os.Root, to systemUser, whose func(uint32) bool, skip f
 			left.add(path + " (it has several hard links)")
 		case inside.Lchown(path, int(to.uid), int(to.gid)) == nil:
 			changed++
+			if then != nil {
+				then(path, info)
+			}
 		default:
 			left.add(path)
 		}
@@ -123,13 +127,36 @@ func changeOwner(inside *os.Root, to systemUser, whose func(uint32) bool, skip f
 	return changed
 }
 
-// openFolder opens a folder of the sites directory, which has to be of the web process's account.
+// openFolder opens a folder of the sites directory, which has to be of the web process's account. It may lead
+// elsewhere with a link, but not to the sites directory or above it, nor to a folder of Turbo's in it: the users of the
+// sites would get what has their keys and turbo.config.
 func (server *rootServer) openFolder(folder string) (*os.Root, error) {
 	dir := server.dir.Get()
-	if dir == "" || !strings.HasPrefix(folder, dir) {
+	if dir == "" || !strings.HasPrefix(filepath.Clean(folder)+"/", dir) {
 		return nil, errors.New("it isn't a folder of the sites directory")
 	}
-	inside, err := os.OpenRoot(folder)
+	real, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return nil, err
+	}
+	base, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(putSlash(base), putSlash(real)) {
+		return nil, errors.New(folder + " leads to the sites directory, or above it")
+	}
+	if inside, found := strings.CutPrefix(real, putSlash(base)); found {
+		if first, _, _ := strings.Cut(inside, "/"); first == certificatesDirName || first == panelCertDirName || first == devGUIDirName {
+			return nil, errors.New(folder + " leads to a folder of " + serverName + "'s")
+		}
+	}
+	disk, err := os.OpenRoot("/")
+	if err != nil {
+		return nil, err
+	}
+	defer disk.Close()
+	inside, err := openWithoutLinks(disk, strings.TrimPrefix(real, "/")) // What was looked at, and no other
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +174,21 @@ func (server *rootServer) openFolder(folder string) (*os.Root, error) {
 // takeBack gives the web process's account what a folder has of the users of the sites, but for what is in the folders
 // of writable.
 func (server *rootServer) takeBack(inside *os.Root, writable []string) (changed int) {
-	return changeOwner(inside, server.web, server.users.turbos(), func(path string) bool { return inFolders(path, writable) }, nil)
+	return changeOwner(inside, server.web, server.users.turbos(), func(path string) bool { return inFolders(path, writable) }, nil,
+		func(path string, info fs.FileInfo) { closeToOthers(inside, path, info) })
+}
+
+// closeToOthers takes from what is taken back what lets everyone write it: a script, which is now one of everyone, may
+// have set it so to keep writing there.
+func closeToOthers(inside *os.Root, path string, info fs.FileInfo) {
+	if info.Mode()&fs.ModeSymlink != 0 || info.Mode().Perm()&0o002 == 0 {
+		return
+	}
+	mode := info.Mode().Perm() &^ 0o002 // A file doesn't get back what changes who runs it, which Lchown took away
+	if info.IsDir() {
+		mode |= info.Mode() & (fs.ModeSetgid | fs.ModeSticky)
+	}
+	_ = inside.Chmod(path, mode)
 }
 
 // give sets the owners of an @, or of the upload that is to replace it: its group is the user of the site, who can
@@ -162,6 +203,9 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 	if err != nil {
 		return answer, err
 	}
+	if !publicFolderRequested(server.dir.Get(), request.Site, request.Folder) {
+		return answer, errNotPublicFolder
+	}
 	inside, err := server.openFolder(request.Folder)
 	if err != nil {
 		return answer, err
@@ -172,7 +216,7 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 	whose := func(number uint32) bool { return number == server.web.uid || turbos(number) }
 	for _, folder := range request.Writable {
 		if folder == "/" {
-			changeOwner(inside, account.systemUser(), whose, nil, left)
+			changeOwner(inside, account.systemUser(), whose, nil, left, nil)
 			continue
 		}
 		if slices.ContainsFunc(request.Writable, func(other string) bool { return other != folder && inFolders(folder, []string{other}) }) {
@@ -188,7 +232,7 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 		info, err := own.Stat(".")
 		if status, ok := sysStat(info); err == nil && ok && whose(status.Uid) {
 			err = own.Lchown(".", int(account.ID), int(account.ID))
-			changeOwner(own, account.systemUser(), whose, nil, left)
+			changeOwner(own, account.systemUser(), whose, nil, left, nil)
 		}
 		if err != nil {
 			left.add(folder + " (" + err.Error() + ")")
@@ -221,19 +265,36 @@ func (server *rootServer) take(folder string) error {
 	return nil
 }
 
-// openWithoutLinks opens a folder inside another if there is no link on the way to it.
+// openWithoutLinks opens a folder inside another if there is no link on the way to it, also one put there while it is
+// opened: each folder is opened from the one above, and has to be the one that was looked at there.
 func openWithoutLinks(inside *os.Root, folder string) (*os.Root, error) {
-	for i := range len(folder) + 1 {
-		if i < len(folder) && folder[i] != '/' {
-			continue
-		}
-		if info, err := inside.Lstat(folder[:i]); err != nil {
-			return nil, err
-		} else if !info.IsDir() {
-			return nil, errors.New("it is a link, or not a folder")
+	notFolder := errors.New("it is a link, or not a folder")
+	current := inside
+	close := func() {
+		if current != inside {
+			_ = current.Close()
 		}
 	}
-	return inside.OpenRoot(folder)
+	for name := range strings.SplitSeq(folder, "/") {
+		info, err := current.Lstat(name)
+		if err == nil && !info.IsDir() {
+			err = notFolder
+		}
+		var next *os.Root
+		if err == nil {
+			next, err = current.OpenRoot(name) // It follows a link put there meanwhile
+		}
+		close()
+		if err != nil {
+			return nil, err
+		}
+		current = next
+		if opened, err := current.Stat("."); err != nil || !os.SameFile(info, opened) {
+			close()
+			return nil, notFolder
+		}
+	}
+	return current, nil
 }
 
 // programFiles are what comes with the request to start a program: its description, its input, its output and its

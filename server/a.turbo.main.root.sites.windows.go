@@ -209,6 +209,10 @@ func neverSites(dir string, data string) string {
 			return "a folder that has " + filepath.FromSlash(folder) + " inside, or that one"
 		}
 	}
+	// PUBLIC is next to the profiles of the users. That of the process is a system one in a service
+	if public := os.Getenv("PUBLIC"); public != "" && sameName(filepath.ToSlash(filepath.Dir(filepath.Clean(dir))), filepath.ToSlash(filepath.Dir(public))) {
+		return "the whole folder of a user"
+	}
 	return ""
 }
 
@@ -444,12 +448,83 @@ func markedEntries(user securityID) []accessEntry { return append(writableEntrie
 
 var ownersBelow = allow(ownerRightsID, accessModify, allBelow|onlyBelow)
 
+// keptFileName is a file that stays in the @ of a site whose user can write in all of it. Only an empty folder can be
+// made a junction, or a link, to another one, and the web process would answer with what that one has: the user can't
+// delete this file, so the @ is never empty.
+const keptFileName = "turbo.keep"
+
+// keptList is the list of keptFileName in an @ whose list is above: what it would inherit, but for the user of the
+// site, who can only read it.
+func keptList(above accessList, user securityID, folder bool) accessList {
+	list := accessList{protected: true}
+	for _, entry := range above.below(folder) {
+		if entry.who != user && entry.who != ownerRightsID {
+			entry.flags &^= inherited
+			list.entries = append(list.entries, entry)
+		}
+	}
+	list.entries = inOrder(append(list.entries, allow(user, accessRead, 0)))
+	return list
+}
+
+// keptInPlace says whether an @ whose list is above has keptFileName as it has to be.
+func (server *rootServer) keptInPlace(public syscall.Handle, above accessList, user securityID) bool {
+	handle, err := openInside(public, keptFileName, accessReadControl)
+	if err != nil {
+		return false
+	}
+	defer syscall.CloseHandle(handle)
+	opened, err := lookAtHandle(handle)
+	if err != nil || opened.link || !opened.folder && opened.names > 1 {
+		return false
+	}
+	now, err := handleAccess(handle)
+	return err == nil && now.protected && !now.open && !server.ofSites(now.owner) && slices.Equal(now.entries, keptList(above, user, opened.folder).entries)
+}
+
+// keepNotEmpty leaves keptFileName in an @ whose list is above. A link with that name, or a name of a file that has
+// others, is deleted: what it leads to, and the content of the file, stay.
+func (server *rootServer) keepNotEmpty(public syscall.Handle, above accessList, user securityID) error {
+	const access = accessReadControl | accessWriteList | accessWriteOwner | accessDelete
+	for try := 1; ; try++ {
+		handle, err := makeInside(public, keptFileName, access)
+		if err != nil {
+			return withoutPath(err)
+		}
+		opened, err := lookAtHandle(handle)
+		if err == nil && (opened.link || !opened.folder && opened.names > 1) && try == 1 {
+			err = deleteOpened(handle)
+			_ = syscall.CloseHandle(handle)
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		defer syscall.CloseHandle(handle)
+		if err != nil {
+			return err
+		}
+		now, err := handleAccess(handle)
+		if err != nil {
+			return err
+		}
+		wanted := keptList(above, user, opened.folder)
+		if server.ofSites(now.owner) { // Its owner could change its permissions
+			wanted.owner = server.web.id
+		}
+		return setHandleAccess(handle, wanted)
+	}
+}
+
 // give sets the permissions of an @, or of the upload that is to replace it. Until the rest is right, nobody but Turbo
 // can enter it: that the @ has those of its user says that the rest does.
 func (server *rootServer) give(request rootRequest) (answer rootMessage, err error) {
 	account, _, err := server.userOf(request.Site)
 	if err != nil {
 		return answer, err
+	}
+	if !publicFolderRequested(server.dir.Get(), request.Site, request.Folder) {
+		return answer, errNotPublicFolder
 	}
 	user := server.users.idOf(account)
 	folder, path, err := server.insideDir(request.Folder)
@@ -477,6 +552,10 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 	}
 	wanted := accessList{entries: inOrder(append(publicEntries(user, request.Writable), above.list.below(true)...))}
 	right := !now.protected && !now.open && slices.Equal(now.entries, wanted.entries) && !server.ofSites(now.owner)
+	everything := slices.Contains(request.Writable, wholePublicFolder)
+	if right && everything && !server.keptInPlace(public, wanted, user) {
+		right = false // Closed while it is put back: meanwhile the user could empty the @
+	}
 	if !right {
 		closed := accessList{entries: above.list.below(true)}
 		if server.ofSites(now.owner) {
@@ -488,6 +567,11 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 	}
 	walk := server.publicWalk(user, request.Writable)
 	walk.inside(public, wanted, "")
+	if everything {
+		if err := server.keepNotEmpty(public, wanted, user); err != nil {
+			return answer, errors.New("the file " + keptFileName + " of its " + name + " can't be set: " + err.Error())
+		}
+	}
 	if !right {
 		if err := setHandleAccess(public, wanted); err != nil {
 			return answer, errors.New("the permissions of its " + name + " can't be set: " + err.Error())
@@ -513,6 +597,12 @@ func (server *rootServer) publicWalk(user securityID, writable []string) *access
 	}
 	ofSites := map[securityID]bool{}
 	return &accessWalk{
+		whole: func(path string, folder bool, above accessList) (accessList, bool) {
+			if !whole || !sameName(path, keptFileName) {
+				return accessList{}, false
+			}
+			return keptList(above, user, folder), true // Never with what the user could delete it by
+		},
 		own: func(path string, folder bool) []accessEntry {
 			if path = strings.ToLower(path); whole || !folder || !slices.Contains(lower, path) || strings.Contains(path, "/") && inFolders(path[:strings.LastIndexByte(path, '/')], lower) {
 				return nil

@@ -47,7 +47,7 @@ En Linux y Windows, los scripts de cada sitio se ejecutan con un usuario del sis
 **En Linux, con la unidad de referencia**
 
 - Copie la carpeta de sitios, y sustituya el binario **y la unidad** ([`deploy/turbo.service`](deploy/turbo.service)): `sudo cp turbo.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart turbo`. Pase a la nueva lo que hubiera cambiado en la anterior, o déjelo en un añadido (`systemctl edit turbo`). Con la unidad anterior, o con un `User=` suyo, los sitios se sirven, pero sus scripts responden 500.
-- Los permisos cambian en el primer arranque: `/home/server` y la carpeta de cada sitio pasan a `0711`, y cada `@`, a `0750` con el grupo del usuario de su sitio. Lo que guarde junto a los sitios (una copia, una clave) podrían leerlo otros usuarios de la máquina si sus propios permisos lo dejan: el log lo dice.
+- Los permisos cambian en el primer arranque: `/home/server` y la carpeta de cada sitio pasan a `0711`, y cada `@`, a `0750` con el grupo del usuario de su sitio. Lo que guarde junto a los sitios (una copia, una clave) podrían leerlo otros usuarios de la máquina si sus propios permisos lo dejan: el log lo dice. Las claves privadas y `turbo.config` se vuelven a cerrar cada 30 segundos, también las que usted ponga a mano.
 - Quien edite los sitios por estar en el grupo `turbo` ya no puede entrar en cada `@`. Copie los archivos como root y devuélvalos con `sudo chown -R turbo:turbo /home/server`: Turbo pone lo demás.
 
 **En Linux, arrancado de otra forma**
@@ -59,6 +59,8 @@ En Linux y Windows, los scripts de cada sitio se ejecutan con un usuario del sis
 - Sustituya el programa y arránquelo desde una consola abierta con "Ejecutar como administrador", en la carpeta de sitios o con `TURBO_DIR`; o [como servicio](README.es.md#como-servicio-de-windows), sin WinSW ni NSSM. Para seguir sin ser administrador, ponga `TURBO_SCRIPTS_WITHOUT_ISOLATION=1`.
 - Si Turbo no acepta su carpeta de sitios, escribe la orden que se lo permite (`icacls … /grant …`). Nunca acepta la raíz del disco de Windows, `C:\Program Files`, `C:\ProgramData` ni la carpeta entera de un usuario.
 - La primera vez, mire si el firewall deja entrar a los visitantes: es otra cuenta la que abre los puertos.
+- Con certificados de Certbot: como administrador, Turbo no lo ejecuta mientras usuarios que no son administradores puedan cambiar `C:\Certbot`, donde lee su `cli.ini`. Si esa carpeta ya estaba, el certificado dice cómo cerrarla.
+- La `@` de un sitio cuyos scripts pueden escribir en toda ella recibe un archivo vacío `turbo.keep`, que no pueden borrar.
 
 **En macOS**
 
@@ -81,8 +83,9 @@ En Linux y Windows, los scripts de cada sitio se ejecutan con un usuario del sis
 
 **Para volver a v2.5.6**
 
-- Ponga de nuevo el binario y, en Linux, la unidad y los permisos: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` y `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. En Windows, borre antes el servicio, si lo creó: v2.5.6 no sabe serlo.
-- `turbo.config` vale tal cual, pero v2.5.6 olvida las carpetas en las que se puede escribir cuando lo guarda. Las cuentas `tb-…` pueden quedarse: no hacen nada.
+- Ponga de nuevo el binario y, en Linux, la unidad y los permisos: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` y `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. En Windows, borre antes el servicio, si lo creó: v2.5.6 no sabe serlo. La carpeta de sitios conserva los permisos de la v2.6: el usuario que la arrancó puede seguir con ella, y a otra cuenta con la que se ejecutara la v2.5.6 hay que volver a dársela (`icacls … /grant …`).
+- `turbo.config` vale tal cual, pero v2.5.6 olvida las carpetas en las que se puede escribir cuando lo guarda: guarde una copia. Sin ella, al volver a la v2.6 los scripts podrán escribir otra vez en toda la `@` de cada sitio con preprocesadores.
+- Las cuentas `tb-…` pueden quedarse, porque nada se ejecuta con ellas. Antes de volver, vacíe las contraseñas que puso en **User password**: la cuenta que tiene una la conserva.
 
 ### Novedades
 

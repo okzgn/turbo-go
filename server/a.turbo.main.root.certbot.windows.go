@@ -31,12 +31,16 @@ package server
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
+	"unsafe"
 )
 
 // maxCertificateNames is how many names a certificate of Let's Encrypt can have.
@@ -76,6 +80,9 @@ func (server *rootServer) certbot(request rootRequest) (answer rootMessage, err 
 	if problem := server.changedByOthers(program); problem != "" {
 		return answer, errors.New("Certbot isn't run, as this process is of an administrator, and " + problem + ". Install it in a folder that only administrators can change, as " + filepath.FromSlash(putSlash(os.Getenv("ProgramFiles"))+"Certbot"))
 	}
+	if problem := certbotDefaultsProblem(certbotDefaultFolder, certbotDefaultOwners); problem != "" {
+		return answer, errors.New("Certbot isn't run, as this process is of an administrator, and Certbot reads " + certbotDefaultFolder + `\cli.ini: ` + problem + ". " + certbotDefaultsHint(certbotDefaultFolder))
+	}
 	certbotProgram = program
 	job := certbotJob{names: request.Names, email: request.Email, adapter: request.Adapter, webroot: sitesWebroot(), certDir: certificatesFolder() + request.Folder, site: request.Folder != panelCertDirName}
 	ctx, cancel := context.WithTimeout(context.Background(), certbotTimeLimitFor(job))
@@ -105,6 +112,80 @@ func (server *rootServer) stopCertbotRun() {
 	defer server.certbotRun.mutex.Unlock()
 	if server.certbotRun.cancel != nil {
 		server.certbotRun.cancel()
+	}
+}
+
+// certbotDefaultFolder is where Certbot on Windows looks for its configuration, cli.ini, whatever folders it is given,
+// and certbotDefaultOwners who may own and change it. The tests have their own.
+var (
+	certbotDefaultFolder = `C:\Certbot`
+	certbotDefaultOwners = []securityID{systemID, administratorsID}
+)
+
+// certbotDefaultsHint is what an administrator can do when Certbot can't be run with folder. The commands work as
+// written in both shells (unquoted, PowerShell reads (OI) as an expression), and take the owner and the permissions
+// that others have, which /grant:r alone doesn't.
+func certbotDefaultsHint(folder string) string {
+	return "Delete " + folder + " if nothing of yours is there. If you keep it, check first what its cli.ini says, as Certbot does it as an administrator, and give it to the administrators only, from a terminal of an administrator: icacls " +
+		folder + " /setowner *S-1-5-32-544 /t, then icacls " + folder + " /reset /t, then icacls " + folder + ` /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"`
+}
+
+// certbotDefaultsProblem makes folder, certbotDefaultFolder, for trusted only if it isn't there, and says why Certbot
+// can't be run with it, or "": any user can make a folder in C:\, and what its cli.ini says, hooks too, Certbot would
+// do as an administrator. Only trusted may own it, or change it and its cli.ini.
+func certbotDefaultsProblem(folder string, trusted []securityID) string {
+	if err := makeFolderFor(folder, trusted); err != nil {
+		return "it can't be made: " + err.Error()
+	}
+	const changes = 0x2 | 0x4 | accessDeleteBelow | accessDelete | accessWriteList | accessWriteOwner
+	for _, path := range []string{folder, folder + `\cli.ini`} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) && path != folder {
+			continue
+		}
+		if err != nil || path == folder && !info.IsDir() || path != folder && !info.Mode().IsRegular() {
+			return path + " is a link, or can't be looked at"
+		}
+		list, err := fileAccess(path)
+		if err != nil {
+			return "the permissions of " + path + " can't be read"
+		}
+		if !slices.Contains(trusted, list.owner) {
+			return path + " belongs to someone that isn't an administrator"
+		}
+		if list.open || slices.ContainsFunc(list.entries, func(entry accessEntry) bool {
+			return entry.kind != entryDeny && entry.flags&onlyBelow == 0 && entry.who != ownerRightsID && !slices.Contains(trusted, entry.who) && specificAccess(entry.mask)&changes != 0
+		}) {
+			return "users that aren't administrators can change " + path
+		}
+	}
+	return ""
+}
+
+// makeFolderFor makes a folder that only owners can use, unless it is there.
+func makeFolderFor(folder string, owners []securityID) error {
+	list := accessList{owner: administratorsID, protected: true}
+	for _, who := range owners {
+		list.entries = append(list.entries, allow(who, accessAll, allBelow))
+	}
+	name, err := syscall.UTF16PtrFromString(folder)
+	if err != nil {
+		return err
+	}
+	for {
+		descriptor := list.security()
+		attributes := &syscall.SecurityAttributes{SecurityDescriptor: uintptr(unsafe.Pointer(&descriptor[0]))} // #nosec G103 -- kept until the call ends
+		attributes.Length = uint32(unsafe.Sizeof(*attributes))
+		err = syscall.CreateDirectory(name, attributes)
+		runtime.KeepAlive(descriptor)
+		switch {
+		case err == nil || errors.Is(err, fs.ErrExist):
+			return nil
+		case errors.Is(err, syscall.Errno(1307)) && list.owner != "": // ERROR_INVALID_OWNER: the one that made it, then
+			list.owner = ""
+		default:
+			return err
+		}
 	}
 }
 

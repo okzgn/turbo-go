@@ -72,6 +72,15 @@ func (server *rootServer) userOf(site string) (account siteUser, owner string, e
 	return server.users.of(site, server.dir.Get())
 }
 
+// publicFolderRequested reports whether folder is the @ of site in dir, or that of an upload that is to replace it: all
+// that "give" opens, whatever the web process asks.
+func publicFolderRequested(dir string, site string, folder string) bool {
+	name, found := strings.CutPrefix(folder, dir+site+"/")
+	return dir != "" && found && (name == publicDirName || strings.HasPrefix(name, publicDirName+uploadFolderMark) && !strings.ContainsAny(name, `/\`))
+}
+
+var errNotPublicFolder = errors.New("it isn't the @ of the site, or an upload of it")
+
 // leftAlone counts what an operation left as it was, as it couldn't be changed or is someone else's, with one of
 // them.
 type leftAlone struct {

@@ -167,6 +167,7 @@ fi
 check "setCGP (new key)" "$(panel setCGP "a=8&b=$PASSWORD")" ".* 200"
 # A version before v2.7 drops it, and starts all the same
 check "a proxy" "$(panel addRewrite "s=a.test&d=&a=/api/&b=proxy%3Ehttp://127.0.0.1:9&c=$PASSWORD")" "Proxy created 200"
+check "the proxy asks its backend (no one there)" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: a.test' http://localhost/api/x)" "502"
 check "setC (save)" "$(panel setC "a=&b=$PASSWORD")" ".* 200"
 check "schema 2 when saving" "$(grep -o '"\^":{"v":"2"}' "$RUN/turbo.config")" '"\^":\{"v":"2"\}'
 if [ "$SCHEMA1" = yes ]; then
@@ -182,6 +183,7 @@ if [ -e "$RUN/turbo.config.v1.bak" ]; then
 fi
 start_turbo "$OLD_BIN" back || exit 1
 served >"$TMPD/back.txt"
+check "the path of the proxy, dropped (404) or kept (502)" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: a.test' http://localhost/api/x)" "404|502"
 check "serves the same as at the beginning" "$(diff "$TMPD/before.txt" "$TMPD/back.txt" >"$TMPD/differences.txt" && echo same || echo different)" "same"
 [ -s "$TMPD/differences.txt" ] && cat "$TMPD/differences.txt"
 stop_turbo

@@ -113,6 +113,7 @@ func TestProxy_WhatTheBackendIsAskedFor(t *testing.T) {
 		"/one/":         "proxy>http://" + backend + "/",
 		"/marked/":      "PROXY>HTTP://" + backend, // In any case
 		"/api/private/": "/index.html",
+		"/api/secret":   "/index.html",
 	})
 	base := startServer(t)
 	for asked, want := range map[string]string{
@@ -120,7 +121,8 @@ func TestProxy_WhatTheBackendIsAskedFor(t *testing.T) {
 		"/api/":                     "/api/",
 		"/api//a,b;c/%7Ex/./y":      "/api//a,b;c/%7Ex/./y", // As it was written
 		"/api/a%2Fb":                "/api/a%2Fb",
-		"/api/con/a:b.":             "/api/con/a:b.", // What no file can be named on Windows
+		"/api/a%2Fb|c^{d}":          "/api/a%2Fb%7Cc%5E%7Bd%7D", // What Go would escape itself, without decoding "%2F"
+		"/api/con/a:b.":             "/api/con/a:b.",            // What no file can be named on Windows
 		"/exact?a":                  "/exact?a",
 		"/marked/x":                 "/marked/x",
 		"/strip/users?x=1":          "/users?x=1",
@@ -130,6 +132,9 @@ func TestProxy_WhatTheBackendIsAskedFor(t *testing.T) {
 		"/fixed/a?role=admin&z=1":   "/a?role=user&z=1", // The target's win, as in a script
 		"/fixed/a?ro%6Ce=admin&z=1": "/a?role=user&z=1",
 		"/fixed/a":                  "/a?role=user",
+		"/fixed/a?role=admin#":      "/a?role=user",           // A "#" doesn't keep what follows from the rule
+		"/fixed/a?a=1#b=2":          "/a?role=user&a=1%23b=2", // Nor loses it
+		"/api/x?a#b":                "/api/x?a%23b",
 		"/one/a/b?q=1":              "/", // The exact target, as in a redirection
 	} {
 		if got, status := askProxied(t, base, asked, ""); status != 200 || got.URI != want {
@@ -147,6 +152,20 @@ func TestProxy_WhatTheBackendIsAskedFor(t *testing.T) {
 	if status, body, _ := get(base, "/api/private/x", nil); status != 200 || body != "hello" {
 		t.Errorf("a longer source has to win over the proxy: %d %q", status, body)
 	}
+	// What covers a part of the backend covers it however a backend may read the path: it isn't asked
+	for _, asked := range []string{
+		"/api/PRIVATE/x", "/api/Private", "/API/private/x", "/api/private;a/x", "/api/private./x", "/api/private%20/x", "/api/private.;v=1/x",
+		"/api/secret/", "/api/secret//", "/api/Secret", "/api/secret.", "/api/secret;a", "/api/..;/x", "/strip/..;/x", "/api/x/%2e%2e;a/y",
+	} {
+		if got, _ := askProxied(t, base, asked, ""); got.URI != "" {
+			t.Errorf("%s reached the backend, as %q", asked, got.URI)
+		}
+	}
+	for _, asked := range []string{"/api/privateer", "/api/private-x/y", "/api/secrets", "/api/secret/x", "/api/a;v=2/b", "/api/...;x"} {
+		if got, status := askProxied(t, base, asked, ""); status != 200 || got.URI != asked {
+			t.Errorf("%s isn't covered: %d, the backend was asked for %q", asked, status, got.URI)
+		}
+	}
 	if status, body, _ := get(base, "/", nil); status != 200 || body != "hello" {
 		t.Errorf("the rest of the site: %d %q", status, body)
 	}
@@ -156,7 +175,7 @@ func TestProxy_HeadersOfTheRequest(t *testing.T) {
 	initForTest(t)
 	addProxies(t, map[string]string{"/api/": "proxy>http://" + proxyBackend(t, echoProxied)})
 	base, _ := startServerAs(t, func() net.IP { return net.IPv4(203, 0, 113, 9) })
-	got, _ := askProxied(t, base, "/api/x", "X-Forwarded-For: 1.2.3.4\r\nX-Forwarded-Host: evil.example\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Port: 1\r\nForwarded: for=1.2.3.4\r\nX-Real-IP: 1.2.3.4\r\nX_Forwarded_For: 1.2.3.4\r\n"+
+	got, _ := askProxied(t, base, "/api/x", "X-Forwarded-For: 1.2.3.4\r\nX-Forwarded-Host: evil.example\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Port: 1\r\nForwarded: for=1.2.3.4\r\nX-Real-IP: 1.2.3.4\r\nX_Forwarded_For: 1.2.3.4\r\nProxy: http://evil.example\r\n"+
 		"Cookie: a=1; "+sessionCookieName+"=token; b=2\r\n"+sessionHeaderName+": token\r\nAuthorization: Basic eA==\r\nAccept-Encoding: br\r\nTE: trailers\r\nKeep-Alive: 5\r\nX-Hop: 1\r\nConnection: X-Hop\r\n")
 	want := http.Header{
 		"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"http"}, "X-Forwarded-Host": {"localhost"},
@@ -289,6 +308,8 @@ func TestProxy_Expressions(t *testing.T) {
 		"/page/":   "proxy>=IP == '203.0.113.7' ? 'http://" + one + "' : '/index.html'",
 		"/pick/":   "proxy>='http://' + oneOf(QUERY('b'), ['" + one + "', '" + two + "']) +\r\n'/v2/' + REWRITE_COMPLEMENT", // As a text area sends it
 		"/away/":   "='http://" + one + "'",
+		"/user/":   "proxy>='http://u:p@" + one + "'", // What a text can't have either
+		"/port/":   "proxy>='http://127.0.0.1:99999'",
 	})
 	base := startServer(t)
 	for _, c := range []struct {
@@ -297,7 +318,7 @@ func TestProxy_Expressions(t *testing.T) {
 		body       string
 	}{
 		{"/canary/x", "", 200, "one /canary/x"}, {"/canary/x", "1", 200, "two /canary/x"},
-		{"/office/x", "", 404, ""}, {"/page/x", "", 200, "hello"},
+		{"/office/x", "", 404, ""}, {"/page/x", "", 200, "hello"}, {"/user/x", "", 500, ""}, {"/port/x", "", 500, ""},
 		{"/pick/a?b=" + two, "", 200, "two /v2/a?b=" + two}, {"/pick/a?b=evil.example", "", 500, ""},
 	} {
 		if status, body, _ := get(base, c.path, map[string]string{"X-Beta": c.beta}); status != c.status || c.body != "" && body != c.body {
@@ -446,9 +467,98 @@ func TestProxy_WebSocket(t *testing.T) {
 	if _, _, status = open("h2c"); status != 400 { // With h2c a client could send requests that Turbo doesn't see
 		t.Errorf("another change of protocol: %d", status)
 	}
+	// With a body that is still arriving, handing over the connection would end the program: it isn't a WebSocket, nor
+	// is it with another method or HTTP/1.0
+	const asks = "Host: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: eA==\r\n"
+	for range 3 {
+		sending, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sending.SetDeadline(time.Now().Add(clientTimeout()))
+		io.WriteString(sending, "GET /ws/x HTTP/1.1\r\n"+asks+"Transfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n")
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			io.WriteString(sending, "4\r\nmore\r\n")
+			time.Sleep(100 * time.Millisecond)
+			io.WriteString(sending, "0\r\n\r\n")
+		}()
+		response, err := http.ReadResponse(bufio.NewReader(sending), nil)
+		if err != nil || response.StatusCode != 400 {
+			t.Fatalf("a WebSocket asked with a body: %v %v", response, err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		sending.Close()
+	}
+	for _, request := range []string{"POST /ws/x HTTP/1.1\r\n" + asks + "Content-Length: 4\r\n\r\nbody", "GET /ws/x HTTP/1.0\r\n" + asks + "\r\n"} {
+		if response, _ := askRaw(t, base, request); response.StatusCode != 400 {
+			t.Errorf("%q: %d", request, response.StatusCode)
+		}
+	}
 	stopOpenStreams()
 	if _, err := reader.ReadByte(); err == nil {
 		t.Error("a WebSocket goes on after Turbo stops")
+	}
+}
+
+// lateResponse says whether it was used once done with.
+type lateResponse struct {
+	header     customNetHttp.Header
+	done, late atomic.Bool
+}
+
+func (r *lateResponse) Header() customNetHttp.Header { return r.header }
+func (r *lateResponse) Write(p []byte) (int, error)  { return len(p), nil }
+func (r *lateResponse) WriteHeader(int)              {}
+func (r *lateResponse) SetWriteDeadline(time.Time) error {
+	if r.done.Load() {
+		r.late.Store(true)
+	}
+	return nil
+}
+
+// lateBody gives a byte at once, so that the request is sent, and another once it is told that it has arrived.
+type lateBody struct {
+	arrives chan struct{}
+	reads   *atomic.Int64
+}
+
+func (b lateBody) Close() error { return nil }
+func (b lateBody) Read(p []byte) (int, error) {
+	read := b.reads.Add(1)
+	if read == 2 {
+		<-b.arrives
+	} else if read > 2 {
+		return 0, io.EOF
+	}
+	p[0] = 'x'
+	return 1, nil
+}
+
+// The Transport reads the body on its own, and may get a piece of it once forward has returned: using the response then
+// ends the program over HTTP/2.
+func TestProxy_ABodyThatArrivesLate(t *testing.T) {
+	initForTest(t)
+	backendSilence.Store(int64(2 * time.Second))
+	backend := proxyBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NewResponseController(w).EnableFullDuplex() // Answered before the body ends
+		w.WriteHeader(204)
+	})
+	response := &lateResponse{header: customNetHttp.Header{}}
+	body := lateBody{arrives: make(chan struct{}), reads: &atomic.Int64{}}
+	request := &customNetHttp.Request{Method: "POST", Host: "localhost", RemoteAddr: "127.0.0.1:1", Header: customNetHttp.Header{}, ContentLength: -1, ProtoMajor: 1, ProtoMinor: 1, Body: body}
+	if status, err := forward(response, request, "http://"+backend+"/x", nil, func() {}); status != 0 {
+		t.Fatal(status, err)
+	}
+	response.done.Store(true)
+	time.Sleep(300 * time.Millisecond) // The limits are only moved every quarter of a second
+	close(body.arrives)
+	if !eventually(3*time.Second, func() bool { return body.reads.Load() >= 2 }) {
+		t.Fatal("the body wasn't read")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if response.late.Load() {
+		t.Error("the response was used once forward had returned")
 	}
 }
 
@@ -476,13 +586,14 @@ func TestProxy_WhenItCannotAnswer(t *testing.T) {
 	secure.Config.ErrorLog = serverErrorLog
 	addProxies(t, map[string]string{
 		"/stopped/": "proxy>http://" + stopped, "/hung/": "proxy>http://" + hung, "/tls/": "proxy>" + secure.URL,
-		"/loop/": "proxy>" + base, "/echo/": "proxy>http://" + proxyBackend(t, echoProxied),
+		"/loop/": "proxy>" + base, "/panel/": "proxy>" + base + "/admin:", // The panel isn't reached through a proxy
+		"/echo/": "proxy>http://" + proxyBackend(t, echoProxied),
 	})
 	withGlobalLock(func() {
 		subdomainContentCheckers["."](true, map[string]interface{}{"X-Site": "yes"}, false, "localhost", "")
 	})
 	backendSilence.Store(int64(300 * time.Millisecond))
-	for path, want := range map[string]int{"/stopped/x": 502, "/tls/x": 502, "/hung/x": 504, "/loop/x": 508, "/loop/admin:": 508} {
+	for path, want := range map[string]int{"/stopped/x": 502, "/tls/x": 502, "/hung/x": 504, "/loop/x": 508, "/panel/x": 508} {
 		response, body := askRaw(t, base, "GET "+path+" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 		if response.StatusCode != want || response.Header.Get("X-Site") != "yes" || strings.Contains(body, "127.0.0.1") {
 			t.Errorf("%s: %d %v %q; expected %d, with the headers of the site and without the address of the backend", path, response.StatusCode, response.Header, body, want)
@@ -624,6 +735,8 @@ func TestProxy_FromThePanel(t *testing.T) {
 		{"200 Proxy created", "addRewrite", []string{"a", "/by/", "b", "proxy>=IP == '1.2.3.4' ? 'http://127.0.0.1:3000' : ''", "c", password}},
 		// What is put in its endpoint or inside it covers a part of the backend
 		{needsC, "addRewrite", []string{"a", "/api/private/", "b", "/index.html"}},
+		{needsC, "addRewrite", []string{"a", "/API/private/", "b", "/index.html"}},
+		{needsC, "addRewrite", []string{"a", "/Api", "b", "/index.html"}},
 		{needsC, "addRewrite", []string{"a", "/api", "b", "/index.html"}},
 		{needsC, "addRewrite", []string{"a", "/api/", "b", "/index.html"}},
 		{"200 Rewrite created", "addRewrite", []string{"a", "/apiary/", "b", "/index.html"}},

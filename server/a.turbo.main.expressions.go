@@ -575,6 +575,11 @@ func expressionTarget(responseWriter customNetHttp.ResponseWriter, read *express
 	if len(target) > maxExpressionTarget {
 		return fail("Rewrite expression with a target too long: 500", "longer than 2048 bytes once placed")
 	}
+	if proxied && (target[0] == 'H' || target[0] == 'S') { // As the address of a text: no user nor password, a real port
+		if problem := proxyTargetProblem("http://" + target[1:]); problem != "" {
+			return fail("Rewrite expression that gives a proxy a backend that can't be one: 500", problem)
+		}
+	}
 	return target, vary, false
 }
 

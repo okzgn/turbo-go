@@ -221,6 +221,7 @@ func reviewSites() {
 		return
 	}
 	dir, sites := sitesDir.Get(), writableOfSites()
+	closeSecrets(dir)
 	for site, writable := range sites {
 		public := dir + site + "/" + publicDirName
 		info, err := os.Stat(public)

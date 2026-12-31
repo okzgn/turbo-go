@@ -47,7 +47,7 @@ On Linux and Windows, the scripts of each site run with a system user of its own
 **On Linux, with the reference unit**
 
 - Copy the sites folder, and replace the binary **and the unit** ([`deploy/turbo.service`](deploy/turbo.service)): `sudo cp turbo.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart turbo`. Take what you had changed in the old one to the new one, or keep it in a drop-in (`systemctl edit turbo`). With the old unit, or a `User=` of yours, sites are served, but their scripts answer 500.
-- The permissions change at the first start: `/home/server` and the folder of each site become `0711`, and each `@`, `0750` with the group of the user of its site. What you keep next to the sites (a copy, a key) could be read by other users of the machine if its own permissions let them: the log says so.
+- The permissions change at the first start: `/home/server` and the folder of each site become `0711`, and each `@`, `0750` with the group of the user of its site. What you keep next to the sites (a copy, a key) could be read by other users of the machine if its own permissions let them: the log says so. The private keys and `turbo.config` are closed again every 30 seconds, also those that you put there by hand.
 - Someone who edits the sites as a member of the group `turbo` can no longer enter each `@`. Copy the files as root, and give them back with `sudo chown -R turbo:turbo /home/server`: Turbo sets the rest.
 
 **On Linux, started in another way**
@@ -59,6 +59,8 @@ On Linux and Windows, the scripts of each site run with a system user of its own
 - Replace the program, and start it from a console opened with "Run as administrator", in the sites folder or with `TURBO_DIR`; or [as a service](README.md#as-a-windows-service), without WinSW nor NSSM. To go on without administrator rights, set `TURBO_SCRIPTS_WITHOUT_ISOLATION=1`.
 - If Turbo doesn't take your sites folder, it writes the order that lets it (`icacls … /grant …`). It never takes the root of the disk of Windows, `C:\Program Files`, `C:\ProgramData` nor the whole folder of a user.
 - The first time, look at whether the firewall lets the visitors in: it is another account that opens the ports.
+- With certificates of Certbot: as administrator, Turbo doesn't run it while users that aren't administrators can change `C:\Certbot`, where it reads its `cli.ini`. If that folder was there already, the certificate says how to close it.
+- The `@` of a site whose scripts can write all of it gets an empty file `turbo.keep`, which they can't delete.
 
 **On macOS**
 
@@ -81,8 +83,9 @@ On Linux and Windows, the scripts of each site run with a system user of its own
 
 **To go back to v2.5.6**
 
-- Put back the binary and, on Linux, the unit and the permissions: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` and `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. On Windows, delete the service first, if you made it: v2.5.6 can't be one.
-- `turbo.config` works as it is, but v2.5.6 forgets the writable folders when it saves. The accounts `tb-…` can stay: they do nothing.
+- Put back the binary and, on Linux, the unit and the permissions: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` and `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. On Windows, delete the service first, if you made it: v2.5.6 can't be one. The sites folder keeps the permissions of v2.6: the user that started it can go on with it, and another account that ran v2.5.6 has to be given it again (`icacls … /grant …`).
+- `turbo.config` works as it is, but v2.5.6 forgets the writable folders when it saves: keep a copy of it. Without it, coming back to v2.6 lets the scripts write again in the whole `@` of each site with preprocessors.
+- The accounts `tb-…` can stay, as nothing runs with them. Before going back, empty the passwords that you gave in **User password**: an account keeps its own.
 
 ### New
 

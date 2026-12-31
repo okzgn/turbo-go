@@ -798,14 +798,45 @@ func (users *siteUsers) changePassword(site string, account siteUser, password s
 // accountTask does something that only concerns the user of a site: "end" ends all that it runs, also what left its
 // group; "clean" deletes the old temporaries of its home folder, and "empty" all of it. No link leads it out of there.
 func (server *rootServer) accountTask(account siteUser, site string, task string) error {
-	home := server.users.home(site)
 	switch task {
 	case "end":
 		return endProcessesOf(server.users.idOf(account))
-	case "clean":
-		cleanHome(home, time.Now().Add(-temporariesAge))
-	case "empty":
-		cleanHome(home, time.Now().Add(time.Hour))
+	case "clean", "empty":
+		limit := time.Now().Add(-temporariesAge)
+		if task == "empty" {
+			limit = time.Now().Add(time.Hour)
+		}
+		home, err := server.users.openHome(site)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer home.Close()
+		cleanHome(home, limit)
 	}
 	return nil
+}
+
+// openHome opens the home folder of the user of a site through the data folder. Its account can make it, once empty, a
+// junction to another folder, whose content this process would delete: a link isn't followed.
+func (users *siteUsers) openHome(site string) (*os.Root, error) {
+	name := users.defaultName(site)
+	info, err := users.inside.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("its home folder is a link, or not a folder: delete it, and Turbo makes it again")
+	}
+	home, err := users.inside.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if opened, err := home.Stat("."); err != nil || !os.SameFile(info, opened) {
+		_ = home.Close()
+		return nil, errors.New("its home folder changed while it was opened")
+	}
+	return home, nil
 }

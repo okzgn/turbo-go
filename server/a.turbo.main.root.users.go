@@ -421,13 +421,9 @@ func (users *siteUsers) setGiven(public string, writable string) error {
 	return users.save()
 }
 
-// cleanHome deletes what a home folder has that wasn't changed since limit, but not the folder itself.
-func cleanHome(home string, limit time.Time) {
-	inside, err := os.OpenRoot(home)
-	if err != nil {
-		return
-	}
-	defer inside.Close()
+// cleanHome deletes what a home folder has that wasn't changed since limit, but not the folder itself. No link in it
+// leads out.
+func cleanHome(inside *os.Root, limit time.Time) {
 	var folders []string // Those as old, the ones inside others after them
 	_ = fs.WalkDir(inside.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if path == "." || err != nil {

@@ -10,12 +10,14 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	pathpkg "path"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"turbo/customNetHttp"
 )
@@ -182,13 +184,41 @@ func isProxy(kept string) bool { return strings.HasPrefix(kept, "P") }
 // proxyTakes reports whether source is of a proxy of the site, or inside its endpoint: a rewrite there covers a part of
 // the backend, and deleting it opens that part to the visitors. Callers hold the global lock.
 func proxyTakes(domain string, subdomain string, source string) bool {
-	source = replaceURIChars(source)
+	// Without capitals, as a rewrite takes a path on a disk that ignores them, and as coveredSpelledOtherwise: asking
+	// for the password where it wasn't needed costs less than not asking.
+	source = lookalikeKey(replaceURIChars(source))
 	for endpoint, kept := range sitesMap[domain][subdomain] {
-		if isProxy(kept) && (endpoint == source || strings.HasSuffix(endpoint, "/") && strings.HasPrefix(source+"/", endpoint)) { // "/api/" takes "/api" too
+		if !isProxy(kept) {
+			continue
+		}
+		if endpoint = lookalikeKey(endpoint); endpoint == source || strings.HasSuffix(endpoint, "/") && strings.HasPrefix(source+"/", endpoint) { // "/api/" takes "/api" too
 			return true
 		}
 	}
 	return false
+}
+
+// coveredSpelledOtherwise reports whether path, which the proxy of matched takes, would be of another rewrite, which
+// covers a part of its endpoint, if it didn't count what some backends ignore: capitals, a final "/", the dots and
+// spaces that end a name, and what follows a ";" in it. Such a request is neither for that rewrite nor for the backend.
+// It also reports a ".." followed by ";", which a server that drops what follows takes for "..". Callers hold the
+// global lock.
+func coveredSpelledOtherwise(path string, matched string, domain string, subdomain string) bool {
+	names := strings.Split(path, "/")
+	for i, name := range names {
+		name, _, _ = strings.Cut(name, ";")
+		if strings.TrimRight(name, " ") == ".." {
+			return true
+		}
+		names[i] = strings.TrimRight(name, ". ")
+	}
+	loose := pathpkg.Clean("/" + strings.Join(names, "/")) // Without its final "/", which rewrite adds too
+	_, source := rewrite(loose, domain, subdomain)
+	if alike := rewriteLookalikes(loose, source, domain, subdomain); len(alike) > 0 {
+		source = alike[0].source
+	}
+	// One that takes less of the path than the proxy doesn't cover any of it
+	return source != "" && source != matched && len(strings.TrimSuffix(lookalikeKey(source), "/")) >= len(strings.TrimSuffix(lookalikeKey(matched), "/"))
 }
 
 // serveProxy answers with what the backend of the plan gives.
@@ -221,17 +251,41 @@ func (plan *servePlan) serveProxy(responseWriter customNetHttp.ResponseWriter, r
 	siteErrorMsg(responseWriter, status)
 }
 
+// withEscapedPath escapes the bytes of the path of target that net/url would escape itself: finding one, it writes the
+// whole path again from its decoded form, and there a "%2F" is a "/".
+func withEscapedPath(target string) string {
+	const hex = "0123456789ABCDEF"
+	end := strings.IndexByte(target, '?')
+	if end == -1 {
+		end = len(target)
+	}
+	var escaped []byte
+	written := 0
+	for i := 0; i < end; i++ {
+		if c := target[i]; c >= utf8.RuneSelf || strings.IndexByte(" \"#<>\\^`{|}", c) != -1 {
+			escaped = append(append(escaped, target[written:i]...), '%', hex[c>>4], hex[c&15])
+			written = i + 1
+		}
+	}
+	if written == 0 {
+		return target
+	}
+	return string(append(escaped, target[written:]...))
+}
+
+var queryEscapes = strings.NewReplacer(" ", "%20", "#", "%23")
+
 // forward sends the request to target, a whole URL, and its answer to responseWriter, both piece by piece. It knows
 // nothing of sites nor rewrites: before is called once the headers of the answer are set, for those of the caller to
 // win. It returns the status of the error page that the caller owes, or 0 if it has answered.
 func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, target string, vary []string, before func()) (int, error) {
-	address, err := url.ParseRequestURI(target) // A "#" is of the path, as it was when its rewrite was chosen
+	address, err := url.ParseRequestURI(withEscapedPath(target)) // A "#" is of the path, as it was when its rewrite was chosen
 	if err != nil {
 		return 500, err
 	}
 	// Over HTTP/2 a path may come with spaces: those of its query would end the target in the first line of the backend's
-	// request. Those of the path are encoded already.
-	address.RawQuery = strings.ReplaceAll(address.RawQuery, " ", "%20")
+	// request, and a "#" of it would be taken for a fragment. Those of the path are encoded already.
+	address.RawQuery = queryEscapes.Replace(address.RawQuery)
 	bodyMax := maxBodySize.Load()
 	if request.ContentLength > bodyMax {
 		return 413, nil
@@ -260,6 +314,7 @@ func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 	defer cancel(nil)
 	watch := &activity{responseWriter: responseWriter, limit: silence, timer: time.AfterFunc(silence, func() { cancel(errBackendSilent) })}
 	defer watch.timer.Stop()
+	defer watch.release() // The Transport may still be reading the body when forward returns
 	watch.touch()
 
 	upgrade := webSocketAsked(request)
@@ -306,6 +361,9 @@ func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 	}
 	withoutConnectionHeaders(response.Header)
 	for name, values := range response.Header {
+		if name == "Content-Security-Policy" && len(header[name]) > 0 { // panelCSP, on the panel's own host: both apply
+			values = append(header[name], values...)
+		}
 		header[name] = values
 	}
 	if _, typed := header[contentTypeHeader]; !typed {
@@ -323,12 +381,15 @@ func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 	return 0, nil
 }
 
-// activity moves the limits of a relayed request each time that something passes.
+// activity moves the limits of a relayed request each time that something passes. It may be told so by the Transport,
+// which reads the body of the request on its own: the response is only touched while forward holds it, as after that
+// using it may end the program.
 type activity struct {
-	responseWriter customNetHttp.ResponseWriter
 	timer          *time.Timer
 	limit          time.Duration
 	last           atomic.Int64
+	mutex          sync.Mutex
+	responseWriter customNetHttp.ResponseWriter // nil once released
 }
 
 func (a *activity) touch() {
@@ -338,9 +399,18 @@ func (a *activity) touch() {
 	}
 	a.last.Store(now)
 	a.timer.Reset(a.limit)
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
 	if a.responseWriter != nil {
 		writeWithin(a.responseWriter, a.limit+2*time.Second) // Later than the 504
 	}
+}
+
+// release has touch leave the response alone from now on.
+func (a *activity) release() {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	a.responseWriter = nil
 }
 
 type watchedBody struct {
@@ -410,11 +480,11 @@ func relayWebSocket(ctx context.Context, cancel context.CancelCauseFunc, respons
 		header[name] = values
 	}
 	responseWriter.WriteHeader(customNetHttp.StatusSwitchingProtocols)
+	watch.release() // The connection has no limits of the server any more
 	connection, buffered, err := customNetHttp.NewResponseController(responseWriter).Hijack()
 	if err != nil {
 		return 502, err
 	}
-	watch.responseWriter = nil // The connection has no limits of the server any more
 	defer connection.Close()
 	defer context.AfterFunc(openStreams, func() { cancel(errTurboStopping) })()
 	defer context.AfterFunc(ctx, func() { _ = connection.Close(); _ = backend.Close() })()
@@ -446,9 +516,10 @@ func relayWebSocket(ctx context.Context, cancel context.CancelCauseFunc, respons
 }
 
 // webSocketAsked reports whether the request asks for a WebSocket, the only change of protocol that is relayed: with
-// that of h2c, a client could send the backend requests that Turbo doesn't see.
+// that of h2c, a client could send the backend requests that Turbo doesn't see. As RFC 6455 has it, it is a GET of
+// HTTP/1.1 without a body: one would still be read from the connection once this is handed over, which ends the program.
 func webSocketAsked(request *customNetHttp.Request) bool {
-	return request.ProtoMajor == 1 && headerHasToken(request.Header["Connection"], "upgrade") && len(request.Header["Upgrade"]) == 1 && strings.EqualFold(request.Header["Upgrade"][0], "websocket")
+	return request.Method == customNetHttp.MethodGet && request.ContentLength == 0 && request.ProtoMajor == 1 && request.ProtoMinor >= 1 && headerHasToken(request.Header["Connection"], "upgrade") && len(request.Header["Upgrade"]) == 1 && strings.EqualFold(request.Header["Upgrade"][0], "websocket")
 }
 
 func headerHasToken(values []string, token string) bool {
@@ -480,6 +551,7 @@ func backendHeaders(request *customNetHttp.Request, client string, upgrade bool)
 	withoutConnectionHeaders(header)
 	withoutPanelCredentials(request)
 	header.Del("Expect")
+	header.Del("Proxy") // A CGI would take it for HTTP_PROXY (httpoxy)
 	previous, proto, host := "", "http", request.Host
 	if request.TLS != nil {
 		proto = "https"

@@ -126,8 +126,14 @@ func giveUnreadable(public string) {
 }
 
 // writableGiven says whether the folders of a "D" that are there have their permissions: one may have been made by hand.
+// With all of the @, keptFileName has to be there too: without it, the user of the site could empty the @.
 func writableGiven(public string, writable string) bool {
 	folders := writableFolders(writable)
+	if slices.Contains(folders, wholePublicFolder) {
+		if _, err := os.Lstat(public + "/" + keptFileName); err != nil {
+			return false
+		}
+	}
 	return !slices.ContainsFunc(folders, func(folder string) bool {
 		if folder == wholePublicFolder || inFolders(folder, slices.DeleteFunc(slices.Clone(folders), func(other string) bool { return other == folder })) {
 			return false
@@ -192,6 +198,10 @@ func removeTree(folder string) error {
 
 // keepSitesClosed does nothing: the administrator process has already done it with the sites directory (rootServer.takeDir).
 func keepSitesClosed(string) {}
+
+// closeSecrets does nothing: what is put in the sites directory has the permissions of its folder, which the users of the
+// sites can't read.
+func closeSecrets(string) {}
 
 // programClosedTo says what keeps the user of a site from running the program of a preprocessor, with the order that
 // solves it, or "". What this account can't run, neither can they. A folder next to the sites is opened to them with the

@@ -199,6 +199,9 @@ func runRootProcess() int {
 	}
 	slog.Info("Running as root: this process only opens the ports and runs the scripts of each site with its user. The web process has the user that owns the sites directory", "user", account.name, "web process", web.Process.Pid)
 	server := &rootServer{channel: channel, web: account, users: users, runs: map[uint64]*rootRun{}}
+	if users != nil {
+		users.sites = server.dir.Get
+	}
 	if usersErr != nil {
 		server.withoutUsers = usersErr.Error()
 	}

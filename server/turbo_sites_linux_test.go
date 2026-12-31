@@ -8,8 +8,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"unsafe"
 )
 
 // Who opened a connection from this machine, over IPv4 and IPv6, is found among those of the system.
@@ -87,31 +91,208 @@ func TestUsualPermissions(t *testing.T) {
 func TestKeepSitesClosed(t *testing.T) {
 	dir := initForTest(t)
 	captured := captureLog(t)
-	for _, folder := range []string{"localhost/@", "localhost/notes", "turbo.certificates", "turbo.panel", "turbo.dev", "backup/old", "turbo.example.com/@"} {
+	for _, folder := range []string{"localhost/@", "localhost/notes", "turbo.certificates", "turbo.panel", "turbo.dev", "backup/old", "turbo.example.com/@",
+		"old_copy/@", "copies/example.com/@", "kept.test/@"} { // turbo.example.com and kept.test are sites that were closed
 		os.MkdirAll(dir+folder, 0755)
 	}
+	os.Chmod(dir+"turbo.example.com/@", 0750)
+	os.Chmod(dir+"kept.test/@", 0750)
 	for _, file := range []string{"turbo.config", "turbo.visits", "copy.zip", "localhost/privkey.pem", "localhost/fullchain.pem"} {
 		os.WriteFile(dir+file, nil, 0644)
 	}
 	os.WriteFile(dir+"closed.txt", nil, 0600)
+	os.WriteFile(dir+"turbo.sh", nil, 0755)
 	keepSitesClosed(dir)
 	keepSiteFolderClosed(dir, "localhost")
-	for name, expected := range map[string]fs.FileMode{"": 0711, "turbo.config": 0600, "turbo.visits": 0600, "turbo.certificates": 0700, "turbo.panel": 0700, "turbo.dev": 0755,
+	for name, expected := range map[string]fs.FileMode{"": 0711, "turbo.sh": 0700, "turbo.config": 0600, "turbo.visits": 0600, "turbo.certificates": 0700, "turbo.panel": 0700, "turbo.dev": 0755,
 		"localhost": 0711, "localhost/privkey.pem": 0600, "localhost/fullchain.pem": 0644, "copy.zip": 0644, "turbo.example.com": 0755} {
 		if info, err := os.Stat(dir + name); err != nil || info.Mode().Perm() != expected {
 			t.Errorf("%q: %v %v; expected %v", name, info.Mode().Perm(), err, expected)
 		}
 	}
 	log := captured.String()
-	for _, named := range []string{"copy.zip", "localhost/notes", dir + "backup"} {
+	for _, named := range []string{"copy.zip", "localhost/notes", dir + "backup", dir + "old_copy", dir + "copies"} {
 		if !strings.Contains(log, named) {
 			t.Errorf("%s isn't named:\n%s", named, log)
 		}
 	}
-	for _, unnamed := range []string{"closed.txt", "turbo.dev", "fullchain", "backup/old", "turbo.example.com"} {
+	for _, unnamed := range []string{"closed.txt", "turbo.dev", "fullchain", "backup/old", "turbo.example.com", "kept.test"} {
 		if strings.Contains(log, unnamed) {
 			t.Errorf("%s is named:\n%s", unnamed, log)
 		}
+	}
+}
+
+// The keys and the settings put in the sites directory by hand are closed on the next review, not only at the start.
+func TestSecretsPutByHand(t *testing.T) {
+	dir := initForTest(t)
+	os.MkdirAll(dir+"localhost/@", 0750)
+	os.Chmod(dir+"localhost/@", 0750)
+	savedRoot, savedState := rootProcess, isolationInUse.Load()
+	rootProcess = &rootConnection{}
+	isolationInUse.Store(&isolationState{scripts: true})
+	siteAccesses.Lock()
+	siteAccesses.dir, siteAccesses.sites = dir, map[string]*siteAccess{"localhost": {account: siteUser{ID: uint32(os.Getegid())}, set: true}}
+	siteAccesses.Unlock()
+	t.Cleanup(func() {
+		rootProcess = savedRoot
+		isolationInUse.Store(savedState)
+		siteAccesses.Lock()
+		siteAccesses.sites = map[string]*siteAccess{}
+		siteAccesses.Unlock()
+	})
+	secrets := []string{"turbo.config", "localhost/privkey.pem", "localhost/privkey.pem.old", "old/privkey.pem", "old/shop/privkey.pem"}
+	os.MkdirAll(dir+"old/shop", 0755)
+	for _, name := range append(slices.Clone(secrets), "localhost/fullchain.pem") {
+		os.WriteFile(dir+name, nil, 0644)
+		os.Chmod(dir+name, 0644)
+	}
+	reviewSites()
+	for _, name := range append(secrets, "localhost/fullchain.pem") {
+		wanted := map[bool]fs.FileMode{true: 0644, false: 0600}[name == "localhost/fullchain.pem"]
+		if info, err := os.Stat(dir + name); err != nil || info.Mode().Perm() != wanted {
+			t.Errorf("%s: %v %v; expected %v", name, info.Mode().Perm(), err, wanted)
+		}
+	}
+}
+
+// What is taken back from the user of a site can't be written by everyone, which that user is one of.
+func TestTakenBackClosedToOthers(t *testing.T) {
+	folder := t.TempDir()
+	os.MkdirAll(folder+"/open", 0755)
+	os.WriteFile(folder+"/open/file", nil, 0644)
+	os.WriteFile(folder+"/kept", nil, 0664)
+	os.Chmod(folder+"/open/file", 0777)
+	os.Chmod(folder+"/open", 0777|fs.ModeSetgid)
+	os.Chmod(folder+"/kept", 0664)
+	inside, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inside.Close()
+	for name, expected := range map[string]fs.FileMode{"open": fs.ModeDir | fs.ModeSetgid | 0775, "open/file": 0775, "kept": 0664} {
+		info, err := inside.Lstat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeToOthers(inside, name, info)
+		if info, err := inside.Lstat(name); err != nil || info.Mode() != expected {
+			t.Errorf("%s: %v %v; expected %v", name, info.Mode(), err, expected)
+		}
+	}
+}
+
+// A folder is opened without links, also one that a script puts in its way meanwhile.
+func TestOpenWithoutLinksWhileItChanges(t *testing.T) {
+	exchange := map[string]uintptr{"amd64": 316, "arm64": 276}[runtime.GOARCH] // renameat2
+	if exchange == 0 {
+		t.Skip("without the number of renameat2")
+	}
+	public := t.TempDir()
+	os.MkdirAll(public+"/wp-content/uploads", 0755)
+	os.MkdirAll(public+"/wp-content/private", 0755)
+	os.Symlink("private", public+"/wp-content/swap")
+	inside, err := os.OpenRoot(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inside.Close()
+	wanted, err := os.Stat(public + "/wp-content/uploads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { // Exchanges uploads with the link to private, as fast as it can
+		defer close(done)
+		from, _ := syscall.BytePtrFromString(public + "/wp-content/uploads")
+		to, _ := syscall.BytePtrFromString(public + "/wp-content/swap")
+		here := -100 // AT_FDCWD
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				syscall.Syscall6(exchange, uintptr(here), uintptr(unsafe.Pointer(from)), uintptr(here), uintptr(unsafe.Pointer(to)), 2 /*RENAME_EXCHANGE*/, 0)
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	refused := 0
+	for range 20000 {
+		opened, err := openWithoutLinks(inside, "wp-content/uploads")
+		if err != nil {
+			refused++
+			continue
+		}
+		info, err := opened.Stat(".")
+		opened.Close()
+		if err != nil || !os.SameFile(info, wanted) {
+			t.Fatalf("another folder was opened: %v", err)
+		}
+	}
+	t.Logf("%d of 20000 refused, as a link was there", refused)
+}
+
+// The root process gives and takes back folders of the sites directory, and none that leads to it, above it or to what
+// Turbo keeps there.
+func TestOpenFolderOfSites(t *testing.T) {
+	base := t.TempDir()
+	dir := base + "/sites/"
+	for _, folder := range []string{"sites/a.test/@", "sites/" + certificatesDirName, "elsewhere"} {
+		os.MkdirAll(base+"/"+folder, 0755)
+	}
+	os.Symlink(base+"/elsewhere", dir+"deployed.test") // Also a site that is elsewhere
+	os.Symlink(dir, dir+"a.test/all")
+	os.Symlink(base, dir+"above")
+	os.Symlink(dir+certificatesDirName, dir+"keys")
+	server := &rootServer{web: systemUser{name: "me", uid: ownNumber(), gid: uint32(os.Getegid())}}
+	server.dir.Set(dir)
+	for folder, allowed := range map[string]bool{dir + "a.test/@": true, dir + "deployed.test": true, base + "/sites/../elsewhere": false,
+		base + "/elsewhere": false, dir: false, dir + "a.test/all": false, dir + "above": false, dir + "keys": false, dir + certificatesDirName: false} {
+		inside, err := server.openFolder(folder)
+		if (err == nil) != allowed {
+			t.Errorf("%s: %v; expected it to be allowed: %v", folder, err, allowed)
+		}
+		if inside != nil {
+			inside.Close()
+		}
+	}
+}
+
+// The numbers that the @ of the sites belong to, also those of subdomains and of sites deployed through a link.
+func TestNumbersOfFolders(t *testing.T) {
+	base := t.TempDir()
+	dir := base + "/sites/"
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := -1 // A group of ours that no folder has but the one given to it
+	for _, group := range groups {
+		if group != os.Getegid() {
+			other = group
+		}
+	}
+	if other < 0 {
+		t.Skip("needs a second group")
+	}
+	os.MkdirAll(dir+"a.test/shop/@", 0750)
+	os.MkdirAll(base+"/deployed/@", 0750)
+	os.Symlink(base+"/deployed", dir+"b.test")
+	for _, folder := range []string{dir + "a.test/shop/@", base + "/deployed/@"} {
+		if numbers := numbersOfFolders(dir); numbers[uint32(other)] {
+			t.Fatalf("the number of no folder: %v", numbers)
+		}
+		if err := os.Chown(folder, -1, other); err != nil {
+			t.Fatal(err)
+		}
+		if numbers := numbersOfFolders(dir); !numbers[uint32(other)] || !numbers[ownNumber()] {
+			t.Errorf("%s: %v; expected its group %d", folder, numbers, other)
+		}
+		os.Chown(folder, -1, os.Getegid())
+	}
+	if numbers := numbersOfFolders(""); len(numbers) != 0 {
+		t.Errorf("without a sites directory: %v", numbers)
 	}
 }
 
