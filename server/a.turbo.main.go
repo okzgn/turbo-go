@@ -138,14 +138,15 @@ const (
 )
 
 const (
-	serverName          = customNetHttp.TurboServerName // Server header and default error template
-	adminPathPrefix     = "admin"                       // Panel path: /admin:
-	adminInsideName     = "inside"                      // Authenticated panel: /admin:inside:
-	sessionHeaderName   = "ok"                          // Session header and login token prefix
-	certificatesDirName = "turbo.certificates"          // Certbot's work directory
-	panelCertDirName    = "turbo.panel"                 // Certificate of the panel's own host
-	acmeWebrootDirName  = "webroot"                     // Inside turbo.panel: Certbot's webroot for the panel's certificate
-	publicDirName       = "@"                           // Public folder of each site
+	serverName          = customNetHttp.TurboServerName     // Server header and default error template
+	adminPathPrefix     = "admin"                           // Panel path: /admin:
+	adminInsideName     = "inside"                          // Authenticated panel: /admin:inside:
+	sessionHeaderName   = "ok"                              // Session header and login token prefix
+	certificatesDirName = "turbo.certificates"              // Certbot's work directory
+	panelCertDirName    = "turbo.panel"                     // Certificate of the panel's own host
+	acmeWebrootDirName  = "webroot"                         // Inside turbo.panel: Certbot's webroot for the panel's certificate
+	sitesWebrootDir     = certificatesDirName + "/.webroot" // And for those of the sites: in their @, a script could have it write elsewhere
+	publicDirName       = "@"                               // Public folder of each site
 	certFileName        = "fullchain.pem"
 	keyFileName         = "privkey.pem"
 	configFileName      = "turbo.config"
@@ -252,13 +253,14 @@ func Main(version string) {
 		fmt.Fprintln(os.Stderr, configErrorMessage(err, true))
 		os.Exit(1)
 	}
+	decideIsolation()                                   // What is cleaned next may have files of the users of the sites
 	if cleanInterruptedWork(sitesDir.Get(), startDir) { // Before Turbo serves
 		logConfigError(updateSettings(true)) // Applies what was put back or finished
 	}
 	warnDefaultCredentials()
 	warnUnlimitedTimeouts()
-	decideIsolation()
 	clearInheritedCapabilities() // Before any CGI can run; opening the ports needs only the effective set
+	reviewSites()
 	servers[0] = createSafeServer(tlsConfig)
 	servers[1] = createHTTPServer()
 	stop := make(chan os.Signal, 1)
@@ -323,6 +325,7 @@ func runMaintenance(stop chan os.Signal, atStart func(), renew <-chan time.Time,
 					return
 				}
 				runRecovering("updateSettings", func() { logConfigError(updateSettings(true)) })
+				runRecovering("reviewSites", reviewSites)
 			case <-cleanup:
 				if maintenanceStopping(stopping) {
 					return
@@ -972,6 +975,11 @@ func acmeChallengeFilePath(domain string, subdomain string, request *customNetHt
 	return siteDir + publicDirName + acmeChallengePath + token // The token has only [A-Za-z0-9_-]
 }
 
+// ownChallengeFilePath is where Turbo's Certbot leaves the file that acmeChallengeFilePath looks for in the site.
+func ownChallengeFilePath(path string) string {
+	return sitesDir.Get() + sitesWebrootDir + acmeChallengePath + path[strings.LastIndexByte(path, '/')+1:]
+}
+
 // constructSiteWithoutIndex creates the entries of a site, all empty, for its section of turbo.config or
 // newSiteContentLocked to fill. Callers hold the global lock.
 func constructSiteWithoutIndex(domain string, subdomain string) {
@@ -997,6 +1005,7 @@ type siteSettings struct {
 	adapter     string           // "A": the DNS adapter of Certbot ("dns-<provider>"), or empty for the webroot
 	// "Z" (servePrecompressed)
 	precompressed bool
+	writable      string // "D": the folders of its @ in which its scripts can write (cleanWritable)
 }
 
 // certificateState is the "C" of a site. until is when the certificate is due for renewal (zero, not known), and
@@ -1061,7 +1070,7 @@ func (settings *siteSettings) asSection() map[string]interface{} {
 	}
 	return map[string]interface{}{
 		"S": https, "C": settings.certificate.asSetting(), "R": settings.wwwToRoot, "W": settings.rootToWWW,
-		"E": settings.email, "A": settings.adapter, "Z": settings.precompressed,
+		"E": settings.email, "A": settings.adapter, "Z": settings.precompressed, "D": settings.writable,
 	}
 }
 
@@ -1578,6 +1587,7 @@ func restoreDormantLocked(domain string, subdomain string, kept string) {
 			subdomainContentCheckers[settingKey](false, value, true, domain, subdomain)
 		}
 	}
+	writableOfOldSection(settings, domain, subdomain)
 }
 
 // dormantSectionsFound returns the settings kept for the inactive sites found on disk: the reload looks at their files
@@ -1641,6 +1651,8 @@ func httpsPortSuffix() string {
 // is shared by its plans: nothing writes to it.
 type servePlan struct {
 	root          string // Content directory of the site
+	folder        string // Of the site, in the sites directory: "example.com", or "example.com/shop"
+	writable      string // "D"
 	path          string // After the rewrites
 	rewritten     bool   // The path is the target of a rewrite, not the visitor's
 	queryString   string // What the rewrite adds (for CGI)
@@ -1711,12 +1723,14 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 		return nil
 	}
 
-	root, siteKey := "", site.siteDomain
+	folder, siteKey := changeWildcards(site.siteDomain), site.siteDomain
 	if site.subdomain != "" {
-		root = sitesDir.Get() + changeWildcards(site.siteDomain) + "/" + changeWildcards(site.siteSubdomain) + "/" + publicDirName
+		folder += "/" + changeWildcards(site.siteSubdomain)
 		siteKey = site.siteSubdomain + "." + site.siteDomain
-	} else {
-		root = sitesDir.Get() + changeWildcards(site.siteDomain) + "/" + publicDirName
+	}
+	root := sitesDir.Get() + folder + "/" + publicDirName
+	if acmeChallenge && look.acme.own {
+		root = sitesDir.Get() + sitesWebrootDir
 	}
 
 	var chosen chosenPath
@@ -1734,6 +1748,8 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 	view := siteViewOf(siteKey)
 	return &servePlan{
 		root:              root,
+		folder:            folder,
+		writable:          view.writable,
 		path:              chosen.path,
 		rewritten:         chosen.rewritten,
 		queryString:       chosen.query,
@@ -1862,7 +1878,7 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 		// script runs, every upload of the site would be refused (swapPublicDir).
 		opened.close()
 		_ = contentRoot.Close()
-		dynamic(mode, plan.root, rewrittenPath, plan.queryString, executable, vary, responseWriter, request)
+		dynamic(mode, plan, rewrittenPath, executable, vary, responseWriter, request)
 		return
 	}
 

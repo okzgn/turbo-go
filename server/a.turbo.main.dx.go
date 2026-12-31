@@ -47,6 +47,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,6 +90,7 @@ type dxMode struct {
 	pools map[dxPoolKey]*dxPool
 	// starting counts the starts of workers whose result nobody has taken yet: stop waits for them
 	starting int
+	waiting  int64 // The idle workers of every pool
 	// unsettled are the workers of those starts, until each has a place (its request, the idle workers, or its end):
 	// stop kills those left when its wait is over
 	unsettled map[*dxWorker]bool
@@ -110,7 +112,7 @@ type dxPool struct {
 
 // dxWorker is a process of a program in its own group, with Turbo's ends of its input and output.
 type dxWorker struct {
-	process *customNetHttp.TurboProcess
+	process customNetHttp.TurboProcess
 	input   *os.File
 	output  *os.File
 	reader  *bufio.Reader
@@ -141,7 +143,7 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 		panic(customNetHttp.ErrAbortHandler)
 	}
 	key := dxPoolKey{user: job.user, program: job.executable}
-	worker, waited, err := mode.take(key, ctx)
+	worker, waited, err := mode.take(key, job.start, ctx)
 	if err != nil {
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
@@ -206,9 +208,9 @@ func (mode *dxMode) serveOnce(job *dynamicJob, retry bool) (again bool) {
 }
 
 // take returns a worker of the pool for a request, and whether it was waiting for one: the last used of those that
-// wait, or a new one. If ctx ends while a new one starts, take returns ctx's error and the worker, once it greets,
-// waits for the next request: a program slower to start than WT would never have one otherwise.
-func (mode *dxMode) take(key dxPoolKey, ctx context.Context) (*dxWorker, bool, error) {
+// wait, or a new one, which begin starts. If ctx ends while a new one starts, take returns ctx's error and the worker,
+// once it greets, waits for the next request: a program slower to start than WT would never have one otherwise.
+func (mode *dxMode) take(key dxPoolKey, begin scriptStarter, ctx context.Context) (*dxWorker, bool, error) {
 	mode.mutex.Lock()
 	pool := mode.pools[key]
 	if pool == nil {
@@ -219,6 +221,7 @@ func (mode *dxMode) take(key dxPoolKey, ctx context.Context) (*dxWorker, bool, e
 		worker := pool.idle[n-1]
 		pool.idle[n-1] = nil
 		pool.idle = pool.idle[:n-1]
+		mode.waiting--
 		select {
 		case <-worker.process.Exited(): // Killed while it waited, or it ended by itself
 			go worker.release()
@@ -255,7 +258,7 @@ func (mode *dxMode) take(key dxPoolKey, ctx context.Context) (*dxWorker, bool, e
 	started := make(chan start, 1)
 	go func() {
 		var process *dxWorker
-		worker, err := startDXWorker(key.program, func(starting *dxWorker) {
+		worker, err := startDXWorker(key.program, begin, func(starting *dxWorker) {
 			mode.mutex.Lock()
 			mode.unsettled[starting] = true
 			mode.mutex.Unlock()
@@ -300,6 +303,8 @@ func (mode *dxMode) give(key dxPoolKey, worker *dxWorker) {
 	}
 }
 
+// keep has a worker wait for a request, unless stop let go of its pool. Of all those that wait, whatever their users and
+// programs, there are no more than CGI slots (CGP): one more ends the one that has waited the longest.
 func (mode *dxMode) keep(key dxPoolKey, worker *dxWorker) bool {
 	worker.lastUse = monotonicNow()
 	mode.mutex.Lock()
@@ -310,6 +315,21 @@ func (mode *dxMode) keep(key dxPoolKey, worker *dxWorker) bool {
 	}
 	pool.busy--
 	pool.idle = append(pool.idle, worker)
+	mode.waiting++
+	for mode.waiting > cgiProcessLimit() {
+		var oldest *dxPool
+		for _, other := range mode.pools {
+			if len(other.idle) > 0 && (oldest == nil || other.idle[0].lastUse < oldest.idle[0].lastUse) {
+				oldest = other
+			}
+		}
+		if oldest == nil {
+			break
+		}
+		go oldest.idle[0].end(dxGreetingWait)
+		oldest.idle = slices.Delete(oldest.idle, 0, 1)
+		mode.waiting--
+	}
 	return true
 }
 
@@ -334,6 +354,7 @@ func (mode *dxMode) idle(inUse func(executable string) bool) {
 				kept = append(kept, worker)
 			} else {
 				ending = append(ending, worker)
+				mode.waiting--
 			}
 		}
 		clear(pool.idle[len(kept):])
@@ -358,6 +379,7 @@ func (mode *dxMode) stop(wait time.Duration) {
 		ending = append(ending, pool.idle...)
 		delete(mode.pools, key)
 	}
+	mode.waiting = 0
 	mode.mutex.Unlock()
 	var wg sync.WaitGroup
 	for _, worker := range ending {
@@ -391,9 +413,12 @@ func (mode *dxMode) stop(wait time.Duration) {
 	}
 }
 
-// startDXWorker starts a worker, in the folder of the program, and waits for its greeting. began gets the worker as
-// soon as its process has started: stop may cut it meanwhile, and the start fails then.
-func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) {
+// startDXWorker starts a worker with start, in the folder of the program, and waits for its greeting. began gets the
+// worker as soon as its process has started: stop may cut it meanwhile, and the start fails then.
+func startDXWorker(executable string, start scriptStarter, began func(*dxWorker)) (*dxWorker, error) {
+	if start == nil {
+		start = customNetHttp.TurboStartProgram
+	}
 	inputRead, inputWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -414,7 +439,7 @@ func startDXWorker(executable string, began func(*dxWorker)) (*dxWorker, error) 
 		closeAll(inputRead, inputWrite, outputRead, outputWrite)
 		return nil, err
 	}
-	process, err := customNetHttp.TurboStartProgram(customNetHttp.TurboProgram{Path: program, Args: []string{program}, Dir: filepath.Dir(program),
+	process, err := start(customNetHttp.TurboProgram{Path: program, Args: []string{program}, Dir: filepath.Dir(program),
 		Env: dxEnvironment(), Stdin: inputRead, Stdout: outputWrite, Stderr: stderrWrite, Worker: true})
 	closeAll(inputRead, outputWrite, stderrWrite) // The worker's ends: its output closes when the worker ends
 	if err != nil {

@@ -1890,7 +1890,7 @@ func obtainCertificate(domain string, certDir string, siteDir string) {
 			slog.Warn("Certificate issuance interrupted: the site's e-mail was removed", "site", domain)
 			return certbotJob{}, false
 		}
-		return certbotJob{names: []string{domain}, email: settings.email, adapter: settings.adapter, webroot: siteDir + publicDirName, certDir: certDir, destDir: siteDir, site: true}, true
+		return certbotJob{names: []string{domain}, email: settings.email, adapter: settings.adapter, webroot: sitesDir.Get() + sitesWebrootDir, certDir: certDir, destDir: siteDir, site: true}, true
 	}, func(status interface{}) {
 		if settings, siteFound := siteSSLConfig[domain]; siteFound {
 			settings.certificate = certificateStateAfter(status, siteDir)
@@ -2214,6 +2214,9 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 	if job.adapter != "" {
 		args = append(args, "--"+job.adapter)
 	} else {
+		if err := os.MkdirAll(job.webroot, 0700); err != nil {
+			return "The folder for Certbot's challenge can't be made: " + err.Error()
+		}
 		args = append(args, "--webroot", "--webroot-path", job.webroot)
 	}
 	args = append(args,

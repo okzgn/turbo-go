@@ -53,8 +53,12 @@ type diskLookup struct {
 // Callers don't hold the global lock.
 func (look *diskLookup) answer() bool {
 	if acme := &look.acme; acme.path != "" && !acme.checked {
-		info, err := siteDirStat(acme.path)
-		acme.checked, acme.exists = true, err == nil && info.Mode().IsRegular()
+		there := func(path string) bool {
+			info, err := siteDirStat(path)
+			return err == nil && info.Mode().IsRegular()
+		}
+		acme.own = there(ownChallengeFilePath(acme.path))
+		acme.checked, acme.exists = true, acme.own || there(acme.path)
 		return true
 	}
 	if lookalikes := &look.lookalikes; len(lookalikes.rewrites) > 0 && !lookalikes.answered {
@@ -64,10 +68,11 @@ func (look *diskLookup) answer() bool {
 	return false
 }
 
-// acmeLookup asks whether path, the file of an ACME challenge, exists.
+// acmeLookup asks whether the file of an ACME challenge exists: path, in the @ of the site, where another client than
+// Turbo's Certbot may leave it, or the one of Turbo's (own).
 type acmeLookup struct {
-	path            string
-	checked, exists bool
+	path                 string
+	checked, exists, own bool
 }
 
 // lookalike is a rewrite that looks like the path asked for, or like one of its folders.

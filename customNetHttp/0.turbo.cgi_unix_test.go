@@ -34,7 +34,7 @@ func TestN81_GroupKilledWhenClientLeavesAfterCGIEnds(t *testing.T) {
 	os.MkdirAll(marks, 0o755)
 	os.MkdirAll(ready, 0o755)
 	type cgi struct {
-		process *TurboProcess
+		process TurboProcess
 		output  *turboCGIOutput
 	}
 	var cgis []cgi

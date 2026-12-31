@@ -625,8 +625,8 @@ func consoleActions(actionPath string, responseWriter customNetHttp.ResponseWrit
 				return true
 			}
 			// Only from this machine: whoever reaches a Turbo just installed, or one that lost its credentials, would
-			// get in.
-			opens := request.PostForm["p"][0] != defaultPanelPassword || localUnproxied(request, clientIP)
+			// get in. And not for the script of a site, which would have every other one.
+			opens := request.PostForm["p"][0] != defaultPanelPassword || localUnproxied(request, clientIP) && !openedByScript(request)
 			token, loginOK, busy := signIn(request.PostForm["u"][0], request.PostForm["p"][0], clientIP, opens)
 			if busy {
 				finishLoginAttempt(attempt, false)
@@ -1664,7 +1664,7 @@ func addSite(domain string, folderMade bool) (bool, string) {
 }
 
 // siteFolderRemove removes the folder of a deleted site, already put aside (a variable for tests).
-var siteFolderRemove = os.RemoveAll
+var siteFolderRemove = removeTree
 
 // sitesLeaving are the sites being deleted from the panel, with how many deletions of each there are. Guarded by
 // globalMutex.
@@ -2051,7 +2051,7 @@ func cleanInterruptedWork(baseDir string, startDir string) bool {
 		if info, err := os.Lstat(path); err != nil || time.Since(info.ModTime()) < interruptedWorkAge {
 			return
 		}
-		if err := os.RemoveAll(path); err != nil {
+		if err := removeTree(path); err != nil {
 			slog.Warn("Can't delete what an interrupted "+what+" left", "path", path, "error", err)
 			return
 		}
@@ -2173,7 +2173,7 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 		return 500, "Directory inaccessible"
 	}
 	stagingDir += "/"
-	defer os.RemoveAll(stagingDir) // #nosec G104 -- after the swap it no longer exists; otherwise, best effort
+	defer removeTree(stagingDir) // #nosec G104 -- after the swap it no longer exists; otherwise, best effort
 	// MkdirTemp makes it 0700. With the permissions of the @ it replaces, whoever could read the site (a backup, a
 	// deployment by its group) still can.
 	publicMode := os.FileMode(0755)
@@ -2201,6 +2201,12 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 			slog.Error("hardUpload: can't write the file", "file", file.path, "error", err)
 			return 500, "Error writing " + file.path + "; nothing was changed"
 		}
+	}
+	var writable string
+	withReadLock(func() { writable = settingsOf(joinedSite(subdomain, domain)).writable })
+	permissionsOfUpload(strings.TrimSuffix(siteFolder(domain, subdomain), "/"), stagingDir, writable)
+	if info, statErr := os.Stat(stagingDir); statErr == nil { // Those of the user of the site, where it has one
+		publicMode = info.Mode().Perm()
 	}
 
 	beforeUploadSwap()
@@ -2279,7 +2285,7 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 		slog.Error("hardUpload: can't replace the public directory", "directory", contentDir, "error", err)
 		return 400, "The public directory could not be replaced (open files?); nothing was changed"
 	}
-	if err = os.RemoveAll(previousDir); err != nil {
+	if err = removeTree(previousDir); err != nil {
 		slog.Warn("hardUpload: can't delete the previous content", "directory", previousDir, "error", err)
 	}
 	if len(discarded) > 0 {
@@ -2536,6 +2542,9 @@ func (action *panelAction) setSitesDir(value string) (bool, string) {
 	if sameDir(resolved, sitesDir.Get()) {
 		return false, msgSitesDirUnchanged
 	}
+	if problem := sitesDirWithoutUsers(resolved); problem != "" {
+		return false, "The sites directory is not changed. " + problem
+	}
 	// Counted as the next start will: a save leaves the turbo.config of the start directory pointing to this one. Its
 	// own "M" isn't followed: going back there stays there.
 	start := sameDir(resolved, startDir)
@@ -2612,10 +2621,17 @@ func dangerousActionPasswordOK(responseWriter customNetHttp.ResponseWriter, requ
 	return currentPasswordOK(responseWriter, request, session, password[0])
 }
 
+// siteKnown is siteExists for who doesn't hold the global lock.
+func siteKnown(domain string, subdomain string) (exists bool) {
+	withReadLock(func() { exists = siteExists(domain, subdomain) })
+	return exists
+}
+
 // certificatePasswordNeeded reports whether cfg<key> with the parameters of form needs the current password, as what
 // takes a site down does: deleting a certificate (C and PC with a=0), turning HTTPS off (S with a=0), and what stops a
 // renewal: removing the e-mail (E with an empty a) or changing the DNS adapter (A, or y of C and PC). The validators of
-// C and S only take "0" or "1", so no other way of writing 0 passes here. Callers hold the global lock.
+// C and S only take "0" or "1", so no other way of writing 0 passes here. What the scripts can write (D) always does.
+// Callers hold the global lock.
 func certificatePasswordNeeded(key string, form map[string][]string) bool {
 	value := func(name string) (string, bool) {
 		if values, sent := form[name]; sent && len(values) > 0 {
@@ -2640,6 +2656,8 @@ func certificatePasswordNeeded(key string, form map[string][]string) bool {
 		return false
 	}
 	switch key {
+	case "D": // Its scripts could no longer write, or could change more
+		return true
 	case "E":
 		return a == "" && settings.email != ""
 	case "A":
@@ -2847,6 +2865,11 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				if !applied {
 					action.refused(message)
 				} else {
+					if kind == "?" {
+						if _, executable, problem := preprocessorParts(request.Form["b"][0]); problem == "" {
+							message += programClosedTo(strings.TrimSuffix(siteFolder(request.Form["s"][0], request.Form["d"][0]), "/"), executable)
+						}
+					}
 					respond(responseWriter, message)
 				}
 			} else {
@@ -2892,7 +2915,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				action.refused(message)
 				return true
 			}
-			respond(responseWriter, message)
+			respond(responseWriter, message+settleSite(strings.TrimSuffix(siteFolder(request.Form["s"][0], request.Form["d"][0]), "/")))
 			return true
 
 		case "Site":
@@ -2905,7 +2928,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				action.refused(message)
 				return true
 			}
-			respond(responseWriter, message)
+			respond(responseWriter, message+settleSite(strings.TrimSuffix(siteFolder(request.Form["s"][0], ""), "/")))
 			return true
 
 		case "Denied", "HttpCodeResponse", "CharsReplace":
@@ -2992,6 +3015,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					return true
 				}
 				deleted, message, moved := action.deleteSiteFromPanel(request.Form["s"][0], request.Form["d"][0])
+				if deleted {
+					endSiteScripts(strings.TrimSuffix(siteFolder(request.Form["s"][0], request.Form["d"][0]), "/"))
+				}
 				if moved != "" { // Its folder, put aside: deleted without holding the reloads
 					if err := siteFolderRemove(moved); err != nil {
 						slog.Warn("The folder of a deleted site couldn't be removed: delete it by hand", "folder", moved, "error", err)
@@ -3105,6 +3131,11 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 							}
 						}
 					}
+					if writable, valid := cleanWritable(request.Form["a"][0]); apiPath == "D" && valid && siteKnown(request.Form["s"][0], request.Form["d"][0]) {
+						for _, folder := range writableFolders(writable) {
+							look.stat(sitesDir.Get() + siteFolder(request.Form["s"][0], request.Form["d"][0]) + publicDirName + "/" + folder)
+						}
+					}
 					if apiPath == "PC" {
 						panelDir := sitesDir.Get() + panelCertDirName + "/"
 						look.siteFiles(panelDir, request.Form["a"][0] == "1")
@@ -3152,6 +3183,11 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				if !applied {
 					action.refused(message)
 					return true
+				}
+				if apiPath == "D" { // Also with the value that it had: that sets the permissions again
+					site := strings.TrimSuffix(siteFolder(request.Form["s"][0], request.Form["d"][0]), "/")
+					resetSiteAccess(site)
+					message += settleSite(site)
 				}
 				respond(responseWriter, message)
 			} else {

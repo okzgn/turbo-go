@@ -81,7 +81,7 @@ func (g *turboCGIGroup) wait(cmd *exec.Cmd) {
 	turboCGIWaitExit(cmd)
 }
 
-// exited follows the end, seen by wait, of the leader of a group kept running (TurboProcess). Outside Linux wait reaped
+// exited follows the end, seen by wait, of the leader of a group kept running (turboOwnProcess). Outside Linux wait reaped
 // it, and its ID may soon be another group's: what it left is killed now, and the group never again.
 func (g *turboCGIGroup) exited() {
 	if turboCGIKeepsLeader {

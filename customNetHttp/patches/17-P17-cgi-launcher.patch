@@ -1,5 +1,5 @@
 diff --git a/a.server.cgi.host.go b/a.server.cgi.host.go
-index 65ef020..f0d6bcf 100644
+index 65ef020..01577c4 100644
 --- a/a.server.cgi.host.go
 +++ b/a.server.cgi.host.go
 @@ -25,7 +25,6 @@ import (
@@ -10,7 +10,18 @@ index 65ef020..f0d6bcf 100644
  	"path/filepath"
  	"regexp"
  	"runtime"
-@@ -234,60 +233,32 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -74,6 +73,10 @@ type CgiHandler struct {
+ 	// turbo:P12
+ 	Timeout time.Duration
+ 
++	// Start starts the program; nil means TurboStartProgram.
++	// turbo:P17
++	Start func(TurboProgram) (TurboProcess, error)
++
+ 	// PathLocationHandler specifies the root http Handler that
+ 	// should handle internal redirects when the CGI process
+ 	// returns a Location header value starting with a "/", as
+@@ -234,60 +237,34 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  		ctx, cancel = context.WithTimeout(ctx, h.Timeout)
  		defer cancel()
  	}
@@ -31,8 +42,8 @@ index 65ef020..f0d6bcf 100644
  	// Windows): when the context expires the whole group is killed, and if the CGI ends, the processes it left
  	// with the output open are not waited for (see 0.turbo.cgi.go).
 -	stdoutRead, stdoutWrite, err := turboCGIOutputPipe()
-+	// turbo:P17: it is started as the workers are (TurboStartProgram).
-+	cgi, err := turboStartCGI(ctx, TurboProgram{Path: path, Args: append([]string{h.Path}, h.Args...), Dir: cwd, Env: env}, input, h.stderr())
++	// turbo:P17: it is started as the workers are (TurboStartProgram, or Start).
++	cgi, err := turboStartCGI(ctx, h.Start, TurboProgram{Path: path, Args: append([]string{h.Path}, h.Args...), Dir: cwd, Env: env}, input, h.stderr())
  	if err != nil {
 -		internalError(err)
 -		return
@@ -55,7 +66,9 @@ index 65ef020..f0d6bcf 100644
 -	})
  	if hook := testHookStartProcess; hook != nil {
 -		hook(cmd.Process)
-+		hook(cgi.process.cmd.Process)
++		if own, ok := cgi.process.(*turboOwnProcess); ok {
++			hook(own.cmd.Process)
++		}
  	}
 -	finished := stdoutRead.watch(ctx, cmd, group)
  	served := false // Until the response comes out of the CGI: if it doesn't (an error), its end is not waited for
@@ -76,7 +89,7 @@ index 65ef020..f0d6bcf 100644
  	headers := make(Header)
  	statusCode := 0
  	headerLines := 0
-@@ -403,7 +374,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
+@@ -403,7 +380,7 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
  		// (because the child died itself), then the extra
  		// kill of an already-dead process is harmless (the PID
  		// won't be reused until the Wait above).

@@ -74,6 +74,7 @@ type siteView struct {
 	vary              []string // What the expressions of the headers read
 	indexes           []string
 	precompressed     bool
+	writable          string // "D"
 }
 
 // newSiteView makes the view of the site of siteKey ("sub.example.com", or "example.com" for the domain). Callers hold
@@ -83,6 +84,7 @@ func newSiteView(siteKey string) *siteView {
 		mimeTypes:     cloneOrNil(mimeTypes[siteKey]),
 		preprocessors: cloneOrNil(preprocessors[siteKey]),
 		precompressed: settingsOf(siteKey).precompressed,
+		writable:      settingsOf(siteKey).writable,
 	}
 	view.headers, view.headerExpressions, view.brokenHeader, view.brokenWhy, view.vary = siteHeaderExpressions(customHeaders[siteKey])
 	if len(indexFiles[siteKey]) > 0 {

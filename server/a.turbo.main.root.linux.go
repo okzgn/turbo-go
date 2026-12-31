@@ -26,9 +26,9 @@ package server
 
 // Turbo started as root is two processes:
 //
-//   - The root process, the first one, opens the ports and nothing else reaches it: it serves no connection and reads
-//     nothing of the sites, but a turbo.config that only root can write. It keeps six capabilities, and neither it nor
-//     what it starts can gain others.
+//   - The root process, the first one, opens the ports, has the users of the sites, and starts their scripts with them.
+//     Nothing else reaches it: it serves no connection and reads nothing of the sites, but a turbo.config that only root
+//     can write. It keeps six capabilities, and neither it nor what it starts can gain others.
 //   - The web process is this same program, started by the root process with the account that owns the sites directory:
 //     the servers, the panel, the certificates and Certbot. It has no privileges.
 //
@@ -52,8 +52,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
+
+	"turbo/customNetHttp"
 )
 
 const (
@@ -61,21 +64,57 @@ const (
 	webSocketFile      = 3             // Its end of the socket
 	ownProgram         = "/proc/self/exe"
 	webAccountName     = "turbo" // Made for a sites directory of root
-	maxRootMessage     = 4 << 10
+	maxRootMessage     = 32 << 10
 )
 
-// rootRequest is what the web process asks for. The answer has the same ID.
+// rootRequest is what the web process asks for. The answer has the same ID. What each Do needs:
+//
+//	open      Port, "http" or "https": its address, of the environment that both processes were started with
+//	dir       Dir: the sites directory from now on
+//	user      Site: which user runs its scripts, made if it has none. With Folder, its @, what was given of it
+//	rename    Site and Name, or none: siteUsers.rename
+//	password  Site and Password, or none: siteUsers.setPassword
+//	give      Site, Folder and Writable: rootServer.give
+//	take      Folder: all of it for the web process, which is going to delete it
+//	run       Site, and the files of programFiles: rootServer.run
+//	kill      Run, the ID of the request that started a program. Without an answer, as the next one
+//	release   Run: TurboProcess.Release
+//	end       Site: rootServer.endSite
 type rootRequest struct {
-	ID   uint64 `json:"id"`
-	Open string `json:"open"` // "http" or "https": its address, of the environment that both processes were started with
+	ID       uint64   `json:"id"`
+	Do       string   `json:"do"`
+	Port     string   `json:"port,omitempty"`
+	Dir      string   `json:"dir,omitempty"`
+	Site     string   `json:"site,omitempty"` // Its folder: "example.com", or "example.com/shop"
+	Name     string   `json:"name,omitempty"`
+	Password string   `json:"password,omitempty"`
+	Folder   string   `json:"folder,omitempty"`
+	Writable []string `json:"writable,omitempty"`
+	Run      uint64   `json:"run,omitempty"`
 }
 
-// rootMessage is what the root process says: the answer to a request, with the socket of the port if there is no error,
-// or, without an ID, that Turbo has to stop.
+// rootMessage is what the root process says: the answer to a request or, without an ID, that Turbo has to stop or that a
+// program has ended.
 type rootMessage struct {
-	ID    uint64 `json:"id,omitempty"`
-	Error string `json:"error,omitempty"`
-	Stop  int    `json:"stop,omitempty"` // The signal received
+	ID     uint64 `json:"id,omitempty"`
+	Error  string `json:"error,omitempty"`
+	Stop   int    `json:"stop,omitempty"`   // The signal received
+	Exited uint64 `json:"exited,omitempty"` // The ID of the request that started the program
+
+	// To "user"
+	User   string `json:"user,omitempty"`
+	Number uint32 `json:"number,omitempty"`
+	Of     string `json:"of,omitempty"`    // The site that the user is of
+	Given  string `json:"given,omitempty"` // What the user can write in the @ of the site, as of the last "give"
+	Known  bool   `json:"known,omitempty"` // Whether there was one
+
+	// To "give"
+	Changed int    `json:"changed,omitempty"` // Taken back from the users of the sites
+	Left    int    `json:"left,omitempty"`    // What stays as it was, as it is someone else's
+	Example string `json:"example,omitempty"` // One of them
+
+	file    *os.File // To "open", the port
+	started *rootRun // To "run", in the root process
 }
 
 // splitProcesses makes Turbo two processes if it was started as root: it returns only in the web process. Without root,
@@ -89,7 +128,11 @@ func splitProcesses() {
 			os.Exit(1)
 		}
 		rootProcess = connection
+		syscall.Umask(0o022) // As the root process, which may be another version of it, started before an update
 		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == siteAccountArgument {
+		os.Exit(siteAccountTask(os.Args[2:]))
 	}
 	if os.Geteuid() != 0 {
 		return
@@ -116,7 +159,7 @@ func isolationProblem() (reason string, account string) {
 		if own, err := user.LookupId(account); err == nil {
 			account = own.Username
 		}
-		return "This build of Turbo doesn't give each site its user yet", "the user " + account
+		return rootProcess.useDir(sitesDir.Get()), "the user " + account
 	case os.Geteuid() == 0:
 		return "Turbo runs as root, but " + userChangeProblem(), ""
 	default:
@@ -143,6 +186,8 @@ func runRootProcess() int {
 		return 1
 	}
 	warnAboutAccess(dir, account)
+	syscall.Umask(0o022) // What the panel uploads is for the sites to read, and what their scripts write is for Turbo to
+	users, usersErr := openSiteUsers(account)
 	web, connection, err := startWebProcess(account, append(account.environment(dir), environment...))
 	if err != nil {
 		if program, _ := os.Executable(); errors.Is(err, syscall.EACCES) {
@@ -152,9 +197,13 @@ func runRootProcess() int {
 		slog.Error("Can't start the web process: Turbo does not start", "user", account.name, "error", err)
 		return 1
 	}
-	slog.Info("Running as root: this process only opens the ports, and the web process has the user that owns the sites directory", "user", account.name, "web process", web.Process.Pid)
-	server := &rootServer{connection: connection}
+	slog.Info("Running as root: this process only opens the ports and runs the scripts of each site with its user. The web process has the user that owns the sites directory", "user", account.name, "web process", web.Process.Pid)
+	server := &rootServer{connection: connection, web: account, users: users, runs: map[uint64]*rootRun{}}
+	if usersErr != nil {
+		server.withoutUsers = usersErr.Error()
+	}
 	go server.serve()
+	go server.cleanTemporaries()
 	stopping := false
 	ended := make(chan struct{})
 	go func() {
@@ -166,16 +215,18 @@ func runRootProcess() int {
 		case received := <-stop:
 			number, _ := received.(syscall.Signal)
 			stopping = true
-			server.send(rootMessage{Stop: int(number)}, nil)
+			server.send(rootMessage{Stop: int(number)})
 		case <-ended:
 			code := web.ProcessState.ExitCode()
 			if status, ok := web.ProcessState.Sys().(syscall.WaitStatus); ok && stopping && status.Signal() == syscall.SIGTERM {
+				server.endRuns()
 				return 0 // The same order, to both, before the web process was ready for it
 			}
 			if code < 0 { // By a signal
 				slog.Error("The web process was ended: Turbo exits", "state", web.ProcessState.String())
 				code = 1
 			}
+			server.endRuns()
 			return code
 		}
 	}
@@ -260,34 +311,99 @@ func unixConnection(file *os.File) (*net.UnixConn, error) {
 
 // rootServer is the end of the root process.
 type rootServer struct {
-	connection *net.UnixConn
-	mutex      sync.Mutex // Guards the writes
+	connection   *net.UnixConn
+	web          systemUser
+	users        *siteUsers   // nil if the sites can't have users
+	withoutUsers string       // Why
+	dir          atomicString // The sites directory; "" until the web process says it, or if its sites can't have users
+
+	runsMutex sync.Mutex
+	runs      map[uint64]*rootRun // By the ID of the request that started each, until it is released
+	ended     bool                // The web process has: nothing else is started
 }
 
 // serve answers the web process until it closes its end.
 func (server *rootServer) serve() {
-	message := make([]byte, maxRootMessage)
+	message, rights := make([]byte, maxRootMessage), make([]byte, syscall.CmsgSpace(4*programFiles))
 	for {
-		size, err := server.connection.Read(message)
+		size, rightsSize, _, _, err := server.connection.ReadMsgUnix(message, rights)
 		if err != nil || size == 0 {
 			return
 		}
+		files := receivedFiles(rights[:rightsSize])
 		request, err := parseRootRequest(message[:size])
+		if err == nil && len(files) > 0 && request.Do != "run" {
+			err = errors.New("files that it has no use for")
+		}
 		if err != nil { // Turbo sends no such thing: whoever does isn't answered
+			closeAll(files...)
 			slog.Error("The root process got a request that it doesn't know: ignored", "error", err)
 			continue
 		}
-		socket, err := openPortSocket(request.Open)
-		answer := rootMessage{ID: request.ID}
-		if err != nil {
-			answer.Error = err.Error()
+		switch request.Do {
+		case "kill": // This and the next one in their order
+			server.killRun(request.Run)
+		case "release":
+			server.releaseRun(request.Run)
+		case "open":
+			server.reply(request, files)
+		default: // The rest may take long, and doesn't make the others wait
+			go server.reply(request, files)
 		}
-		server.send(answer, socket)
 	}
 }
 
-// send sends a message, with a file or without, which it closes.
-func (server *rootServer) send(message rootMessage, file *os.File) {
+func (server *rootServer) reply(request rootRequest, files []*os.File) {
+	answer := server.do(request, files)
+	closeAll(files...)
+	answer.ID = request.ID
+	server.send(answer)
+	if answer.started != nil {
+		<-answer.started.process.Exited()
+		server.send(rootMessage{Exited: request.ID})
+	}
+}
+
+// do does what a request asks for, but kill and release, and returns the answer.
+func (server *rootServer) do(request rootRequest, files []*os.File) (answer rootMessage) {
+	var err error
+	switch request.Do {
+	case "open":
+		answer.file, err = openPortSocket(request.Port)
+	case "dir":
+		answer.Error = server.useDir(request.Dir)
+	case "user":
+		var account siteUser
+		if account, answer.Of, err = server.userOf(request.Site); err == nil {
+			answer.User, answer.Number = account.Name, account.ID
+			answer.Given, answer.Known = server.users.given(request.Folder)
+		}
+	case "rename":
+		if err = server.usable(); err == nil {
+			err = server.users.rename(request.Site, server.dir.Get(), request.Name)
+		}
+	case "password":
+		if err = server.usable(); err == nil {
+			err = server.users.setPassword(request.Site, server.dir.Get(), request.Password)
+		}
+	case "give":
+		answer, err = server.give(request)
+	case "take":
+		err = server.take(request.Folder)
+	case "run":
+		answer.started, err = server.run(request, files)
+	case "end":
+		err = server.endSite(request.Site)
+	}
+	if err != nil {
+		return rootMessage{Error: err.Error()}
+	}
+	return answer
+}
+
+// send sends a message, with its file, which it closes.
+func (server *rootServer) send(message rootMessage) {
+	file := message.file
 	var rights []byte
 	if file != nil {
 		defer file.Close()
@@ -297,9 +413,7 @@ func (server *rootServer) send(message rootMessage, file *os.File) {
 	if err != nil {
 		return
 	}
-	server.mutex.Lock()
-	defer server.mutex.Unlock()
-	if _, _, err := server.connection.WriteMsgUnix(encoded, rights, nil); err != nil {
+	if _, _, err := server.connection.WriteMsgUnix(encoded, rights, nil); err != nil && !errors.Is(err, syscall.EPIPE) { // It has ended
 		slog.Error("The root process can't answer the web process", "error", err)
 	}
 }
@@ -315,8 +429,23 @@ func parseRootRequest(message []byte) (rootRequest, error) {
 	if _, err := decoder.Token(); err != io.EOF {
 		return rootRequest{}, errors.New("more than a request")
 	}
-	if request.ID == 0 || request.Open != "http" && request.Open != "https" {
-		return rootRequest{}, errors.New("unknown port or no ID")
+	valid := false
+	switch request.Do {
+	case "open":
+		valid = request.Port == "http" || request.Port == "https"
+	case "dir":
+		valid = filepath.IsAbs(request.Dir)
+	case "user", "rename", "password", "run", "end": // Their other fields are checked by who uses them
+		valid = validSiteFolder(request.Site)
+	case "give":
+		valid = validSiteFolder(request.Site) && filepath.IsAbs(request.Folder) && !slices.ContainsFunc(request.Writable, func(folder string) bool { return !validWritableFolder(folder) })
+	case "take":
+		valid = filepath.IsAbs(request.Folder)
+	case "kill", "release":
+		valid = request.Run != 0
+	}
+	if request.ID == 0 || !valid {
+		return rootRequest{}, errors.New("without an ID, or not something that Turbo asks for")
 	}
 	return request, nil
 }
@@ -344,16 +473,13 @@ func openPortSocket(port string) (*os.File, error) {
 // rootConnection is the end of the web process.
 type rootConnection struct {
 	connection *net.UnixConn
-	mutex      sync.Mutex
-	lastID     uint64
-	waiting    map[uint64]chan rootAnswer
-	closed     bool
 	stops      stopRequests
-}
+	lastID     atomic.Uint64
 
-type rootAnswer struct {
-	socket *os.File
-	err    error
+	mutex    sync.Mutex // Guards what follows, and isn't held to write: read, which takes it, has to go on
+	waiting  map[uint64]chan rootMessage
+	programs map[uint64]*siteProgram // Those that the root process started, until they end
+	closed   bool
 }
 
 // rootProcess is what the web process asks the root process through; nil in a Turbo of a single process.
@@ -390,7 +516,7 @@ func connectToRootProcess() (*rootConnection, error) {
 }
 
 func newRootConnection(connection *net.UnixConn) *rootConnection {
-	return &rootConnection{connection: connection, waiting: map[uint64]chan rootAnswer{}}
+	return &rootConnection{connection: connection, waiting: map[uint64]chan rootMessage{}, programs: map[uint64]*siteProgram{}}
 }
 
 // read hands out what the root process says until it ends, which ends this process too.
@@ -401,82 +527,196 @@ func (root *rootConnection) read() {
 		if err != nil || size == 0 {
 			break
 		}
-		socket := receivedFile(rights[:rightsSize])
 		var received rootMessage
+		if files := receivedFiles(rights[:rightsSize]); len(files) > 0 {
+			received.file = files[0]
+		}
 		if err := json.Unmarshal(message[:size], &received); err != nil {
 			slog.Error("The root process said something that can't be read", "error", err)
 			continue
 		}
-		if received.ID == 0 {
+		switch {
+		case received.ID != 0:
+			root.mutex.Lock()
+			waiting := root.waiting[received.ID]
+			delete(root.waiting, received.ID)
+			root.mutex.Unlock()
+			if waiting != nil {
+				waiting <- received
+			}
+		case received.Exited != 0:
+			root.ended(received.Exited)
+		default:
 			root.stops.ask("the root process", syscall.Signal(received.Stop))
-			continue
-		}
-		answer := rootAnswer{socket: socket}
-		if received.Error != "" {
-			answer.err = errors.New(received.Error)
-		}
-		root.mutex.Lock()
-		waiting := root.waiting[received.ID]
-		delete(root.waiting, received.ID)
-		root.mutex.Unlock()
-		if waiting != nil {
-			waiting <- answer
 		}
 	}
 	root.mutex.Lock()
 	root.closed = true
 	for _, waiting := range root.waiting {
-		waiting <- rootAnswer{err: errRootProcessGone}
+		waiting <- rootMessage{Error: errRootProcessGone.Error()}
 	}
 	clear(root.waiting)
+	for _, program := range root.programs {
+		close(program.exited)
+	}
+	clear(root.programs)
 	root.mutex.Unlock()
 	slog.Warn("The root process has ended: Turbo stops")
 	root.stops.ask("its end", syscall.SIGTERM)
 }
 
-// receivedFile is the file that came with a message, or nil.
-func receivedFile(rights []byte) *os.File {
+// receivedFiles are the files that came with a message.
+func receivedFiles(rights []byte) (files []*os.File) {
 	messages, err := syscall.ParseSocketControlMessage(rights)
-	if err != nil || len(messages) == 0 {
+	if err != nil {
 		return nil
 	}
-	descriptors, err := syscall.ParseUnixRights(&messages[0])
-	if err != nil || len(descriptors) == 0 {
-		return nil
+	for i := range messages {
+		descriptors, err := syscall.ParseUnixRights(&messages[i])
+		if err != nil {
+			continue
+		}
+		for _, descriptor := range descriptors {
+			files = append(files, os.NewFile(uintptr(descriptor), "received")) // #nosec G115 -- a descriptor just received
+		}
 	}
-	return os.NewFile(uintptr(descriptors[0]), "port") // #nosec G115 -- a descriptor just received
+	return files
+}
+
+// ask asks for something, with files or without, and waits for the answer.
+func (root *rootConnection) ask(request rootRequest, files ...*os.File) (rootMessage, error) {
+	if request.ID == 0 {
+		request.ID = root.lastID.Add(1)
+	}
+	answered := make(chan rootMessage, 1)
+	root.mutex.Lock()
+	if root.closed {
+		root.mutex.Unlock()
+		return rootMessage{}, errRootProcessGone
+	}
+	root.waiting[request.ID] = answered
+	root.mutex.Unlock()
+	if err := root.write(request, files); err != nil {
+		root.mutex.Lock()
+		delete(root.waiting, request.ID)
+		root.mutex.Unlock()
+		return rootMessage{}, err
+	}
+	answer := <-answered
+	if answer.Error != "" {
+		return rootMessage{}, errors.New(answer.Error)
+	}
+	return answer, nil
+}
+
+// write sends a request, whole or not at all.
+func (root *rootConnection) write(request rootRequest, files []*os.File) error {
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	if len(encoded) > maxRootMessage {
+		return errors.New("a request too long for the root process")
+	}
+	var rights []byte
+	if len(files) > 0 {
+		descriptors := make([]int, len(files))
+		for i, file := range files {
+			descriptors[i] = int(file.Fd()) // #nosec G115 -- a descriptor
+		}
+		rights = syscall.UnixRights(descriptors...)
+	}
+	_, _, err = root.connection.WriteMsgUnix(encoded, rights, nil)
+	runtime.KeepAlive(files)
+	return err
 }
 
 // open asks for a port, "http" or "https".
 func (root *rootConnection) open(port string) (net.Listener, error) {
-	answered := make(chan rootAnswer, 1)
-	root.mutex.Lock()
-	if root.closed {
-		root.mutex.Unlock()
-		return nil, errRootProcessGone
-	}
-	root.lastID++
-	request := rootRequest{ID: root.lastID, Open: port}
-	root.waiting[request.ID] = answered
-	encoded, err := json.Marshal(request)
-	if err == nil {
-		_, err = root.connection.Write(encoded)
-	}
+	answer, err := root.ask(rootRequest{Do: "open", Port: port})
 	if err != nil {
-		delete(root.waiting, request.ID)
+		return nil, err
+	}
+	if answer.file == nil {
+		return nil, errors.New("the root process sent no port")
+	}
+	defer answer.file.Close() // The listener has a copy
+	return net.FileListener(answer.file)
+}
+
+// useDir has the root process take dir as the sites directory, and returns why its sites can't have users, or "".
+func (root *rootConnection) useDir(dir string) string {
+	if _, err := root.ask(rootRequest{Do: "dir", Dir: dir}); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// siteProgram is a program of a site that the root process runs for this one.
+type siteProgram struct {
+	root   *rootConnection
+	id     uint64
+	exited chan struct{}
+}
+
+func (program *siteProgram) Exited() <-chan struct{} { return program.exited }
+
+func (program *siteProgram) Kill() {
+	_ = program.root.write(rootRequest{ID: program.root.lastID.Add(1), Do: "kill", Run: program.id}, nil) // Without a root process, there is no web process either
+}
+
+func (program *siteProgram) Release() {
+	<-program.exited
+	_ = program.root.write(rootRequest{ID: program.root.lastID.Add(1), Do: "release", Run: program.id}, nil) // As in Kill
+}
+
+// ended is that of a program.
+func (root *rootConnection) ended(id uint64) {
+	root.mutex.Lock()
+	defer root.mutex.Unlock()
+	if program := root.programs[id]; program != nil {
+		delete(root.programs, id)
+		close(program.exited)
+	}
+}
+
+// run starts a program with the user of a site, as TurboStartProgram.
+func (root *rootConnection) run(site string, program customNetHttp.TurboProgram) (customNetHttp.TurboProcess, error) {
+	description, err := describeProgram(program)
+	if err != nil {
+		return nil, err
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer read.Close()
+	go func() { // It may not fit in the pipe
+		_, _ = write.Write(description)
+		_ = write.Close()
+	}()
+	files := []*os.File{read, program.Stdin, program.Stdout, program.Stderr}
+	for i, file := range files {
+		if file == nil {
+			null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+			if err != nil {
+				return nil, err
+			}
+			defer null.Close()
+			files[i] = null
+		}
+	}
+	started := &siteProgram{root: root, id: root.lastID.Add(1), exited: make(chan struct{})}
+	root.mutex.Lock()
+	root.programs[started.id] = started // Before its answer: the program may end at once
+	root.mutex.Unlock()
+	if _, err := root.ask(rootRequest{ID: started.id, Do: "run", Site: site}, files...); err != nil {
+		root.mutex.Lock()
+		delete(root.programs, started.id)
 		root.mutex.Unlock()
 		return nil, err
 	}
-	root.mutex.Unlock()
-	answer := <-answered
-	if answer.err != nil {
-		return nil, answer.err
-	}
-	if answer.socket == nil {
-		return nil, errors.New("the root process sent no port")
-	}
-	defer answer.socket.Close() // The listener has a copy
-	return net.FileListener(answer.socket)
+	return started, nil
 }
 
 // openPort opens a port, "http" or "https", at its address: the root process does it, if there is one.

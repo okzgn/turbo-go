@@ -73,6 +73,10 @@ type CgiHandler struct {
 	// turbo:P12
 	Timeout time.Duration
 
+	// Start starts the program; nil means TurboStartProgram.
+	// turbo:P17
+	Start func(TurboProgram) (TurboProcess, error)
+
 	// PathLocationHandler specifies the root http Handler that
 	// should handle internal redirects when the CGI process
 	// returns a Location header value starting with a "/", as
@@ -241,8 +245,8 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
 	// turbo:P12: the output is read separately and the process goes in a group of its own (a Job Object on
 	// Windows): when the context expires the whole group is killed, and if the CGI ends, the processes it left
 	// with the output open are not waited for (see 0.turbo.cgi.go).
-	// turbo:P17: it is started as the workers are (TurboStartProgram).
-	cgi, err := turboStartCGI(ctx, TurboProgram{Path: path, Args: append([]string{h.Path}, h.Args...), Dir: cwd, Env: env}, input, h.stderr())
+	// turbo:P17: it is started as the workers are (TurboStartProgram, or Start).
+	cgi, err := turboStartCGI(ctx, h.Start, TurboProgram{Path: path, Args: append([]string{h.Path}, h.Args...), Dir: cwd, Env: env}, input, h.stderr())
 	if err != nil {
 		if ctx.Err() == context.Canceled { // turbo:P14: the client went away before the CGI started: no one to answer, and no error of the CGI
 			panic(ErrAbortHandler)
@@ -251,7 +255,9 @@ func (h *CgiHandler) ServeHTTP(rw ResponseWriter, req *Request) {
 		return
 	}
 	if hook := testHookStartProcess; hook != nil {
-		hook(cgi.process.cmd.Process)
+		if own, ok := cgi.process.(*turboOwnProcess); ok {
+			hook(own.cmd.Process)
+		}
 	}
 	served := false // Until the response comes out of the CGI: if it doesn't (an error), its end is not waited for
 	defer func() { cgi.end(served) }()

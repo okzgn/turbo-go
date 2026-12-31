@@ -34,7 +34,7 @@ import (
 
 const withoutIsolationVariable = "TURBO_SCRIPTS_WITHOUT_ISOLATION"
 
-// isolationState is what Turbo does with the scripts, decided once, at the start.
+// isolationState is what Turbo does with the scripts, decided at the start and when the sites directory changes.
 type isolationState struct {
 	notice  string // Why the scripts of each site don't have a user of their own, and what is done; "" if they have it
 	scripts bool   // Whether they run
@@ -77,6 +77,12 @@ func isolationJSON(forPanel bool) string {
 // decideIsolation sets what is done with the scripts, and logs it.
 func decideIsolation() {
 	reason, account := isolationProblem()
+	if reason == "" {
+		isolationInUse.Store(&isolationState{scripts: true})
+		slog.Info("Per-user isolation of sites and subdomains: the scripts of each site run with a system user of its own", "directory", sitesDir.Get())
+		keepSitesClosed(sitesDir.Get())
+		return
+	}
 	value := os.Getenv(withoutIsolationVariable)
 	if value != "" && value != "0" && value != "1" {
 		slog.Warn(withoutIsolationVariable+" is only read as 1: ignored", "value", value)

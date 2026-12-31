@@ -30,6 +30,7 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 // TurboProgram is a program that runs scripts. It has nothing that only this process could give it: its input and its
@@ -43,11 +44,24 @@ type TurboProgram struct {
 	Stdout *os.File // Without one, as Stderr, what it writes is lost
 	Stderr *os.File
 	Worker bool // Kept running for many requests: what it started ends with it. What a CGI leaves goes on
+	// SysProcAttr is that of exec.Cmd, as the user that runs it. Its group is set by TurboStartProgram.
+	SysProcAttr *syscall.SysProcAttr
 }
 
-// TurboProcess is a TurboProgram that runs, in its own group. Killing it ends whatever it started, and on Windows so
-// does the end of Turbo.
-type TurboProcess struct {
+// TurboProcess is a TurboProgram that runs, in its own group, whoever started it: this process (TurboStartProgram) or
+// another one that did it for this. turbo:P17
+type TurboProcess interface {
+	// Exited is closed once the process has ended. What it started may still run, until Release.
+	Exited() <-chan struct{}
+	// Kill kills the process, which may already have ended, and whatever it started.
+	Kill()
+	// Release waits for the end of the process and lets its group go, which nothing kills afterwards. What a worker
+	// left running is killed.
+	Release()
+}
+
+// turboOwnProcess is a TurboProcess that this process started. On Windows, the end of Turbo ends it too.
+type turboOwnProcess struct {
 	cmd    *exec.Cmd
 	group  *turboCGIGroup
 	worker bool
@@ -56,8 +70,8 @@ type TurboProcess struct {
 
 // TurboStartProgram starts a program that runs scripts: nothing else does. Whoever calls it closes its own copies of the
 // program's files, and calls Release in the end.
-func TurboStartProgram(program TurboProgram) (*TurboProcess, error) {
-	cmd := &exec.Cmd{Path: program.Path, Args: program.Args, Dir: program.Dir, Env: program.Env}
+func TurboStartProgram(program TurboProgram) (TurboProcess, error) {
+	cmd := &exec.Cmd{Path: program.Path, Args: program.Args, Dir: program.Dir, Env: program.Env, SysProcAttr: program.SysProcAttr}
 	if cmd.Env == nil {
 		cmd.Env = []string{} // With nil, exec would give it Turbo's whole environment, TURBO_PASSWORD with it
 	}
@@ -71,18 +85,22 @@ func TurboStartProgram(program TurboProgram) (*TurboProcess, error) {
 	if program.Stderr != nil {
 		cmd.Stderr = program.Stderr
 	}
-	return turboStart(cmd, program.Worker)
+	process, err := turboStart(cmd, program.Worker)
+	if err != nil {
+		return nil, err // And not a process that is nil
+	}
+	return process, nil
 }
 
 // turboStart starts cmd, whose input and output are files: with something else, exec makes goroutines that Exited may
 // wait for.
-func turboStart(cmd *exec.Cmd, worker bool) (*TurboProcess, error) {
+func turboStart(cmd *exec.Cmd, worker bool) (*turboOwnProcess, error) {
 	group := turboCGIPrepare(cmd)
 	cmd.Cancel = nil // Kill ends it, and Go only allows it in a command of CommandContext
 	if err := group.start(cmd); err != nil {
 		return nil, err
 	}
-	process := &TurboProcess{cmd: cmd, group: group, worker: worker, exited: make(chan struct{})}
+	process := &turboOwnProcess{cmd: cmd, group: group, worker: worker, exited: make(chan struct{})}
 	go func() {
 		group.wait(cmd) // On Linux the leader stays a zombie until Release
 		if worker {
@@ -97,18 +115,14 @@ func turboStart(cmd *exec.Cmd, worker bool) (*TurboProcess, error) {
 // InheritEnv: what the system needs to run a program. A worker gets the same.
 func TurboInheritedEnvironment() []string { return append([]string(nil), osDefaultInheritEnv...) }
 
-// Exited is closed once the process has ended. What it started may still run, until Release.
-func (p *TurboProcess) Exited() <-chan struct{} { return p.exited }
+func (p *turboOwnProcess) Exited() <-chan struct{} { return p.exited }
 
-// Kill kills the process, which may already have ended, and whatever it started.
-func (p *TurboProcess) Kill() {
+func (p *turboOwnProcess) Kill() {
 	p.group.kill()
 	p.cmd.Process.Kill() // On Windows it may have no Job Object
 }
 
-// Release waits for the end of the process and lets its group go, which nothing kills afterwards. What a worker left
-// running is killed.
-func (p *TurboProcess) Release() {
+func (p *turboOwnProcess) Release() {
 	<-p.exited
 	if p.worker {
 		p.group.kill()

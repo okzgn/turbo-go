@@ -31,6 +31,9 @@ import (
 // under which the test tools are.
 const programPackage = "turbo"
 
+// ownSystemVariable is set in a test that inOwnSystem runs (turbo_root_test.go), with the program that builtTurbo built.
+const ownSystemVariable = "TURBO_TEST_OWN_SYSTEM"
+
 // TestMain builds the helper tools (the echo CGI, the echo worker and the fake Certbot) in TOOLS_BIN, or in a temporary
 // folder. On Windows it must be a short path: Turbo rejects preprocessor paths longer than 128 characters.
 func TestMain(m *testing.M) {
@@ -48,6 +51,9 @@ func TestMain(m *testing.M) {
 	toolsDir, _ = filepath.Abs(toolsDir)
 	os.Setenv("TOOLS_BIN", toolsDir)
 	for _, tool := range []string{"cgiecho", "certbot", "dxecho"} {
+		if os.Getenv(ownSystemVariable) != "" { // They are those of who runs this
+			break
+		}
 		out := filepath.Join(toolsDir, tool)
 		if runtime.GOOS == "windows" {
 			out += ".exe"

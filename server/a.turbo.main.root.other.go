@@ -24,13 +24,16 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// Turbo as root is two processes only on Linux (a.turbo.main.root.linux.go).
+// Turbo as root is two processes, and each site has its user, only on Linux (a.turbo.main.root.linux.go,
+// a.turbo.main.sites.linux.go).
 
 import (
 	"net"
 	"os"
 	"os/signal"
 	"syscall"
+
+	"turbo/customNetHttp"
 )
 
 func splitProcesses() {}
@@ -47,3 +50,29 @@ func isolationProblem() (reason string, account string) {
 	}
 	return reason, "the user that started Turbo"
 }
+
+func siteScripts(string, string) (start scriptStarter, account string, ready bool) {
+	return nil, "", true
+}
+
+func reviewSites() {}
+
+func settleSite(string) string { return "" }
+
+func resetSiteAccess(string) {}
+
+func permissionsOfUpload(string, string, string) {}
+
+func endSiteScripts(string) {}
+
+func removeTree(folder string) error { return os.RemoveAll(folder) }
+
+func keepSitesClosed(string) {}
+
+func programClosedTo(string, string) string { return "" }
+
+func openedByScript(*customNetHttp.Request) bool { return false }
+
+func sitesDirChanged() {}
+
+func sitesDirWithoutUsers(string) string { return "" }

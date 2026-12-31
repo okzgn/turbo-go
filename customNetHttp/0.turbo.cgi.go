@@ -181,7 +181,7 @@ func (o *turboCGIOutput) stop() {
 //
 // Unless ctx ends, the reader must call stop before waiting for the channel. Until then the group isn't released, and
 // can still be killed: P12 does it if the answer can't be used.
-func (o *turboCGIOutput) watch(ctx context.Context, process *TurboProcess) <-chan struct{} {
+func (o *turboCGIOutput) watch(ctx context.Context, process TurboProcess) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -236,18 +236,21 @@ const turboCGICopyGrace = time.Second
 // turboCGI is a CGI that runs for a request. A program only gets files (TurboProgram): the body of the request goes to
 // it through a pipe, as what it writes to a standard error that isn't a file does. turbo:P17
 type turboCGI struct {
-	process  *TurboProcess
+	process  TurboProcess
 	output   *turboCGIOutput
 	finished <-chan struct{} // From watch
 	pipes    []*os.File      // Turbo's ends of those pipes
 	copying  sync.WaitGroup
 }
 
-// turboStartCGI starts the program of a CGI, whose files it sets, for a request whose context is ctx. A request without
-// a body has no input (nil).
-func turboStartCGI(ctx context.Context, program TurboProgram, input *turboCGIInput, stderr io.Writer) (_ *turboCGI, err error) {
+// turboStartCGI starts the program of a CGI, whose files it sets, for a request whose context is ctx, with start or, if
+// it is nil, TurboStartProgram. A request without a body has no input (nil).
+func turboStartCGI(ctx context.Context, start func(TurboProgram) (TurboProcess, error), program TurboProgram, input *turboCGIInput, stderr io.Writer) (_ *turboCGI, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if start == nil {
+		start = TurboStartProgram
 	}
 	cgi := &turboCGI{}
 	var theirs []*os.File // The CGI's ends: once it has started, it has its own
@@ -287,7 +290,7 @@ func turboStartCGI(ctx context.Context, program TurboProgram, input *turboCGIInp
 		return nil, err
 	}
 	cgi.output, program.Stdout, theirs = output, stdout, append(theirs, stdout)
-	if cgi.process, err = TurboStartProgram(program); err != nil {
+	if cgi.process, err = start(program); err != nil {
 		return nil, err
 	}
 	if input != nil {

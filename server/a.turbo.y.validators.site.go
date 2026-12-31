@@ -37,7 +37,7 @@ import (
 const msgAnyHostSiteHasNoWWW = "The site * serves any host, IP addresses included: it has no www to redirect"
 
 // siteSSLSettingOrder is the order of the settings of "!": with R and W both at 1, R is applied and W refused.
-var siteSSLSettingOrder = []string{"S", "C", "R", "W", "E", "A", "Z"}
+var siteSSLSettingOrder = []string{"S", "C", "R", "W", "E", "A", "Z", "D"}
 
 var validCertbotAdapter = regexp.MustCompile(`^dns-[a-z0-9-]{2,30}$`) // A DNS plugin of Certbot, passed as --<adapter>
 
@@ -402,6 +402,43 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return true, "Precompressed files enabled"
 		}
 		return true, "Precompressed files disabled"
+	},
+	"D": func(fromFile bool, args ...string) (bool, string) { // The folders in which the scripts of the site can write
+		argCount := len(args)
+		if argCount < 3 || argCount > 5 {
+			return false, msgMissingData + " for D"
+		}
+		if fromFile { // As createSiteSettingsList writes it
+			folders, err := url.QueryUnescape(args[0])
+			if err != nil {
+				return false, "Invalid value"
+			}
+			args[0] = folders
+		}
+		writable, valid := cleanWritable(args[0])
+		if !valid {
+			return false, "Invalid folder: they are paths inside " + publicDirName + ", separated by commas, or /"
+		}
+		if !siteExists(args[1], args[2]) {
+			return false, missingSiteMessage(args[2])
+		}
+		siteKey := joinedSite(args[2], args[1])
+		if _, exists := siteSSLConfig[siteKey]; !exists {
+			return false, "No configuration defined"
+		}
+		if !fromFile {
+			public := sitesDir.Get() + siteFolder(args[1], args[2]) + publicDirName + "/"
+			for _, folder := range writableFolders(writable) {
+				if folder == wholePublicFolder {
+					continue
+				}
+				if info, err := diskStat(public + folder); err != nil || !info.IsDir() {
+					return false, "Folder not found: " + folder
+				}
+			}
+		}
+		siteSSLConfig[siteKey].writable = writable
+		return true, "Writable folders saved"
 	},
 }
 

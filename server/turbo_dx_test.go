@@ -454,7 +454,7 @@ func TestDXWorkersOfTwoUsersAreApart(t *testing.T) {
 	one, other := dxPoolKey{user: "one", program: toolPath("dxecho")}, dxPoolKey{user: "other", program: toolPath("dxecho")}
 	take := func(key dxPoolKey, waits bool) *dxWorker {
 		t.Helper()
-		worker, waited, err := mode.take(key, context.Background())
+		worker, waited, err := mode.take(key, nil, context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}

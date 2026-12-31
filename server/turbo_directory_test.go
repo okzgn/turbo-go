@@ -39,6 +39,9 @@ func builtTurbo(t *testing.T) string {
 	if testing.Short() {
 		t.Skip("builds the binary")
 	}
+	if built := os.Getenv(ownSystemVariable); built != "" { // Run by inOwnSystem
+		return built
+	}
 	turboBinaryOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "turbo-bin")
 		if err != nil {

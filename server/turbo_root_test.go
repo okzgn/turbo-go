@@ -35,6 +35,7 @@ func testRootPair(t *testing.T) (*rootConnection, *rootServer) {
 	server := &rootServer{connection: connections[0]}
 	go server.serve()
 	web := newRootConnection(connections[1])
+	web.stops.sendTo(make(chan os.Signal, 5)) // Without it, the end of the connection would end the tests, with a 0
 	go web.read()
 	return web, server
 }
@@ -45,7 +46,6 @@ func TestRootProcessOpensThePorts(t *testing.T) {
 	t.Cleanup(func() { httpAddr, httpsAddr = savedHTTP, savedHTTPS })
 	httpAddr, httpsAddr = "127.0.0.1:"+freePort(t), "127.0.0.1:"+freePort(t)
 	web, server := testRootPair(t)
-	web.stops.sendTo(make(chan os.Signal, 1))
 	for range 2 {
 		for port, address := range map[string]string{"http": httpAddr, "https": httpsAddr} {
 			listener, err := web.open(port)
@@ -84,9 +84,19 @@ func TestRootProcessOpensThePorts(t *testing.T) {
 // What the web process may ask for, and nothing else.
 func TestRootRequests(t *testing.T) {
 	for message, valid := range map[string]bool{
-		`{"id":1,"open":"http"}`: true, `{"id":2,"open":"https"}`: true,
-		`{"id":1,"open":"ssh"}`: false, `{"id":0,"open":"http"}`: false, `{"open":"http"}`: false, `{"id":1}`: false, ``: false, `null`: false,
-		`{"id":1,"open":"http","address":":22"}`: false, `{"id":1,"open":"http"}{"id":2,"open":"http"}`: false, `{"id":-1,"open":"http"}`: false, `[]`: false,
+		`{"id":1,"do":"open","port":"http"}`: true, `{"id":2,"do":"open","port":"https"}`: true,
+		`{"id":1,"do":"open","port":"ssh"}`: false, `{"id":0,"do":"open","port":"http"}`: false, `{"do":"open","port":"http"}`: false, `{"id":1}`: false, ``: false, `null`: false,
+		`{"id":1,"do":"open","port":"http","address":":22"}`: false, `{"id":1,"do":"open","port":"http"}{"id":2,"do":"open","port":"http"}`: false,
+		`{"id":-1,"do":"open","port":"http"}`: false, `[]`: false, `{"id":1,"do":"shell","site":"a.test"}`: false,
+		`{"id":1,"do":"dir","dir":"/srv/"}`: true, `{"id":1,"do":"dir","dir":"srv"}`: false, `{"id":1,"do":"dir"}`: false,
+		`{"id":1,"do":"user","site":"a.test"}`: true, `{"id":1,"do":"user","site":"#.a.test/shop"}`: true, `{"id":1,"do":"end","site":"localhost"}`: true,
+		`{"id":1,"do":"user","site":"a.test","number":0}`: false, `{"id":1,"do":"run","site":""}`: false, `{"id":1,"do":"run","site":"a.test/"}`: false,
+		`{"id":1,"do":"run","site":"a/b/c"}`: false, `{"id":1,"do":"run","site":"../etc"}`: false, `{"id":1,"do":"run","site":"a.test/.."}`: false,
+		`{"id":1,"do":"run","site":"a.test/@"}`: false, `{"id":1,"do":"run","site":"A.test"}`: false, `{"id":1,"do":"run","site":"a\\nroot:x:0"}`: false, `{"id":1,"do":"run","site":"a:b"}`: false,
+		`{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@","writable":["uploads","/"]}`: true, `{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@"}`: true,
+		`{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@","writable":["../b.test/@"]}`: false, `{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@","writable":["/etc"]}`: false,
+		`{"id":1,"do":"give","site":"a.test","folder":"a.test/@"}`: false, `{"id":1,"do":"take","folder":"/srv/a.test"}`: true, `{"id":1,"do":"take"}`: false,
+		`{"id":1,"do":"kill","run":4}`: true, `{"id":1,"do":"release","run":4}`: true, `{"id":1,"do":"kill"}`: false, `{"id":1,"do":"kill","run":-4}`: false,
 	} {
 		if _, err := parseRootRequest([]byte(message)); (err == nil) != valid {
 			t.Errorf("%s: %v; expected it to be valid: %v", message, err, valid)
@@ -95,12 +105,20 @@ func TestRootRequests(t *testing.T) {
 }
 
 func FuzzRootRequest(f *testing.F) {
-	for _, message := range []string{`{"id":1,"open":"http"}`, `{"id":2,"open":"https"}`, `{"id":1,"open":22}`, `{}`, ``} {
+	for _, message := range []string{`{"id":1,"do":"open","port":"http"}`, `{"id":2,"do":"user","site":"a.test/shop"}`, `{"id":1,"do":"give","site":"a","folder":"/a/@","writable":["b/c"]}`,
+		`{"id":1,"do":"run","site":"a.test"}`, `{"id":1,"do":"open","port":22}`, `{}`, ``} {
 		f.Add([]byte(message))
 	}
 	f.Fuzz(func(t *testing.T, message []byte) {
 		request, err := parseRootRequest(message)
-		if err == nil && (request.ID == 0 || request.Open != "http" && request.Open != "https") {
+		if err != nil {
+			return
+		}
+		wrong := request.ID == 0 || strings.Contains(request.Site, "..") && strings.Contains(request.Site, "/.") || strings.HasPrefix(request.Site, "/") && request.Do != "open"
+		for _, folder := range request.Writable {
+			wrong = wrong || request.Do == "give" && (strings.Contains("/"+folder+"/", "/../") || len(folder) > 1 && folder[0] == '/')
+		}
+		if known := " open dir user rename password give take run kill release end "; wrong || !strings.Contains(known, " "+request.Do+" ") {
 			t.Errorf("%q is taken as %+v", message, request)
 		}
 	})
@@ -198,6 +216,34 @@ func needsRoot(t *testing.T) {
 	}
 }
 
+// inOwnSystem runs a test that needs root again, in a process with an /etc of its own, a copy, and an empty /var/lib:
+// the accounts that it makes, and what Turbo keeps, are only there, and go with it. It reports whether it did: the
+// caller has nothing else to do then.
+func inOwnSystem(t *testing.T) bool {
+	t.Helper()
+	needsRoot(t)
+	if os.Getenv(ownSystemVariable) != "" {
+		return false
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const script = `set -e; mount --make-rprivate /; cp -a /etc "$OWN/"; mount --bind "$OWN/etc" /etc; mount -t tmpfs -o mode=755 tmpfs /var/lib; exec "$@"`
+	again := exec.Command("unshare", "--mount", "bash", "-c", script, "bash", program, "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1", "-test.timeout=5m")
+	again.Env = append(os.Environ(), ownSystemVariable+"="+builtTurbo(t), "OWN="+t.TempDir())
+	output, err := again.CombinedOutput()
+	switch {
+	case err != nil || !strings.Contains(string(output), "--- PASS: "+t.Name()) && !strings.Contains(string(output), "--- SKIP: "+t.Name()):
+		t.Errorf("%v\n%s", err, output)
+	case strings.Contains(string(output), "--- SKIP: "+t.Name()):
+		t.Skipf("%s", output)
+	default:
+		t.Logf("%s", output)
+	}
+	return true
+}
+
 // rootSites is a sites directory of rootTestUser that it can reach, and a cgiecho that it can run.
 func rootSites(t *testing.T) (dir string, cgiecho string) {
 	t.Helper()
@@ -244,20 +290,19 @@ func processStatus(t *testing.T, pid int, names ...string) string {
 	return strings.Join(values, " | ")
 }
 
-// webProcessOf is the PID of the web process of a root process.
+// webProcessOf is the PID of the web process of a root process, which may have others: scripts, or a program that makes
+// an account.
 func webProcessOf(t *testing.T, root int) int {
 	t.Helper()
-	children, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", root, root))
-	if fields := strings.Fields(string(children)); len(fields) == 1 {
-		pid, _ := strconv.Atoi(fields[0])
-		return pid
-	}
 	found, _ := exec.Command("pgrep", "-P", strconv.Itoa(root)).Output()
-	pid, err := strconv.Atoi(strings.TrimSpace(string(found)))
-	if err != nil {
-		t.Fatalf("the web process of %d: %q", root, found)
+	for _, child := range strings.Fields(string(found)) {
+		if arguments, _ := os.ReadFile("/proc/" + child + "/cmdline"); strings.Contains(string(arguments), "\x00"+webProcessArgument+"\x00") {
+			pid, _ := strconv.Atoi(child)
+			return pid
+		}
 	}
-	return pid
+	t.Fatalf("the web process of %d isn't one of %q", root, found)
+	return 0
 }
 
 func alive(pid int) bool {
@@ -311,9 +356,12 @@ func (p *turboProcess) endsWithin(wait time.Duration) bool {
 
 // As root there are two processes. The first one is root with six capabilities and no way to gain more; the web one has
 // the user of the sites directory, no groups and no privileges, and serves a port that it couldn't open. A script runs
-// as that user, if it is allowed to at all.
+// as the user of its site, whatever the variable says. If its site can't have one, as that of the web process, if it is
+// allowed to at all.
 func TestTwoProcessesAsRoot(t *testing.T) {
-	needsRoot(t)
+	if inOwnSystem(t) {
+		return
+	}
 	dir, cgiecho := rootSites(t)
 	giveSites(t, dir, cgiecho)
 	command := exec.Command(builtTurbo(t))
@@ -330,11 +378,15 @@ func TestTwoProcessesAsRoot(t *testing.T) {
 	if got, expected := processStatus(t, web, "Name", "Uid", "Gid", "Groups", "CapEff", "CapPrm", "NoNewPrivs"), "turbo | "+user+" | "+user+" |  | 0000000000000000 | 0000000000000000 | 1"; got != expected {
 		t.Errorf("the web process: %s\nexpected         %s", got, expected)
 	}
-	response, body, err := rawGet(p.base, "localhost", "/x.cgi?procstatus=1")
-	if err != nil || response.StatusCode != 200 || !strings.Contains(strings.ReplaceAll(body, "\t", " "), "Uid: "+user) {
-		t.Errorf("a script: %v %s; expected it to run as %d", err, body, rootTestUser)
+	runsAs := func(p *turboProcess, number int) {
+		t.Helper()
+		body := whenReady(t, p, "/x.cgi?procstatus=1")
+		if user := strings.TrimSpace(strings.Repeat(strconv.Itoa(number)+" ", 4)); !strings.Contains(strings.ReplaceAll(body, "\t", " "), "Uid: "+user+"\n") {
+			t.Errorf("a script: %s; expected it to run as %d", body, number)
+		}
 	}
-	if log := p.out.String(); !strings.Contains(log, "Scripts run as the user "+strconv.Itoa(rootTestUser)) || strings.Count(log, "msg=Starting") != 1 {
+	runsAs(p, 65536)
+	if log := p.out.String(); !strings.Contains(log, "Per-user isolation of sites and subdomains") || strings.Count(log, "msg=Starting") != 1 {
 		t.Errorf("the log:\n%s", log)
 	}
 	if sockets, _ := exec.Command("ss", "-Hltnp", "sport = :987").Output(); len(sockets) > 0 && strings.Contains(string(sockets), fmt.Sprintf("pid=%d,", root)) {
@@ -343,14 +395,40 @@ func TestTwoProcessesAsRoot(t *testing.T) {
 
 	p.stop()
 	p = startRootTurbo(t, dir, withoutIsolationVariable+"=")
+	runsAs(p, 65536)
+	p.stop()
+	os.WriteFile("/var/lib/not-a-folder", nil, 0600)
+	p = startRootTurbo(t, dir, "STATE_DIRECTORY=/var/lib/not-a-folder")
+	runsAs(p, rootTestUser)
+	if log := p.out.String(); !strings.Contains(log, "/var/lib/not-a-folder can't be used") || !strings.Contains(log, "Scripts run as the user "+strconv.Itoa(rootTestUser)) {
+		t.Errorf("the log:\n%s", log)
+	}
+	p.stop()
+	p = startRootTurbo(t, dir, "STATE_DIRECTORY=/var/lib/not-a-folder", withoutIsolationVariable+"=")
 	if response, body, err := rawGet(p.base, "localhost", "/x.cgi"); err != nil || response.StatusCode != 500 || strings.Contains(body, "the source") {
 		t.Errorf("a script without the variable: %v %q; expected a 500", err, body)
 	}
 }
 
+// whenReady is the answer to a request, once the user of its site is set.
+func whenReady(t *testing.T, p *turboProcess, path string) string {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		response, body, err := rawGet(p.base, "localhost", path)
+		if err == nil && response.StatusCode == 200 {
+			return body
+		}
+		if err != nil || response.StatusCode != 503 || time.Since(start) > 10*time.Second {
+			t.Fatalf("%s: %v %v %q\n%s", path, err, response, body, p.out.String())
+		}
+	}
+}
+
 // However Turbo ends, both processes do, and the exit code says whether it was asked to.
 func TestBothProcessesEnd(t *testing.T) {
-	needsRoot(t)
+	if inOwnSystem(t) {
+		return
+	}
 	for _, test := range []struct {
 		what    string
 		end     func(root, web int)
@@ -391,11 +469,14 @@ func TestBothProcessesEnd(t *testing.T) {
 
 // A request in progress is let end when Turbo is asked to stop, and not if it is asked twice.
 func TestRequestsInProgressWhenRootIsStopped(t *testing.T) {
-	needsRoot(t)
+	if inOwnSystem(t) {
+		return
+	}
 	for _, twice := range []bool{false, true} {
 		dir, cgiecho := rootSites(t)
 		giveSites(t, dir, cgiecho)
 		p := startRootTurbo(t, dir)
+		whenReady(t, p, "/x.cgi")
 		answered := make(chan string, 1)
 		go func() {
 			_, body, err := rawGet(p.base, "localhost", "/x.cgi?sleep=2000")
@@ -426,7 +507,7 @@ for i in $(seq 100); do kill -0 $turbo 2>/dev/null || break; curl -s -o /dev/nul
 ps -o user:32=,args= --ppid $turbo || true
 kill $turbo 2>/dev/null || true; wait $turbo`
 	cmd := exec.Command("unshare", "--mount", "bash", "-c", script)
-	cmd.Env = append(testEnviron(), "COPY="+copied, "DIR="+dir, "TURBO="+builtTurbo(t), "TURBO_HTTP_ADDR=127.0.0.1:987", "TURBO_HTTPS_ADDR=127.0.0.1:988")
+	cmd.Env = append(testEnviron(), "COPY="+copied, "DIR="+dir, "TURBO="+builtTurbo(t), "STATE_DIRECTORY="+copied+"/data", "TURBO_HTTP_ADDR=127.0.0.1:987", "TURBO_HTTPS_ADDR=127.0.0.1:988")
 	out, _ := cmd.CombinedOutput()
 	entries, _ := os.ReadFile(copied + "/etc/passwd")
 	return string(out), cmd.ProcessState.ExitCode(), string(entries)
@@ -443,7 +524,9 @@ func ownerNumbers(path string) string {
 // A sites directory of root is given to the account turbo, made for it, unless it has something that isn't Turbo's:
 // then nothing changes and Turbo doesn't start.
 func TestSitesDirectoryOfRoot(t *testing.T) {
-	needsRoot(t)
+	if inOwnSystem(t) {
+		return
+	}
 	real, _ := os.ReadFile("/etc/passwd")
 	setup := func() string {
 		dir, cgiecho := rootSites(t)
@@ -463,10 +546,15 @@ func TestSitesDirectoryOfRoot(t *testing.T) {
 		t.Fatalf("no account turbo:\n%s", output)
 	}
 	if fields := strings.Split(entry, ":"); made {
-		for _, path := range []string{"", "/turbo.config", "/turbo.certificates/live", "/localhost/@/index.html", "/localhost/@/link"} {
+		for _, path := range []string{"", "/turbo.config", "/turbo.certificates/live", "/localhost"} {
 			if got := ownerNumbers(dir + path); got != fields[0]+":"+fields[1] {
 				t.Errorf("%s%s is of %s; expected %s:%s", dir, path, got, fields[0], fields[1])
 			}
+		}
+	}
+	for path, owner := range map[string]string{"/localhost/@/index.html": "65536:65536", "/localhost/@/link": "65536:65536"} { // It has scripts, and no "D": they write in all of its @
+		if got := ownerNumbers(dir + path); got != owner {
+			t.Errorf("%s%s is of %s; expected %s", dir, path, got, owner)
 		}
 	}
 	if got := ownerNumbers(dir + "/turbo.dev"); got != "0:0" {
@@ -499,7 +587,9 @@ func TestSitesDirectoryOfRoot(t *testing.T) {
 
 // The turbo.config of a start directory of root may lead to another directory, but not one that someone else can write.
 func TestSitesDirOfRoot(t *testing.T) {
-	needsRoot(t)
+	if inOwnSystem(t) {
+		return
+	}
 	names := func(dir string) string { return `{"^":{"v":"2"},".":{"M":"` + dir + `"}}` }
 	for _, test := range []struct {
 		what   string
@@ -538,7 +628,9 @@ func TestSitesDirOfRoot(t *testing.T) {
 
 // A folder is given without following its links, and without the files that have another name elsewhere.
 func TestGiveFolder(t *testing.T) {
-	needsRoot(t)
+	if inOwnSystem(t) {
+		return
+	}
 	folder := t.TempDir()
 	os.MkdirAll(folder+"/sites/example.com/@", 0755)
 	for _, name := range []string{"/secret", "/linked", "/sites/example.com/@/index.html", "/sites/example.com/@/other"} {
@@ -566,7 +658,9 @@ func TestGiveFolder(t *testing.T) {
 
 // A root that can't change to other users is a single process, as before, that runs no script.
 func TestRootThatCantChangeUsers(t *testing.T) {
-	needsRoot(t)
+	if inOwnSystem(t) {
+		return
+	}
 	setpriv, err := exec.LookPath("setpriv")
 	if err != nil {
 		t.Skip("no setpriv")

@@ -430,6 +430,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 	if following {
 		refreshLogFiles(baseDir)
 		slog.Info("Sites directory", "directory", baseDir)
+		sitesDirChanged()
 	}
 	switch {
 	case readConfig && configErr == nil:
@@ -690,6 +691,7 @@ func applySiteConfig(config parsedConfig) {
 					subdomainContentCheckers[settingKey](false, subdomainData[settingKey], true, domain, subKey)
 				}
 			}
+			writableOfOldSection(subdomainData, domain, subKey)
 		}
 	}
 	rawConfigMap = make(map[string]map[string]interface{})

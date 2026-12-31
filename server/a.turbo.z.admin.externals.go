@@ -902,7 +902,7 @@ func createSiteSettingsList(siteKey string) string {
 		certificate = url.QueryEscape(settings.certificate.failure)
 	}
 	return "\"!\":{\"A\":" + jsonString(url.QueryEscape(settings.adapter)) + ",\"C\":" + jsonString(certificate) +
-		",\"E\":" + jsonString(url.QueryEscape(settings.email)) + ",\"R\":" + jsonString(flag(settings.wwwToRoot)) +
+		",\"D\":" + jsonString(url.QueryEscape(settings.writable)) + ",\"E\":" + jsonString(url.QueryEscape(settings.email)) + ",\"R\":" + jsonString(flag(settings.wwwToRoot)) +
 		",\"S\":" + jsonString(flag(settings.https)) + ",\"W\":" + jsonString(flag(settings.rootToWWW)) +
 		",\"Z\":" + jsonString(flag(settings.precompressed)) + "}"
 }

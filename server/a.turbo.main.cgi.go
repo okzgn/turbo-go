@@ -178,13 +178,19 @@ func percentUnescape(text string, plusIsSpace bool) string {
 	return string(decoded)
 }
 
-// dynamic runs the script requestPath of the folder basePath with the program executable, in its mode. vary are the
-// headers that the expressions of the site's headers read, for the response's Vary. What every mode shares is done
-// here.
-func dynamic(mode preprocessorMode, basePath string, requestPath string, queryString string, executable string, vary []string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
+// dynamic runs the script requestPath of the site of plan with the program executable, in its mode. vary are the headers
+// that the expressions of the site's headers read, for the response's Vary. What every mode shares is done here.
+func dynamic(mode preprocessorMode, plan *servePlan, requestPath string, executable string, vary []string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
+	basePath, queryString := plan.root, plan.queryString
 	if state := isolation(); !state.scripts {
 		cgiErrorLog.Print("A script wasn't run. " + state.notice)
 		siteErrorMsg(responseWriter, 500)
+		return
+	}
+	start, account, ready := siteScripts(plan.folder, plan.writable)
+	if !ready { // Its user and its permissions are being set
+		responseWriter.Header().Set("Retry-After", "2")
+		siteErrorMsg(responseWriter, 503)
 		return
 	}
 	limits := serverTimeLimits.Load()
@@ -303,7 +309,7 @@ func dynamic(mode preprocessorMode, basePath string, requestPath string, querySt
 		// 2 s more than the script's own time, so that its 504 reaches the client.
 		writeWithin(responseWriter, timeout+2*time.Second)
 	}
-	mode.serve(&dynamicJob{request: request, output: output, executable: executable, basePath: basePath, requestPath: requestPath, queryString: queryString, requestURI: requestURI, timeout: timeout})
+	mode.serve(&dynamicJob{request: request, output: output, executable: executable, basePath: basePath, requestPath: requestPath, queryString: queryString, requestURI: requestURI, timeout: timeout, user: account, start: start})
 	completed = true
 	releaseCGISlot(slotKeys) // The slot is free while the output reaches the client
 	slotHeld = false
@@ -1145,6 +1151,7 @@ func (cgiMode) serve(job *dynamicJob) {
 		handler.Stderr = stderr
 	}
 	handler.Timeout = job.timeout
+	handler.Start = job.start
 	handler.Env = append(handler.Env, "REDIRECT_STATUS=CGI") // PHP refuses to run as a CGI without it (cgi.force_redirect)
 	handler.InheritEnv = cgiTempVariables
 	handler.Env = append(handler.Env, "QUERY_STRING="+job.queryString) // The host's own lacks the rewrite's query

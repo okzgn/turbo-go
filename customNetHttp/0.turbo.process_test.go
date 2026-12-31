@@ -261,3 +261,39 @@ func TestP17_WhatACGILeavesDoesntHoldItsRequest(t *testing.T) {
 		t.Errorf("%d %q, its standard error: %q", answer.status, answer.body.String(), stderr.String())
 	}
 }
+
+// A CGI is started by Start, if there is one, which gets all that the program needs; its error is that of a CGI that
+// can't be started.
+func TestP17_StartOfTheHandler(t *testing.T) {
+	const run = "-test.run=^TestP17_StartOfTheHandler$"
+	if os.Getenv("TURBO_P17_HELPER") == "started" {
+		body, _ := io.ReadAll(os.Stdin)
+		fmt.Printf("Content-Type: text/plain\r\n\r\n%s of %s", os.Getenv("TURBO_P17_ADDED"), body)
+		os.Exit(0)
+	}
+	serve := func(start func(TurboProgram) (TurboProcess, error)) *answerNoted {
+		handler := &CgiHandler{Path: os.Args[0], Args: []string{run}, Start: start, Stderr: io.Discard}
+		request, err := NewRequest("POST", "http://localhost/x.cgi", strings.NewReader("the body"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := &answerNoted{header: Header{}, began: make(chan struct{})}
+		handler.ServeHTTP(answer, request)
+		return answer
+	}
+	var given TurboProgram
+	answer := serve(func(program TurboProgram) (TurboProcess, error) {
+		given = program
+		program.Env = append(slices.Clone(program.Env), "TURBO_P17_HELPER=started", "TURBO_P17_ADDED=the answer")
+		return TurboStartProgram(program)
+	})
+	if answer.status != 200 || answer.body.String() != "the answer of the body" {
+		t.Errorf("%d %q", answer.status, answer.body.String())
+	}
+	if path := filepath.Join(given.Dir, given.Path); path != filepath.Clean(os.Args[0]) || !slices.Equal(given.Args, []string{os.Args[0], run}) || !slices.Contains(given.Env, "REQUEST_METHOD=POST") || given.Stdin == nil || given.Stdout == nil || given.Worker {
+		t.Errorf("given %q in %q, with the arguments %q", given.Path, given.Dir, given.Args)
+	}
+	if answer := serve(func(TurboProgram) (TurboProcess, error) { return nil, errors.New("not now") }); answer.status != 500 {
+		t.Errorf("a program that isn't started: %d %q", answer.status, answer.body.String())
+	}
+}

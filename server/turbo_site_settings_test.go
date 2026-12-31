@@ -37,7 +37,7 @@ func mapSiteSettingsList(settings map[string]interface{}) string {
 }
 
 // For every combination of settings, the section that the checker of turbo.config gets and the "!" that turbo.config
-// and the panel get are what the map gives.
+// and the panel get are what the map gives. The map had no "D", which goes with the rest.
 func TestR6_M72_SiteSettingsWrittenAsBefore(t *testing.T) {
 	initForTest(t)
 	certificates := []struct {
@@ -58,7 +58,10 @@ func TestR6_M72_SiteSettingsWrittenAsBefore(t *testing.T) {
 							https: https, certificate: certificate.state, wwwToRoot: strings.Contains(redirect, "R"), rootToWWW: strings.Contains(redirect, "W"),
 							email: email, adapter: adapter, precompressed: adapter != "" && https,
 						}
-						asMap := map[string]interface{}{"S": 0, "C": certificate.value, "R": settings.wwwToRoot, "W": settings.rootToWWW, "E": email, "A": adapter, "Z": settings.precompressed}
+						if email != "" {
+							settings.writable = "b+c,uploads"
+						}
+						asMap := map[string]interface{}{"S": 0, "C": certificate.value, "R": settings.wwwToRoot, "W": settings.rootToWWW, "E": email, "A": adapter, "Z": settings.precompressed, "D": settings.writable}
 						if https {
 							asMap["S"] = 1
 						}
