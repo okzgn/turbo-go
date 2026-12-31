@@ -3115,7 +3115,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 							}
 						})
 					}
-					certificatesDir := sitesDir.Get() + putSlash(certificatesDirName)
+					certificatesDir := certificatesFolder()
 					if known {
 						folder := sitesDir.Get() + siteFolder(request.Form["s"][0], request.Form["d"][0])
 						look.siteFiles(folder, request.Form["a"][0] != "0")

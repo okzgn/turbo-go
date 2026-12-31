@@ -979,7 +979,7 @@ func acmeChallengeFilePath(domain string, subdomain string, request *customNetHt
 
 // ownChallengeFilePath is where Turbo's Certbot leaves the file that acmeChallengeFilePath looks for in the site.
 func ownChallengeFilePath(path string) string {
-	return sitesDir.Get() + sitesWebrootDir + acmeChallengePath + path[strings.LastIndexByte(path, '/')+1:]
+	return sitesWebroot() + acmeChallengePath + path[strings.LastIndexByte(path, '/')+1:]
 }
 
 // constructSiteWithoutIndex creates the entries of a site, all empty, for its section of turbo.config or
@@ -1732,7 +1732,7 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 	}
 	root := sitesDir.Get() + folder + "/" + publicDirName
 	if acmeChallenge && look.acme.own {
-		root = sitesDir.Get() + sitesWebrootDir
+		root = sitesWebroot()
 	}
 
 	var chosen chosenPath
@@ -2154,6 +2154,9 @@ func contentMissing(err error) bool {
 func contentUnreadable(responseWriter customNetHttp.ResponseWriter, root string, path string, err error) {
 	if reason := unreadableReason(err); logDueOnceAMinute(root + "|unreadable|" + reason) {
 		slog.Error("File or folder of a site that can't be read: 503 (reported once a minute)", "site", root, "path", path, "reason", reason)
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		giveUnreadable(root)
 	}
 	responseWriter.Header().Set("Retry-After", "2")
 	siteErrorMsg(responseWriter, 503)

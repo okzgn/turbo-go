@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"syscall"
@@ -63,7 +62,7 @@ func TestI03_GracefulShutdown(t *testing.T) {
 	os.WriteFile(dir+"/localhost/@/x.cgi", []byte("x"), 0644)
 	os.WriteFile(dir+"/turbo.config", []byte(`{"^":{"v":"2"},"localhost":{"":{"?":{"cgi":"`+toolPath("cgiecho")+`"}}}}`), 0600)
 	addr := "127.0.0.1:" + freePort(t)
-	cmd := exec.Command(bin)
+	cmd := turboCommand(bin)
 	cmd.Dir = dir
 	cmd.Env = append(testEnviron(), "TURBO_DIR="+dir+"/", "TURBO_HTTP_ADDR="+addr, "TURBO_HTTPS_ADDR=127.0.0.1:"+freePort(t))
 	var out syncBuffer

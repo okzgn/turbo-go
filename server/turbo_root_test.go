@@ -18,28 +18,6 @@ import (
 	"time"
 )
 
-// testRootPair is a web process and a root process that talk to each other, both in the test's.
-func testRootPair(t *testing.T) (*rootConnection, *rootServer) {
-	t.Helper()
-	ends, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var connections [2]*net.UnixConn
-	for i, end := range ends {
-		if connections[i], err = unixConnection(os.NewFile(uintptr(end), "test")); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { connections[i].Close() })
-	}
-	server := &rootServer{connection: connections[0]}
-	go server.serve()
-	web := newRootConnection(connections[1])
-	web.stops.sendTo(make(chan os.Signal, 5)) // Without it, the end of the connection would end the tests, with a 0
-	go web.read()
-	return web, server
-}
-
 // The root process opens the two ports, says why it can't, and keeps no copy: closed, they can be opened again.
 func TestRootProcessOpensThePorts(t *testing.T) {
 	savedHTTP, savedHTTPS := httpAddr, httpsAddr
@@ -72,107 +50,13 @@ func TestRootProcessOpensThePorts(t *testing.T) {
 			listener.Close()
 		}
 	}
-	server.connection.Close()
+	server.channel.Close()
 	for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(10 * time.Millisecond) {
 		if _, err := web.open("http"); errors.Is(err, errRootProcessGone) {
 			return
 		}
 	}
 	t.Error("with the root process gone, asking for a port doesn't say so")
-}
-
-// What the web process may ask for, and nothing else.
-func TestRootRequests(t *testing.T) {
-	for message, valid := range map[string]bool{
-		`{"id":1,"do":"open","port":"http"}`: true, `{"id":2,"do":"open","port":"https"}`: true,
-		`{"id":1,"do":"open","port":"ssh"}`: false, `{"id":0,"do":"open","port":"http"}`: false, `{"do":"open","port":"http"}`: false, `{"id":1}`: false, ``: false, `null`: false,
-		`{"id":1,"do":"open","port":"http","address":":22"}`: false, `{"id":1,"do":"open","port":"http"}{"id":2,"do":"open","port":"http"}`: false,
-		`{"id":-1,"do":"open","port":"http"}`: false, `[]`: false, `{"id":1,"do":"shell","site":"a.test"}`: false,
-		`{"id":1,"do":"dir","dir":"/srv/"}`: true, `{"id":1,"do":"dir","dir":"srv"}`: false, `{"id":1,"do":"dir"}`: false,
-		`{"id":1,"do":"user","site":"a.test"}`: true, `{"id":1,"do":"user","site":"#.a.test/shop"}`: true, `{"id":1,"do":"end","site":"localhost"}`: true,
-		`{"id":1,"do":"user","site":"a.test","number":0}`: false, `{"id":1,"do":"run","site":""}`: false, `{"id":1,"do":"run","site":"a.test/"}`: false,
-		`{"id":1,"do":"run","site":"a/b/c"}`: false, `{"id":1,"do":"run","site":"../etc"}`: false, `{"id":1,"do":"run","site":"a.test/.."}`: false,
-		`{"id":1,"do":"run","site":"a.test/@"}`: false, `{"id":1,"do":"run","site":"A.test"}`: false, `{"id":1,"do":"run","site":"a\\nroot:x:0"}`: false, `{"id":1,"do":"run","site":"a:b"}`: false,
-		`{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@","writable":["uploads","/"]}`: true, `{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@"}`: true,
-		`{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@","writable":["../b.test/@"]}`: false, `{"id":1,"do":"give","site":"a.test","folder":"/srv/a.test/@","writable":["/etc"]}`: false,
-		`{"id":1,"do":"give","site":"a.test","folder":"a.test/@"}`: false, `{"id":1,"do":"take","folder":"/srv/a.test"}`: true, `{"id":1,"do":"take"}`: false,
-		`{"id":1,"do":"kill","run":4}`: true, `{"id":1,"do":"release","run":4}`: true, `{"id":1,"do":"kill"}`: false, `{"id":1,"do":"kill","run":-4}`: false,
-	} {
-		if _, err := parseRootRequest([]byte(message)); (err == nil) != valid {
-			t.Errorf("%s: %v; expected it to be valid: %v", message, err, valid)
-		}
-	}
-}
-
-func FuzzRootRequest(f *testing.F) {
-	for _, message := range []string{`{"id":1,"do":"open","port":"http"}`, `{"id":2,"do":"user","site":"a.test/shop"}`, `{"id":1,"do":"give","site":"a","folder":"/a/@","writable":["b/c"]}`,
-		`{"id":1,"do":"run","site":"a.test"}`, `{"id":1,"do":"open","port":22}`, `{}`, ``} {
-		f.Add([]byte(message))
-	}
-	f.Fuzz(func(t *testing.T, message []byte) {
-		request, err := parseRootRequest(message)
-		if err != nil {
-			return
-		}
-		wrong := request.ID == 0 || strings.Contains(request.Site, "..") && strings.Contains(request.Site, "/.") || strings.HasPrefix(request.Site, "/") && request.Do != "open"
-		for _, folder := range request.Writable {
-			wrong = wrong || request.Do == "give" && (strings.Contains("/"+folder+"/", "/../") || len(folder) > 1 && folder[0] == '/')
-		}
-		if known := " open dir user rename password give take run kill release end "; wrong || !strings.Contains(known, " "+request.Do+" ") {
-			t.Errorf("%q is taken as %+v", message, request)
-		}
-	})
-}
-
-// One order to stop that arrives through two ways is one; the same way again is a second one, not to wait any more.
-func TestStopRequests(t *testing.T) {
-	for _, test := range []struct {
-		sources  string
-		expected int
-	}{{"r", 1}, {"rr", 2}, {"dr", 1}, {"rd", 1}, {"drr", 2}, {"dd", 2}, {"re", 1}, {"e", 1}, {"dre", 1}} {
-		stop := make(chan os.Signal, 5)
-		var stops stopRequests
-		stops.sendTo(stop)
-		for _, source := range test.sources {
-			stops.ask(string(source), syscall.SIGTERM)
-		}
-		if len(stop) != test.expected {
-			t.Errorf("%s: %d orders; expected %d", test.sources, len(stop), test.expected)
-		}
-	}
-}
-
-// A sites directory of root is only given away if all that it has is Turbo's.
-func TestNotTurbos(t *testing.T) {
-	for _, test := range []struct{ things, foreign string }{
-		{"", ""},
-		{"turbo.config turbo.visits turbo.certificates/live/ turbo.dev/ lost+found/", ""},
-		{"example.com/@/ #.example.org/@/ localhost/@/index.html shop.test/api/@/", ""},
-		{"example.com/@/ .bashrc", ".bashrc"},
-		{"example.com/@/ linked.test", ""}, // Below, a link to a site outside
-		{"etc/", "etc"}, {"localhost/index.html", "localhost"}, {"example.com", "example.com"},
-		{"turbo", "turbo"},
-	} {
-		dir := t.TempDir() + "/"
-		for _, thing := range strings.Fields(test.things) {
-			os.MkdirAll(filepath.Dir(dir+thing), 0755)
-			if thing == "linked.test" {
-				outside := t.TempDir()
-				os.Mkdir(outside+"/@", 0755)
-				os.Symlink(outside, dir+thing)
-			} else if !strings.HasSuffix(thing, "/") {
-				os.WriteFile(dir+thing, nil, 0644)
-			}
-		}
-		inside, err := os.OpenRoot(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer inside.Close()
-		if foreign, err := notTurbos(inside, dir); err != nil || foreign != test.foreign {
-			t.Errorf("%s: %q %v; expected %q", test.things, foreign, err, test.foreign)
-		}
-	}
 }
 
 // The highest number of a user, by the uid_map of the system, of a container of Docker, and of others.
@@ -187,19 +71,6 @@ func TestLastMappedID(t *testing.T) {
 		if last := lastMappedID(mapped); last != expected {
 			t.Errorf("%q: %d; expected %d", mapped, last, expected)
 		}
-	}
-}
-
-// The argument of the web process is refused to anyone but the root process.
-func TestWebProcessArgumentByHand(t *testing.T) {
-	cmd := exec.Command(builtTurbo(t), webProcessArgument)
-	cmd.Dir, cmd.Env = t.TempDir(), testEnviron()
-	out, err := cmd.CombinedOutput()
-	if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(string(out), "only for Turbo itself") {
-		t.Errorf("%v\n%s", err, out)
-	}
-	if entries, _ := os.ReadDir(cmd.Dir); len(entries) != 0 {
-		t.Errorf("it left %v", entries)
 	}
 }
 
@@ -613,14 +484,14 @@ func TestSitesDirOfRoot(t *testing.T) {
 			os.WriteFile(dir+configFileName, []byte(config), 0600)
 		}
 		test.change(dirs[0], dirs[1])
-		if got := sitesDirOfRoot(dirs[0]); got != dirs[test.end] {
+		if got := sitesDirOfRoot(dirs[0], onlyRootConfigures); got != dirs[test.end] {
 			t.Errorf("%s leads to %s; expected %s", test.what, got, dirs[test.end])
 		}
 	}
 	dir, next := t.TempDir()+"/", t.TempDir()+"/"
 	for _, config := range []string{names(next), `{"^":{"v":"2"},".":{"M":"` + next + `"},"localhost":{"":{}}}`} {
 		os.WriteFile(dir+configFileName, []byte(config), 0600)
-		if got := sitesDirOfRoot(dir); got != dir {
+		if got := sitesDirOfRoot(dir, onlyRootConfigures); got != dir {
 			t.Errorf("%s leads to %s, without a turbo.config: Turbo would start with the default settings", config, got)
 		}
 	}
@@ -674,5 +545,39 @@ func TestRootThatCantChangeUsers(t *testing.T) {
 	}
 	if log := p.out.String(); !strings.Contains(log, "CAP_SETUID and CAP_SETGID") || !strings.Contains(log, "Scripts aren't run") {
 		t.Errorf("the log:\n%s", log)
+	}
+}
+
+// testChannels are the two ends of a channel, the one of the root process first.
+func testChannels(t *testing.T) (root rootChannel, web rootChannel) {
+	t.Helper()
+	ends, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var channels [2]rootChannel
+	for i, end := range ends {
+		connection, err := unixConnection(os.NewFile(uintptr(end), "test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		channels[i] = newUnixChannel(connection)
+	}
+	return channels[0], channels[1]
+}
+
+// linkFolder makes a link to a folder.
+func linkFolder(t *testing.T, target string, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRootRequestsForPorts(t *testing.T) {
+	for message, valid := range map[string]bool{`{"id":1,"do":"open","port":"http"}`: true, `{"id":2,"do":"open","port":"https"}`: true, `{"id":0,"do":"open","port":"http"}`: false, `{"id":1,"do":"open"}`: false} {
+		if _, err := parseRootRequest([]byte(message)); (err == nil) != valid {
+			t.Errorf("%s: %v; expected it to be valid: %v", message, err, valid)
+		}
 	}
 }

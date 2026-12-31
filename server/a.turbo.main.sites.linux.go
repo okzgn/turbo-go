@@ -24,12 +24,10 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// The user and the permissions of each site, in the web process. It owns the sites, so it sets the permissions; whose
-// each thing is, only the root process can change (a.turbo.main.root.sites.linux.go).
-//
-// Everything rests on the @ of a site: only Turbo and the user of the site can enter it. What it has inside can keep the
-// usual permissions, and the site can read it but not change it, except in the folders of its "D", which are its user's.
-// They are set in the background. Until they are, or if someone changes those of the @, the scripts of the site wait.
+// The permissions of each site (a.turbo.main.sites.users.go), on Linux. The web process owns the sites, so it sets them;
+// whose each thing is, only the root process can change (a.turbo.main.root.sites.linux.go). Only Turbo and the user of
+// the site, which is its group, can enter its @. What it has inside can keep the usual permissions, and the folders of
+// its "D" are its user's.
 
 import (
 	"bufio"
@@ -52,115 +50,27 @@ import (
 	"turbo/customNetHttp"
 )
 
-// siteAccess is what is known of the user and the permissions of a site.
-type siteAccess struct {
-	account  systemUser // Its number is 0 until the root process says it
-	owner    string     // The site that it is the user of: this one or, for a subdomain, the one above
-	writable string     // The "D" that the permissions were set for
-	set      bool       // They were
-	setting  bool       // They are being, or wait for their turn
-	problem  string     // Why they couldn't be. They are tried again with the next review, and not with each request
-	foreign  bool       // The @ is someone else's, foreignOwner's, and stays as it is
-	through  string     // The site whose user runs the scripts of this one, as its @ is the same folder, or has this one's inside
-
-	foreignOwner uint32
-}
-
-// siteAccesses are those of the active sites, by folder ("example.com/shop"), in the sites directory dir.
-var siteAccesses = struct {
-	sync.Mutex
-	dir   string
-	sites map[string]*siteAccess
-}{sites: map[string]*siteAccess{}}
-
-// accessTurns has a place for each site whose permissions may be set at once.
-var accessTurns = make(chan struct{}, 4)
-
 // maxAccessRounds is how many times the permissions of a site are gone through before giving up, for now: something
 // keeps changing them.
 const maxAccessRounds = 5
 
-// sitesHaveUsers says whether each site has its user: with a root process that can give them.
-func sitesHaveUsers() bool { return rootProcess != nil && isolation().notice == "" }
-
-// siteScripts is what runs the scripts of a site, which user, and whether they can run yet. "" is Turbo's own user.
-func siteScripts(site string, writable string) (start scriptStarter, account string, ready bool) {
-	if !sitesHaveUsers() {
-		return nil, "", true
-	}
-	account, site, ready = readySite(site, writable)
-	if !ready {
-		return nil, "", false
-	}
-	root := rootProcess
-	return func(program customNetHttp.TurboProgram) (customNetHttp.TurboProcess, error) {
-		return root.run(site, program)
-	}, account, true
-}
-
-// readySite looks at the @ of a site: if its permissions are those of its user, it returns the number of that user, and
-// the site to start its programs for. If not, they are set in the background.
-func readySite(site string, writable string) (account string, runSite string, ready bool) {
-	dir := sitesDir.Get()
-	info, err := os.Stat(dir + site + "/" + publicDirName)
-	if err != nil { // An upload may be replacing it
-		return "", "", false
-	}
-	siteAccesses.Lock()
-	access := accessLocked(dir, site)
-	through := access.through
-	if through == "" {
-		defer siteAccesses.Unlock()
-		if access.set && access.writable == writable && access.right(info) {
-			return strconv.FormatUint(uint64(access.account.uid), 10), site, true
-		}
-		if access.problem == "" {
-			access.start(dir, site, writable)
-		}
-		return "", "", false
-	}
-	siteAccesses.Unlock()
-	return readySite(through, writableOfSites()[through]) // Which isn't through another one
-}
-
-// writableOfSites is the "D" of each active site, by its folder: "example.com", or "example.com/shop".
-func writableOfSites() map[string]string {
-	sites := map[string]string{}
-	withReadLock(func() {
-		for domain, subdomains := range sitesMap {
-			for subdomain := range subdomains {
-				sites[strings.TrimSuffix(siteFolder(domain, subdomain), "/")] = settingsOf(joinedSite(subdomain, domain)).writable
-			}
-		}
-	})
-	return sites
-}
-
-// accessLocked is what is known of a site. Callers hold siteAccesses.
-func accessLocked(dir string, site string) *siteAccess {
-	if siteAccesses.dir != dir {
-		siteAccesses.dir, siteAccesses.sites = dir, map[string]*siteAccess{}
-	}
-	access := siteAccesses.sites[site]
-	if access == nil {
-		access = &siteAccess{}
-		siteAccesses.sites[site] = access
-	}
-	return access
-}
-
 // right says whether the owner, the group and the permissions of an @ are those of its site.
-func (access *siteAccess) right(info fs.FileInfo) bool {
+func (access *siteAccess) right(_ string, info fs.FileInfo) bool {
 	status, ok := sysStat(info)
 	switch {
 	case !ok:
 		return false
-	case access.foreign:
-		return status.Uid == access.foreignOwner
+	case access.foreign != "":
+		return strconv.FormatUint(uint64(status.Uid), 10) == access.foreign
 	default:
-		return status.Uid == ownNumber() && status.Gid == access.account.gid && info.Mode().Perm() == publicPermissions(access.writable)
+		return status.Uid == ownNumber() && status.Gid == access.account.ID && info.Mode().Perm() == publicPermissions(access.writable)
 	}
 }
+
+// realFolder is a folder as the disk has it, without links.
+func realFolder(folder string) (string, error) { return filepath.EvalSymlinks(folder) }
+
+func sameName(a string, b string) bool { return a == b }
 
 func ownNumber() uint32 { return uint32(os.Geteuid()) } // #nosec G115 -- the number of a user
 
@@ -170,29 +80,6 @@ func publicPermissions(writable string) fs.FileMode {
 		return 0o770
 	}
 	return 0o750
-}
-
-// start sets the permissions of a site in the background, if that isn't being done. Callers hold siteAccesses.
-func (access *siteAccess) start(dir string, site string, writable string) {
-	if access.setting {
-		return
-	}
-	access.setting = true
-	go func() {
-		accessTurns <- struct{}{}
-		defer func() { <-accessTurns }()
-		found, err := setSiteAccess(dir, site, writable)
-		siteAccesses.Lock()
-		defer siteAccesses.Unlock()
-		before := access.problem
-		if err != nil {
-			found = siteAccess{problem: err.Error()}
-		}
-		*access = found
-		if err != nil && found.problem != before {
-			slog.Error("The user of a site, or its permissions, can't be set: its scripts aren't run. It is tried again every 30 s", "site", site, "error", err)
-		}
-	}()
 }
 
 // setSiteAccess has a site with its user and its permissions.
@@ -206,21 +93,21 @@ func setSiteAccess(dir string, site string, writable string) (access siteAccess,
 	if err != nil {
 		return access, err
 	}
-	access = siteAccess{account: systemUser{name: answer.User, uid: answer.Number, gid: answer.Number}, owner: answer.Of, writable: writable, set: true}
+	access = siteAccess{account: siteUser{Name: answer.User, ID: answer.Number}, owner: answer.Of, writable: writable, set: true}
 	keepSiteFolderClosed(dir, site)
 	info, err := os.Stat(public)
 	if err != nil {
 		return access, err
 	}
 	if status, ok := sysStat(info); ok && status.Uid != ownNumber() {
-		access.foreign, access.foreignOwner = true, status.Uid
+		access.foreign = strconv.FormatUint(uint64(status.Uid), 10)
 		slog.Warn("The @ of a site belongs to someone else, and stays as it is: its scripts read what everyone can, and so do those of the other sites. To give it to Turbo: sudo chown -R "+ownName()+": "+dir+site, "site", site, "its user", answer.User)
 		return access, nil
 	}
-	if folder := closedAbove(public, access.account); folder != "" && !strings.HasPrefix(dir, putSlash(folder)) { // Those above dir, keepSitesClosed says
+	if folder := closedAbove(public, access.account.systemUser()); folder != "" && !strings.HasPrefix(dir, putSlash(folder)) { // Those above dir, keepSitesClosed says
 		slog.Warn("The user of a site can't go through a folder that leads to its @: its scripts will fail. To let it: sudo chmod o+x "+folder, "site", site, "user", answer.User)
 	}
-	if access.right(info) && answer.Known && answer.Given == writable && writableGiven(public, writable) {
+	if access.right(public, info) && answer.Known && answer.Given == writable && writableGiven(public, writable) {
 		return access, nil
 	}
 	return access, access.setPermissions(site, public, false)
@@ -264,19 +151,12 @@ func (access *siteAccess) setPermissions(site string, folder string, upload bool
 		}
 		if info, err := inside.Stat("."); err != nil {
 			return err
-		} else if !access.right(info) {
+		} else if !access.right(folder, info) {
 			return errors.New("the disk doesn't keep whose its @ is")
 		}
 		return nil
 	}
 	return errors.New("something keeps changing whose its files are")
-}
-
-// inFolders says whether a path is one of folders, or is in one of them. "/" has everything.
-func inFolders(path string, folders []string) bool {
-	return slices.ContainsFunc(folders, func(folder string) bool {
-		return folder == wholePublicFolder || path == folder || strings.HasPrefix(path, folder+"/")
-	})
 }
 
 // usualPermissions gives what is Turbo's in a folder the permissions with which everyone who can enter the @ reads it,
@@ -315,47 +195,6 @@ func writableGiven(public string, writable string) bool {
 	})
 }
 
-// sharedPublicFolder is the site whose user runs the scripts of site, or "": the @ of one of them is a link, or its
-// folder is, and it is that of the other or is inside it.
-func sharedPublicFolder(dir string, site string) string {
-	real := func(site string) (folder string, linked bool) {
-		folder, err := filepath.EvalSymlinks(dir + site + "/" + publicDirName)
-		if err != nil {
-			return "", false
-		}
-		base, err := filepath.EvalSymlinks(dir)
-		return folder, err != nil || folder != base+"/"+site+"/"+publicDirName
-	}
-	folder, linked := real(site)
-	if !linked {
-		return ""
-	}
-	best, bestFolder, bestLinked := site, folder, true
-	for other := range writableOfSites() {
-		theirs, linked := real(other)
-		if other == site || theirs == "" || folder != theirs && !strings.HasPrefix(folder, theirs+"/") {
-			continue
-		}
-		switch {
-		case len(theirs) != len(bestFolder): // The outer one: both are above folder
-			if len(theirs) > len(bestFolder) {
-				continue
-			}
-		case linked != bestLinked:
-			if linked {
-				continue
-			}
-		case other > best:
-			continue
-		}
-		best, bestFolder, bestLinked = other, theirs, linked
-	}
-	if best == site {
-		return ""
-	}
-	return best
-}
-
 var ownName = sync.OnceValue(func() string {
 	number := strconv.Itoa(os.Geteuid())
 	if account, err := user.LookupId(number); err == nil {
@@ -363,49 +202,6 @@ var ownName = sync.OnceValue(func() string {
 	}
 	return number
 })
-
-// reviewSites looks at the permissions of every site, at the start and every 30 seconds, and sets what isn't right: a
-// site may be new, or someone may have changed them by hand.
-func reviewSites() {
-	if !sitesHaveUsers() {
-		return
-	}
-	dir, sites := sitesDir.Get(), writableOfSites()
-	for site, writable := range sites {
-		public := dir + site + "/" + publicDirName
-		info, err := os.Stat(public)
-		if err != nil {
-			continue // An upload is replacing it, or the site has gone
-		}
-		given := writableGiven(public, writable)
-		siteAccesses.Lock()
-		access := accessLocked(dir, site)
-		if !access.setting && (access.through != "" || !access.set || access.writable != writable || !access.right(info) || !access.foreign && !given) {
-			access.start(dir, site, writable)
-		}
-		siteAccesses.Unlock()
-	}
-	siteAccesses.Lock()
-	defer siteAccesses.Unlock()
-	for site, access := range siteAccesses.sites {
-		if _, active := sites[site]; !active && !access.setting {
-			delete(siteAccesses.sites, site)
-		}
-	}
-}
-
-// sitesDirChanged has the root process take the sites directory in use, once Turbo has started, and says again whether
-// its sites have users.
-func sitesDirChanged() {
-	if rootProcess == nil || isolationInUse.Load() == nil {
-		return
-	}
-	decideIsolation()
-	siteAccesses.Lock()
-	siteAccesses.sites = map[string]*siteAccess{} // What was asked for meanwhile, of a directory that the root process didn't have
-	siteAccesses.Unlock()
-	reviewSites()
-}
 
 // sitesDirWithoutUsers is why the sites of another sites directory couldn't have users, if those of this one do, or "".
 func sitesDirWithoutUsers(dir string) string {
@@ -418,66 +214,6 @@ func sitesDirWithoutUsers(dir string) string {
 		}
 	}
 	return ""
-}
-
-// settleSite has a site with its user and its permissions, and waits for them for a while. It returns what the panel
-// says if they can't be set, or "".
-func settleSite(site string) string {
-	if !sitesHaveUsers() {
-		return ""
-	}
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		dir, writable := sitesDir.Get(), writableOfSites()[site]
-		if _, _, ready := readySite(site, writable); ready {
-			return ""
-		}
-		siteAccesses.Lock()
-		problem := accessLocked(dir, site).problem
-		siteAccesses.Unlock()
-		if problem != "" {
-			return ", but its scripts won't run for now: its user can't be set (" + problem + ")"
-		}
-		if time.Now().After(end) {
-			return ", but its scripts won't run for now: its user is still being set"
-		}
-	}
-}
-
-// resetSiteAccess has the permissions of a site set again, also if they seem right.
-func resetSiteAccess(site string) {
-	if !sitesHaveUsers() {
-		return
-	}
-	siteAccesses.Lock()
-	defer siteAccesses.Unlock()
-	access := accessLocked(sitesDir.Get(), site)
-	access.set, access.problem = false, ""
-}
-
-// permissionsOfUpload sets those of the folder of an upload before it takes the place of the @ of a site. If they can't
-// be, the upload goes on, and the scripts of the site wait for them.
-func permissionsOfUpload(site string, folder string, writable string) {
-	if !sitesHaveUsers() {
-		return
-	}
-	answer, err := rootProcess.ask(rootRequest{Do: "user", Site: site})
-	if err == nil {
-		access := siteAccess{account: systemUser{name: answer.User, uid: answer.Number, gid: answer.Number}, writable: writable}
-		err = access.setPermissions(site, strings.TrimSuffix(folder, "/"), true)
-	}
-	if err != nil {
-		slog.Warn("The permissions of an upload can't be set: the scripts of its site wait until they are", "site", site, "error", err)
-	}
-}
-
-// endSiteScripts ends what the scripts of a site that was deleted, and of its subdomains, have running.
-func endSiteScripts(site string) {
-	if !sitesHaveUsers() {
-		return
-	}
-	if _, err := rootProcess.ask(rootRequest{Do: "end", Site: site}); err != nil {
-		slog.Warn("What the scripts of a deleted site have running can't be ended", "site", site, "error", err)
-	}
 }
 
 // removeTree is os.RemoveAll for a folder that may have things of the users of the sites: they are Turbo's again before
@@ -506,6 +242,9 @@ func removeTree(folder string) error {
 }
 
 // ---------------------------------------------------------------- What is around the sites
+
+// giveUnreadable does nothing: what Turbo can't read is someone else's, and stays as it is.
+func giveUnreadable(string) {}
 
 // keepSitesClosed leaves the sites directory so that the users of the sites can go through it, but not list it nor read
 // what Turbo has there, and says what else they could read.
@@ -570,11 +309,6 @@ func keepSitesClosed(dir string) {
 	if len(readable) > 0 {
 		slog.Warn("Next to the sites there are things of yours that their scripts can read. Put them elsewhere, or close them: sudo chmod o-rwx <each one>", "how many", len(readable), "some of them", strings.Join(readable[:min(len(readable), 5)], ", "))
 	}
-}
-
-// siteFolderEntry says whether Turbo makes something with that name in the folder of a site.
-func siteFolderEntry(name string) bool {
-	return strings.HasPrefix(name, publicDirName) || strings.HasPrefix(name, certFileName) || strings.HasPrefix(name, keyFileName) || strings.HasPrefix(name, deletedFolderMark)
 }
 
 // keepSiteFolderClosed does the same with the folder of a site, and that of its domain.
@@ -669,7 +403,7 @@ func openedByScript(request *customNetHttp.Request) bool {
 	siteAccesses.Lock()
 	defer siteAccesses.Unlock()
 	for _, access := range siteAccesses.sites {
-		if access.account.uid == number {
+		if access.account.ID == number {
 			return true
 		}
 	}
@@ -730,4 +464,9 @@ func procAddress(text string) (netip.AddrPort, error) {
 		return netip.AddrPort{}, errors.New("not an address")
 	}
 	return netip.AddrPortFrom(address, uint16(number)), nil
+}
+
+// siteFolderEntry says whether Turbo makes something with that name in the folder of a site.
+func siteFolderEntry(name string) bool {
+	return strings.HasPrefix(name, publicDirName) || strings.HasPrefix(name, certFileName) || strings.HasPrefix(name, keyFileName) || strings.HasPrefix(name, deletedFolderMark)
 }

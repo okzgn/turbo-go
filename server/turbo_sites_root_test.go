@@ -3,14 +3,9 @@
 package server
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"mime/multipart"
-	"net/http"
-	"net/textproto"
 	"os"
 	"os/exec"
 	"os/user"
@@ -178,26 +173,8 @@ func TestSitesAreIsolated(t *testing.T) {
 // uploadTo uploads files (name and content) to a site through the panel.
 func (system *rootSystem) uploadTo(t *testing.T, token string, domain string, subdomain string, files [][2]string) {
 	t.Helper()
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	form.WriteField("b", "Admin")
-	for _, file := range files {
-		header := textproto.MIMEHeader{"Content-Disposition": {fmt.Sprintf(`form-data; name="f"; filename="%s"`, file[0])}}
-		part, _ := form.CreatePart(header)
-		io.WriteString(part, file[1])
-	}
-	form.Close()
-	request, _ := http.NewRequest("POST", system.base+"/admin:inside:hardUpload?s="+domain+"&d="+subdomain, &body)
-	request.Host = "localhost"
-	request.Header.Set("Content-Type", form.FormDataContentType())
-	request.Header.Set("ok", token)
-	response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if answer, _ := io.ReadAll(response.Body); response.StatusCode != 200 {
-		t.Fatalf("the upload: %d %s\n%s", response.StatusCode, answer, system.out.String())
+	if status, answer := uploadForm(t, system.base, "/admin:inside:hardUpload?s="+domain+"&d="+subdomain, token, files); status != 200 {
+		t.Fatalf("the upload: %d %s\n%s", status, answer, system.out.String())
 	}
 }
 

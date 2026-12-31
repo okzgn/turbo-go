@@ -319,7 +319,7 @@ func TestA3_StartWithInvalidConfig(t *testing.T) {
 	os.WriteFile(dir+"turbo.config", []byte(cfg), 0600)
 	os.WriteFile(dir+"turbo.config.v1.bak", []byte("{}"), 0600)
 	port := freePort(t)
-	cmd := exec.Command(bin)
+	cmd := turboCommand(bin)
 	cmd.Dir = dir
 	cmd.Env = append(testEnviron(), "TURBO_DIR="+dir, "TURBO_HTTP_ADDR=127.0.0.1:"+port, "TURBO_HTTPS_ADDR=127.0.0.1:"+freePort(t))
 	done := make(chan error, 1)

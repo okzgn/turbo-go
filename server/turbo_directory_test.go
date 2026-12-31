@@ -84,7 +84,7 @@ type turboProcess struct {
 func startTurbo(t *testing.T, workDir string, env ...string) *turboProcess {
 	t.Helper()
 	addr := "127.0.0.1:" + freePort(t)
-	p := &turboProcess{cmd: exec.Command(turboBinary(t)), base: "http://" + addr, out: &syncBuffer{}, done: make(chan error, 1)}
+	p := &turboProcess{cmd: turboCommand(turboBinary(t)), base: "http://" + addr, out: &syncBuffer{}, done: make(chan error, 1)}
 	p.cmd.Dir = workDir
 	p.cmd.Env = append(append(testEnviron(), "TURBO_HTTP_ADDR="+addr, "TURBO_HTTPS_ADDR=127.0.0.1:"+freePort(t)), env...)
 	p.cmd.Stdout, p.cmd.Stderr = p.out, p.out

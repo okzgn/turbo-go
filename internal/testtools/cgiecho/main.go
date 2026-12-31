@@ -15,9 +15,12 @@
 //	stderr=<n>          writes n lines to its standard error, as a PHP with log_errors
 //	early=1             writes its headers and a line before it reads its body
 //	whole=<path>        creates that file when its input ends, taking what it read for the whole body
+//	try=<what>|<path>   also writes whether it can do something with a file (repeatable), and why not: tries
+//	run=<text>          also runs a program, which with its arguments is what every run says, and writes its output
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -28,6 +31,53 @@ import (
 	"strings"
 	"time"
 )
+
+// try does something with a file, "<what>|<path>", or with two.
+func try(what string) error {
+	what, path, _ := strings.Cut(what, "|")
+	path, other, _ := strings.Cut(path, "|")
+	switch what {
+	case "read":
+		_, err := os.ReadFile(path)
+		return err
+	case "write":
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		_, err = file.WriteString("x")
+		return err
+	case "list":
+		_, err := os.ReadDir(path)
+		return err
+	case "folder":
+		return os.Mkdir(path, 0755)
+	case "remove":
+		return os.Remove(path)
+	case "rename":
+		return os.Rename(path, other)
+	case "hardlink":
+		return os.Link(path, other)
+	case "junction": // Windows. path is a link to other
+		return exec.Command("cmd", "/c", "mklink", "/J", path, other).Run()
+	case "permissions": // Windows. For everyone
+		return exec.Command("icacls", path, "/grant", "*S-1-1-0:F").Run()
+	case "close": // Windows. To everyone else
+		return exec.Command("icacls", path, "/inheritance:r").Run()
+	case "kill":
+		pid, err := strconv.Atoi(path)
+		if err != nil {
+			return err
+		}
+		process, err := os.FindProcess(pid)
+		if err != nil {
+			return err
+		}
+		return process.Kill()
+	}
+	return errors.New("not something that this can do")
+}
 
 func main() {
 	if ms, err := strconv.Atoi(os.Getenv("CGIECHO_CHILD")); err == nil { // The child of child=, childstdin= or childstderr=
@@ -143,6 +193,17 @@ func main() {
 		if k != "" {
 			fmt.Printf("%s=%s\n", k, os.Getenv(k))
 		}
+	}
+	for _, what := range q["try"] {
+		result := "ok"
+		if err := try(what); err != nil {
+			result = strings.Join(strings.Fields(err.Error()), " ")
+		}
+		fmt.Printf("TRY %s: %s\n", what, result)
+	}
+	if order := q["run"]; len(order) > 0 {
+		output, err := exec.Command(order[0], order[1:]...).CombinedOutput()
+		fmt.Printf("RUN %v: %s\n", err, output)
 	}
 	env := os.Environ()
 	sort.Strings(env)

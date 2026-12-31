@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,7 +114,7 @@ func TestI19_PasswordHashError(t *testing.T) {
 func TestI19_FIPSOnly(t *testing.T) {
 	bin := turboBinary(t)
 	dir := t.TempDir()
-	cmd := exec.Command(bin)
+	cmd := turboCommand(bin)
 	cmd.Dir = dir
 	cmd.Env = append(testEnviron(), "TURBO_DIR="+dir, "TURBO_HTTP_ADDR=127.0.0.1:"+freePort(t), "TURBO_HTTPS_ADDR=127.0.0.1:"+freePort(t), "TURBO_PASSWORD=Admin", "GODEBUG=fips140=only")
 	var out syncBuffer

@@ -24,13 +24,9 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// The users of the sites: the root process gives each site a system user of its own, which runs its scripts, and is the
-// only one that knows which. Their list and their home folders are in the data folder, which only root can write.
+// The accounts of the users of the sites (a.turbo.main.root.users.go), on Linux.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -39,68 +35,27 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
 
 const (
 	defaultDataFolder = "/var/lib/turbo"
-	usersFileName     = "users.json"
-	usersFileVersion  = 1
-	lockFileName      = "turbo.lock"
-	siteUserPrefix    = "tb-"         // Of every name, also of those given by hand: an account of the system never has it
-	siteUserComment   = "Turbo site " // And the folder of its site: with the home folder, it tells whose an account is
 
 	// The numbers that the users of the sites may have (accountNumbers)
 	lowestSiteNumber, highestSiteNumber = 50000, 99999
-
-	siteAccountArgument = "site-account" // Of this program, started with the account of a site (siteAccountTask)
-	temporariesAge      = 30 * 24 * time.Hour
 )
 
-// siteUserName is a name that the panel may give to the account of a site.
-var siteUserName = regexp.MustCompile(`^` + siteUserPrefix + `[a-z0-9][a-z0-9_-]{0,16}$`)
-
-// siteUser is the account of a site in the list. Its group has the same number and the same name.
-type siteUser struct {
-	Name   string `json:"name"`
-	ID     uint32 `json:"id"`
-	Unused bool   `json:"unused,omitempty"` // Of a subdomain that uses that of its site again: its number is no one else's
+// siteUsersSystem is what siteUsers needs only on Linux.
+type siteUsersSystem struct {
+	first, last uint32
+	onlyNumbers string // Why the users don't have an account in the system; "" if they have it
 }
 
 func (account siteUser) systemUser() systemUser {
 	return systemUser{name: account.Name, uid: account.ID, gid: account.ID}
-}
-
-// usersList is users.json. The keys of Users are the folders of the sites: "example.com", or "example.com/shop" for a
-// subdomain with a user of its own. Those of Given are the @ whose permissions were set, with the folders that the user
-// of its site can write (writableFolders).
-type usersList struct {
-	Version int                 `json:"v"`
-	Users   map[string]siteUser `json:"users"`
-	Given   map[string]string   `json:"given"`
-}
-
-// siteUsers has the list and what is needed to make its accounts.
-type siteUsers struct {
-	data        string // The data folder, as in the names of the users
-	inside      *os.Root
-	lock        *os.File // Held while the root process runs
-	web         systemUser
-	first, last uint32
-	onlyNumbers string // Why the users don't have an account in the system; "" if they have it
-
-	// accounts is held by who makes or changes an account, one at a time: only they change the users of the list. A
-	// program of the system may take long, and what only reads the list doesn't wait for it.
-	accounts sync.Mutex
-	saving   sync.Mutex // Held to write the list
-	mutex    sync.Mutex // Guards what follows, always for a moment
-	list     usersList
-	made     map[string]bool // Those whose account and home folder were looked at since the start
 }
 
 // openSiteUsers opens the data folder and reads the list. Its error is why the sites can't have users.
@@ -182,40 +137,16 @@ func accountNumbers() (first uint32, last uint32) {
 
 func siteNumber(number uint32) bool { return number >= lowestSiteNumber && number <= highestSiteNumber }
 
-// read reads the list. One that can't be read as such is put aside, and the accounts say what they can of it.
-func (users *siteUsers) read() error {
-	content, err := users.inside.ReadFile(usersFileName)
-	list := usersList{Version: usersFileVersion}
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return err
-	default:
-		if err := json.Unmarshal(content, &list); err != nil {
-			aside := usersFileName + "." + strconv.FormatInt(time.Now().Unix(), 10) + ".bad"
-			if err := users.inside.Rename(usersFileName, aside); err != nil {
-				return err
-			}
-			slog.Error("The list of the users of the sites can't be read: it is made again from the accounts of the system", "aside", users.data+"/"+aside, "error", err)
-			list = usersList{Version: usersFileVersion}
-		} else if list.Version > usersFileVersion {
-			return errors.New(usersFileName + " is of a later version of Turbo")
-		}
-	}
-	users.list = usersList{Version: usersFileVersion, Users: map[string]siteUser{}, Given: map[string]string{}}
-	taken := false
-	for site, account := range list.Users {
-		if !validSiteFolder(site) || account.Name == "" || !siteNumber(account.ID) || account.ID == users.web.uid {
-			slog.Warn("An entry of the list of users isn't valid: ignored", "site", site)
-			continue
-		}
-		users.list.Users[site] = account
-	}
-	for public, writable := range list.Given {
-		if _, err := os.Lstat(filepath.Dir(public)); err == nil {
-			users.list.Given[public] = writable
-		}
-	}
+// validNumber says whether an account of the list can have a number.
+func (users *siteUsers) validNumber(number uint32) bool {
+	return siteNumber(number) && number != users.web.uid
+}
+
+// folderKey is a folder as the names of the users take it.
+func folderKey(folder string) string { return folder }
+
+// systemAccounts are the accounts of the system that say that they are of a site of this Turbo.
+func (users *siteUsers) systemAccounts() (found []listedAccount) {
 	accounts, _ := os.ReadFile("/etc/passwd")
 	for line := range strings.Lines(string(accounts)) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), ":")
@@ -223,184 +154,19 @@ func (users *siteUsers) read() error {
 			continue
 		}
 		site, isSite := strings.CutPrefix(fields[4], siteUserComment)
-		_, listed := users.list.Users[site]
 		id, err := strconv.ParseUint(fields[2], 10, 32)
-		if !isSite || !validSiteFolder(site) || listed || fields[5] != users.home(site) || err != nil || !siteNumber(uint32(id)) || uint32(id) == users.web.uid {
-			continue
-		}
-		users.list.Users[site], taken = siteUser{Name: fields[0], ID: uint32(id)}, true
-		slog.Info("The user of a site, which wasn't in the list, is taken from the accounts of the system", "site", site, "user", fields[0])
-	}
-	if taken { // Now, and not with the next change: an account may be lost before
-		if err := users.save(); err != nil {
-			slog.Error("The list of the users of the sites can't be written", "error", err)
+		if isSite && fields[5] == users.home(site) && err == nil {
+			found = append(found, listedAccount{site: site, account: siteUser{Name: fields[0], ID: uint32(id)}})
 		}
 	}
-	return nil
+	return found
 }
 
-// save writes the list whole, as it is now.
-func (users *siteUsers) save() error {
-	users.saving.Lock()
-	defer users.saving.Unlock()
-	users.mutex.Lock()
-	content, err := json.MarshalIndent(users.list, "", "  ")
-	users.mutex.Unlock()
-	if err != nil {
-		return err
-	}
-	const temporary = usersFileName + ".new"
-	file, err := users.inside.OpenFile(temporary, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(append(content, '\n'))
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = users.inside.Rename(temporary, usersFileName)
-	}
-	return err
-}
-
-// validSiteFolder says whether site can be the folder of a site or of a subdomain, "example.com/shop", in the sites
-// directory: the names that Turbo gives them, and nothing that means something else to the system.
-func validSiteFolder(site string) bool {
-	domain, subdomain, isSubdomain := strings.Cut(site, "/")
-	valid := func(name string) bool {
-		if name == "" || len(name) > 220 || name[0] == '.' {
-			return false
-		}
-		for i := range len(name) {
-			if c := name[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '#') {
-				return false
-			}
-		}
-		return true
-	}
-	return valid(domain) && (!isSubdomain || valid(subdomain))
-}
-
-// defaultName is the name of the user of a site until another one is given: of its site and of the data folder, so that
-// two Turbos in a system have their own.
-func (users *siteUsers) defaultName(site string) string {
-	sum := sha256.Sum256([]byte(users.data + "\x00" + site))
-	return siteUserPrefix + hex.EncodeToString(sum[:8])
-}
-
-// home is the home folder of the user of a site. It keeps its name when the user is renamed.
-func (users *siteUsers) home(site string) string { return users.data + "/" + users.defaultName(site) }
-
-// listed is the user of a site in the list.
-func (users *siteUsers) listed(site string) (account siteUser, listed bool) {
-	users.mutex.Lock()
-	defer users.mutex.Unlock()
-	account, listed = users.list.Users[site]
-	return account, listed
-}
-
-// all are the users whose accounts are there, by site.
-func (users *siteUsers) all() map[string]siteUser {
-	users.mutex.Lock()
-	defer users.mutex.Unlock()
-	there := map[string]siteUser{}
-	for site, account := range users.list.Users {
-		if users.made[site] {
-			there[site] = account
-		}
-	}
-	return there
-}
-
-// set changes the user of a site in the list and saves it. Callers hold accounts.
-func (users *siteUsers) set(site string, account siteUser) error {
-	users.mutex.Lock()
-	before, listed := users.list.Users[site]
-	users.list.Users[site] = account
-	users.mutex.Unlock()
-	err := users.save()
-	if err != nil {
-		users.mutex.Lock()
-		if delete(users.list.Users, site); listed {
-			users.list.Users[site] = before
-		}
-		users.mutex.Unlock()
-		return errors.New("the list of users can't be written: " + err.Error())
-	}
-	return nil
-}
-
-// siteOf is the site whose user runs the scripts of site: itself, or that of a subdomain without a user of its own.
-func (users *siteUsers) siteOf(site string, dir string) string {
-	if account, listed := users.listed(site); listed && !account.Unused {
-		return site
-	}
-	parent, _, isSubdomain := strings.Cut(site, "/")
-	if !isSubdomain {
-		return site
-	}
-	if _, listed := users.listed(parent); !listed { // Listed, also without its @, which an upload may be replacing
-		if info, err := os.Stat(dir + parent + "/" + publicDirName); err != nil || !info.IsDir() {
-			return site // Without a site above
-		}
-	}
-	return parent
-}
-
-// of is the user of a site of the sites directory dir, made if it has none, and the site that it is of.
-func (users *siteUsers) of(site string, dir string) (account siteUser, owner string, err error) {
-	owner = users.siteOf(site, dir)
-	if account, ready := users.ready(owner); ready {
-		return account, owner, nil
-	}
-	users.accounts.Lock()
-	defer users.accounts.Unlock()
-	owner = users.siteOf(site, dir) // It may have changed meanwhile
-	account, err = users.own(owner, "")
-	return account, owner, err
-}
-
-// ready is the user of a site whose account is there.
-func (users *siteUsers) ready(site string) (account siteUser, ready bool) {
-	users.mutex.Lock()
-	defer users.mutex.Unlock()
-	account, ready = users.list.Users[site]
-	return account, ready && !account.Unused && users.made[site]
-}
-
-// own is the user of a site, its own, made with a name ("", the default one) if it has none. Callers hold accounts.
-func (users *siteUsers) own(site string, name string) (siteUser, error) {
-	if account, ready := users.ready(site); ready {
-		return account, nil
-	}
-	account, listed := users.listed(site)
-	if !listed {
-		number, err := users.freeNumber()
-		if err != nil {
-			return siteUser{}, err
-		}
-		if name == "" {
-			name = users.defaultName(site)
-		}
-		account = siteUser{Name: name, ID: number}
-	}
-	if !listed || account.Unused { // Unused, of a subdomain whose site has gone since, or that gets its own again
-		account.Unused = false
-		if err := users.set(site, account); err != nil {
-			return siteUser{}, err
-		}
-	}
-	if err := users.makeAccount(site, &account); err != nil {
-		return siteUser{}, err
-	}
-	users.mutex.Lock()
-	users.made[site] = true
-	users.mutex.Unlock()
-	return account, nil
+// newAccount is the user of a site that has none, whose account makeAccount makes: it has its number first, and the list
+// has it before the system does.
+func (users *siteUsers) newAccount(_ string, name string) (siteUser, error) {
+	number, err := users.freeNumber()
+	return siteUser{Name: name, ID: number}, err
 }
 
 // freeNumber is the first number that no user of the list and no account of the system has. Callers hold accounts.
@@ -474,114 +240,44 @@ func (users *siteUsers) makeAccount(site string, entry *siteUser) error {
 	return folder.Lchown(".", int(entry.ID), int(entry.ID))
 }
 
-// rename gives the user of a site another name; "" is the default one. A subdomain that uses that of its site gets one
-// of its own and, with "", uses its site's again.
-func (users *siteUsers) rename(site string, dir string, name string) error {
-	if name != "" && !siteUserName.MatchString(name) {
-		return errors.New("invalid user name")
-	}
-	users.accounts.Lock()
-	defer users.accounts.Unlock()
-	account, listed := users.listed(site)
-	if name == "" {
-		if _, _, isSubdomain := strings.Cut(site, "/"); isSubdomain {
-			if !listed || account.Unused {
-				return nil
-			}
-			account.Unused = true
-			if err := users.set(site, account); err != nil || users.siteOf(site, dir) != site {
-				return err
-			}
-			account.Unused = false // There is no site above whose user it could use
-		}
-		name = users.defaultName(site)
-	}
-	if !listed || account.Name != name {
-		_, errUser := user.Lookup(name)
-		_, errGroup := user.LookupGroup(name)
-		if errUser == nil || errGroup == nil || users.named(name) {
-			return errUserNameTaken
-		}
-	}
-	account, err := users.own(site, name)
-	if err != nil || account.Name == name {
-		return err
-	}
-	if _, err := user.Lookup(account.Name); err == nil {
-		if err := runSystemTool("", "usermod", "--login", name, account.Name); err != nil {
-			return err
-		}
-		if err := runSystemTool("", "groupmod", "--new-name", name, account.Name); err != nil {
-			_ = runSystemTool("", "usermod", "--login", account.Name, name)
-			return err
-		}
-	}
-	account.Name = name
-	return users.set(site, account)
+// nameInSystem says whether an account or a group of the system has a name.
+func nameInSystem(name string) bool {
+	_, errUser := user.Lookup(name)
+	_, errGroup := user.LookupGroup(name)
+	return errUser == nil || errGroup == nil
 }
 
-// named says whether a user of the list has a name.
-func (users *siteUsers) named(name string) bool {
-	users.mutex.Lock()
-	defer users.mutex.Unlock()
-	for _, account := range users.list.Users {
-		if account.Name == name {
-			return true
-		}
+// renameAccount gives another name to an account and its group, if the system has them.
+func renameAccount(from string, to string) error {
+	if _, err := user.Lookup(from); err != nil {
+		return nil
 	}
-	return false
-}
-
-var errUserNameTaken = errors.New("user name taken")
-
-// setPassword gives the account of a site a password, and a shell with which it can be used; "" takes both away.
-func (users *siteUsers) setPassword(site string, dir string, password string) error {
-	if password != "" && (len(password) < 12 || len(password) > 64 || !textAllowed(password, false)) {
-		return errors.New("the password must have 12 to 64 bytes, without control characters")
-	}
-	users.accounts.Lock()
-	defer users.accounts.Unlock()
-	if users.siteOf(site, dir) != site {
-		return errors.New("this subdomain uses the user of its site")
-	}
-	entry, err := users.own(site, "")
-	if err != nil {
+	if err := runSystemTool("", "usermod", "--login", to, from); err != nil {
 		return err
 	}
-	if _, err := user.Lookup(entry.Name); err != nil {
+	if err := runSystemTool("", "groupmod", "--new-name", to, from); err != nil {
+		_ = runSystemTool("", "usermod", "--login", from, to)
+		return err
+	}
+	return nil
+}
+
+// changePassword gives an account a password, and a shell with which it can be used; "" takes both away.
+func (users *siteUsers) changePassword(_ string, account siteUser, password string) error {
+	if _, err := user.Lookup(account.Name); err != nil {
 		return errors.New("this user has no account in the system")
 	}
 	if password == "" {
-		return runSystemTool("", "usermod", "--password", "!", "--shell", noLoginShell(), entry.Name)
+		return runSystemTool("", "usermod", "--password", "!", "--shell", noLoginShell(), account.Name)
 	}
 	shell := "/bin/sh"
 	if _, err := os.Stat("/bin/bash"); err == nil {
 		shell = "/bin/bash"
 	}
-	if err := runSystemTool(entry.Name+":"+password+"\n", "chpasswd"); err != nil {
-		slog.Warn("The system refuses the password of the user of a site", "user", entry.Name, "error", err)
-		return errors.New("the system refuses this password")
+	if err := runSystemTool(account.Name+":"+password+"\n", "chpasswd"); err != nil {
+		return refusedPassword(account, err)
 	}
-	return runSystemTool("", "usermod", "--shell", shell, entry.Name)
-}
-
-// given is what the user of a site can write in public, an @, if its permissions were set (known).
-func (users *siteUsers) given(public string) (writable string, known bool) {
-	users.mutex.Lock()
-	defer users.mutex.Unlock()
-	writable, known = users.list.Given[public]
-	return writable, known
-}
-
-func (users *siteUsers) setGiven(public string, writable string) error {
-	users.mutex.Lock()
-	before, known := users.list.Given[public]
-	users.list.Given[public] = writable
-	users.mutex.Unlock()
-	if known && before == writable {
-		return nil
-	}
-	return users.save()
+	return runSystemTool("", "usermod", "--shell", shell, account.Name)
 }
 
 // turbos says which numbers are of users that Turbo made, for the owners of files: those of the list, and those of its
@@ -649,35 +345,4 @@ func siteAccountTask(arguments []string) int {
 		return 1
 	}
 	return 0
-}
-
-// cleanHome deletes what a home folder has that wasn't changed since limit, but not the folder itself.
-func cleanHome(home string, limit time.Time) {
-	inside, err := os.OpenRoot(home)
-	if err != nil {
-		return
-	}
-	defer inside.Close()
-	var folders []string // Those as old, the ones inside others after them
-	_ = fs.WalkDir(inside.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if path == "." || err != nil {
-			return nil
-		}
-		info, err := inside.Lstat(path)
-		if err != nil || !info.ModTime().Before(limit) {
-			return nil
-		}
-		if !info.IsDir() {
-			_ = inside.Remove(path)
-			return nil
-		}
-		if info.Mode().Perm()&0o700 != 0o700 {
-			_ = inside.Chmod(path, 0o700) // #nosec G302 -- a folder: only its owner enters
-		}
-		folders = append(folders, path)
-		return nil
-	})
-	for i := len(folders) - 1; i >= 0; i-- {
-		_ = inside.Remove(folders[i]) // Only if nothing is left in it
-	}
 }

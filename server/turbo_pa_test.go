@@ -4,7 +4,6 @@ package server
 
 import (
 	"net/url"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -67,7 +66,7 @@ func TestN29_EmptyEnvCredentials(t *testing.T) {
 	bin := turboBinary(t)
 	for _, variable := range []string{"TURBO_PASSWORD=", "TURBO_USER="} {
 		dir := t.TempDir()
-		cmd := exec.Command(bin)
+		cmd := turboCommand(bin)
 		cmd.Dir = dir
 		cmd.Env = append(testEnviron(), "TURBO_DIR="+dir, "TURBO_HTTP_ADDR=127.0.0.1:"+freePort(t), "TURBO_HTTPS_ADDR=127.0.0.1:"+freePort(t), variable)
 		var out syncBuffer

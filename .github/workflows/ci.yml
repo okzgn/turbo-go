@@ -158,6 +158,8 @@ jobs:
     name: Tests (Windows)
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      TURBO_TEST_ADMINISTRATOR: 1 # Also those that make accounts in the machine, which is thrown away
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

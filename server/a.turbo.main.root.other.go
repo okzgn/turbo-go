@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 /*
 Turbo - An HTTP web server with a visual management interface.
@@ -24,8 +24,8 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// Turbo as root is two processes, and each site has its user, only on Linux (a.turbo.main.root.linux.go,
-// a.turbo.main.sites.linux.go).
+// Turbo as root is two processes, and each site has its user, only on Linux and Windows (a.turbo.main.root.go,
+// a.turbo.main.sites.users.go).
 
 import (
 	"net"
@@ -74,5 +74,7 @@ func programClosedTo(string, string) string { return "" }
 func openedByScript(*customNetHttp.Request) bool { return false }
 
 func sitesDirChanged() {}
+
+func giveUnreadable(string) {}
 
 func sitesDirWithoutUsers(string) string { return "" }

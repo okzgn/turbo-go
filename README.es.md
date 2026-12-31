@@ -49,7 +49,7 @@ sudo setcap cap_net_bind_service=+ep ./turbo
 
 Para otro sistema, añada `GOOS` (`linux`, `windows`, `darwin`) y `GOARCH` (`amd64`, `arm64`) a la compilación.
 
-En Windows, `turbo.exe` no necesita permisos de administrador para abrir los puertos, pero el firewall necesita una regla de entrada para ellos. Para un `.exe` con icono, cree un archivo `.syso` a partir de `turbo.windows.manifest` y `turbo.icon.png` con [`rsrc`](https://github.com/akavel/rsrc) antes de compilar.
+En Windows, `turbo.exe` no necesita permisos de administrador para abrir los puertos, pero el firewall necesita una regla de entrada para ellos. Para un `.exe` con icono, cree un archivo `.syso` a partir de `turbo.windows.manifest` y `turbo.icon.png` con [`rsrc`](https://github.com/akavel/rsrc) y póngalo en el lugar de `turbo_windows_<GOARCH>.syso`, que solo tiene el manifiesto, antes de compilar.
 
 La primera línea que escribe Turbo dice su versión, su commit y su Go: `level=INFO msg=Starting server="OKZGN Turbo" version=v2.5.6 commit=<hash> go=go1.27.5`. Un binario compilado desde el código fuente dice `version=development`.
 

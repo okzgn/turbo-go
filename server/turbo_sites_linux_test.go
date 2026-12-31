@@ -8,84 +8,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-
-	"turbo/customNetHttp"
 )
-
-// A program goes whole to the root process: its arguments and variables, empty ones and line breaks included.
-func TestProgramDescription(t *testing.T) {
-	for _, program := range []customNetHttp.TurboProgram{
-		{Path: "/usr/bin/php-cgi", Args: []string{"php-cgi"}, Dir: "/usr/bin", Env: []string{"A=1", "B=", "C=two\nlines", "D=ñ\xff"}},
-		{Path: "/bin/dx", Args: []string{"dx", "", "-x"}, Worker: true},
-	} {
-		description, err := describeProgram(program)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := parseProgram(description)
-		if len(got.Env) == 0 {
-			got.Env = nil
-		}
-		if err != nil || !reflect.DeepEqual(got, program) {
-			t.Errorf("%+v %v; expected %+v", got, err, program)
-		}
-	}
-	if _, err := describeProgram(customNetHttp.TurboProgram{Path: "/bin/true", Args: []string{"true"}, Env: []string{"A=1\x00B=2"}}); err == nil {
-		t.Error("a variable with a zero byte would become two")
-	}
-	if _, err := describeProgram(customNetHttp.TurboProgram{Path: "/bin/true", Args: []string{"true"}, Env: []string{strings.Repeat("a", maxProgram)}}); err == nil {
-		t.Error("a description without an end is taken")
-	}
-	for _, wrong := range []string{"", "\x00", "0\x00/bin/true\x00\x001\x00true", "2\x00/bin/true\x00\x001\x00true\x00", "0\x00\x00\x001\x00true\x00", "0\x00/bin/true\x00\x000\x00",
-		"0\x00/bin/true\x00\x002\x00true\x00", "0\x00/bin/true\x00\x00-1\x00true\x00", "0\x00/bin/true\x00\x0099999999999999999999\x00true\x00"} {
-		if program, err := parseProgram([]byte(wrong)); err == nil {
-			t.Errorf("%q is taken as %+v", wrong, program)
-		}
-	}
-}
-
-func FuzzProgramDescription(f *testing.F) {
-	f.Add([]byte("0\x00/bin/true\x00\x001\x00true\x00A=1\x00"))
-	f.Add([]byte("1\x00a\x00b\x003\x00c\x00\x00d\x00"))
-	f.Fuzz(func(t *testing.T, description []byte) {
-		program, err := parseProgram(description)
-		if err != nil {
-			return
-		}
-		if program.Path == "" || len(program.Args) == 0 {
-			t.Fatalf("%q is taken as %+v", description, program)
-		}
-		if again, err := describeProgram(program); err != nil {
-			t.Fatal(err)
-		} else if other, err := parseProgram(again); err != nil || !reflect.DeepEqual(other, program) {
-			t.Fatalf("%+v becomes %+v", program, other)
-		}
-	})
-}
-
-// A root process without users for the sites says why, and does nothing for them.
-func TestRootProcessWithoutUsers(t *testing.T) {
-	web, server := testRootPair(t)
-	server.withoutUsers = "the reason"
-	if problem := web.useDir(t.TempDir()); !strings.Contains(problem, "the reason") {
-		t.Errorf("the sites directory: %q", problem)
-	}
-	for _, request := range []rootRequest{{Do: "user", Site: "a.test"}, {Do: "rename", Site: "a.test"}, {Do: "password", Site: "a.test"},
-		{Do: "give", Site: "a.test", Folder: t.TempDir()}, {Do: "take", Folder: t.TempDir()}, {Do: "end", Site: "a.test"}} {
-		if _, err := web.ask(request); err == nil {
-			t.Errorf("%+v is done", request)
-		}
-	}
-	if process, err := web.run("a.test", customNetHttp.TurboProgram{Path: "/bin/true", Args: []string{"true"}}); err == nil || process != nil {
-		t.Errorf("a program runs: %v %v", process, err)
-	}
-	if len(web.programs) != 0 || len(web.waiting) != 0 {
-		t.Errorf("%d programs and %d answers are still waited for", len(web.programs), len(web.waiting))
-	}
-}
 
 // Who opened a connection from this machine, over IPv4 and IPv6, is found among those of the system.
 func TestConnectionUser(t *testing.T) {
@@ -190,33 +115,12 @@ func TestKeepSitesClosed(t *testing.T) {
 	}
 }
 
-// Two sites whose @ is the same folder, or one inside the other, have the user of one of them, the same for both.
-func TestSharedPublicFolder(t *testing.T) {
+// A folder above an @ that its user can't go through is found.
+func TestClosedAbove(t *testing.T) {
 	dir := initForTest(t)
-	outside := t.TempDir()
-	os.MkdirAll(dir+"real.test/@/app/public", 0755)
-	os.MkdirAll(outside+"/site/@", 0755)
-	for _, site := range []string{"same.test", "inside.test", "one.test", "two.test", "alone.test"} {
-		os.MkdirAll(dir+site, 0755)
-	}
-	os.Symlink(dir+"real.test/@", dir+"same.test/@")
-	os.Symlink("../real.test/@/app/public", dir+"inside.test/@")
-	os.Symlink(outside+"/site", dir+"one.test/@")
-	os.Symlink(outside+"/site", dir+"two.test/@")
-	os.Symlink(outside, dir+"alone.test/@")
-	os.Symlink(outside+"/site", dir+"linked.test")
-	checkSitesTwice(t)
-	for site, expected := range map[string]string{"real.test": "", "same.test": "real.test", "inside.test": "real.test", "one.test": "alone.test", "two.test": "alone.test", "alone.test": "", "linked.test": "alone.test", "localhost": ""} {
-		if got := sharedPublicFolder(dir, site); got != expected {
-			t.Errorf("%s: %q; expected %q", site, got, expected)
-		}
-	}
-	os.Remove(dir + "alone.test/@")
-	for site, expected := range map[string]string{"one.test": "", "two.test": "one.test", "linked.test": "one.test"} {
-		if got := sharedPublicFolder(dir, site); got != expected {
-			t.Errorf("without the outer one, %s: %q; expected %q", site, got, expected)
-		}
-	}
+	os.MkdirAll(dir+"real.test/@", 0755)
+	os.Mkdir(dir+"same.test", 0755)
+	os.Symlink("../real.test/@", dir+"same.test/@")
 	if got := closedAbove(dir+"same.test/@", systemUser{uid: ownNumber(), gid: uint32(os.Getegid())}); got != "" {
 		t.Errorf("closed to its owner: %s", got)
 	}

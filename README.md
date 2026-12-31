@@ -49,7 +49,7 @@ sudo setcap cap_net_bind_service=+ep ./turbo
 
 For another system, add `GOOS` (`linux`, `windows`, `darwin`) and `GOARCH` (`amd64`, `arm64`) to the build.
 
-On Windows, `turbo.exe` needs no administrator rights to open the ports, but the firewall needs an inbound rule for them. For an `.exe` with an icon, make a `.syso` file from `turbo.windows.manifest` and `turbo.icon.png` with [`rsrc`](https://github.com/akavel/rsrc) before building.
+On Windows, `turbo.exe` needs no administrator rights to open the ports, but the firewall needs an inbound rule for them. For an `.exe` with an icon, make a `.syso` file from `turbo.windows.manifest` and `turbo.icon.png` with [`rsrc`](https://github.com/akavel/rsrc) and put it in the place of `turbo_windows_<GOARCH>.syso`, which only has the manifest, before building.
 
 The first line that Turbo writes says its version, its commit and its Go: `level=INFO msg=Starting server="OKZGN Turbo" version=v2.5.6 commit=<hash> go=go1.27.5`. A binary built from the source says `version=development`.
 

@@ -20,7 +20,7 @@ func TestW_ExitWithoutPort80(t *testing.T) {
 		defer l.Close()
 	}
 	dir := t.TempDir()
-	cmd := exec.Command(bin)
+	cmd := turboCommand(bin)
 	cmd.Dir = dir
 	cmd.Env = append(testEnviron(), "TURBO_DIR="+dir)
 	if err := cmd.Start(); err != nil {
@@ -90,7 +90,7 @@ func TestT25_ServeOnConfiguredAddress(t *testing.T) {
 	bin := turboBinary(t)
 	addr := "127.0.0.1:" + freePort(t)
 	dir := t.TempDir()
-	cmd := exec.Command(bin)
+	cmd := turboCommand(bin)
 	cmd.Dir = dir
 	cmd.Env = append(testEnviron(), "TURBO_DIR="+dir, "TURBO_HTTP_ADDR="+addr)
 	if err := cmd.Start(); err != nil {
@@ -126,7 +126,7 @@ func TestR6_VersionAtStartup(t *testing.T) {
 			t.Fatalf("go build %s: %v\n%s", c.ldflags, err, out)
 		}
 		dir := t.TempDir()
-		cmd := exec.Command(bin)
+		cmd := turboCommand(bin)
 		cmd.Dir = dir
 		cmd.Env = append(testEnviron(), "TURBO_DIR="+dir+"/", "TURBO_HTTP_ADDR=127.0.0.1:"+freePort(t), "TURBO_HTTPS_ADDR=127.0.0.1:"+freePort(t))
 		var out syncBuffer

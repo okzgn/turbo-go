@@ -24,11 +24,10 @@ For commercial licensing, please visit one of the following:
 
 package server
 
-// What the root process does for the sites when the web process asks for it: the owners of their folders, and starting
-// and ending their programs. A request names a site, never a user: the root process looks for it in its own list.
+// What the root process does for the sites (a.turbo.main.root.sites.go), on Linux: whose their folders are, and their
+// programs with the user of each one.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -39,24 +38,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"turbo/customNetHttp"
 )
-
-// ---------------------------------------------------------------- The sites directory
-
-// useDir takes dir as the sites directory from now on, and says why its sites can't have users, or "".
-func (server *rootServer) useDir(dir string) string {
-	problem := server.dirProblem(dir)
-	if problem != "" {
-		dir = ""
-	}
-	server.dir.Set(dir)
-	return problem
-}
 
 func (server *rootServer) dirProblem(dir string) string {
 	if server.users == nil {
@@ -76,22 +62,6 @@ func (server *rootServer) dirProblem(dir string) string {
 		return "The disk of the sites directory doesn't keep whose its files are, or their permissions"
 	}
 	return ""
-}
-
-// usable is why nothing can be done for the sites, or nil.
-func (server *rootServer) usable() error {
-	if server.users == nil || server.dir.Get() == "" {
-		return errors.New("the sites can't have users")
-	}
-	return nil
-}
-
-// userOf is siteUsers.of in the sites directory.
-func (server *rootServer) userOf(site string) (account siteUser, owner string, err error) {
-	if err := server.usable(); err != nil {
-		return siteUser{}, "", err
-	}
-	return server.users.of(site, server.dir.Get())
 }
 
 // keepsOwners says whether a file of dir stays of who it is given to. Without one to try with, it is taken to: the
@@ -118,21 +88,6 @@ func keepsOwners(dir string, number uint32) bool {
 }
 
 // ---------------------------------------------------------------- Owners
-
-// leftAlone counts what an operation left as it was, as it is of neither Turbo nor its users, with one of them.
-type leftAlone struct {
-	count   int
-	example string
-}
-
-func (left *leftAlone) add(what string) {
-	if left == nil {
-		return
-	}
-	if left.count++; left.count == 1 {
-		left.example = what
-	}
-}
 
 // changeOwner gives to an account what a folder has of those whose numbers whose accepts, but not the folder itself nor
 // what skip says, with what it has. It doesn't leave the folder nor follow links, and goes on if something disappears:
@@ -281,208 +236,49 @@ func openWithoutLinks(inside *os.Root, folder string) (*os.Root, error) {
 	return inside.OpenRoot(folder)
 }
 
-// ---------------------------------------------------------------- Programs
-
-// rootRun is a program of a site that the root process started.
-type rootRun struct {
-	process customNetHttp.TurboProcess
-	site    string // The one that it was started for
-	user    uint32
-	worker  bool
-}
-
 // programFiles are what comes with the request to start a program: its description, its input, its output and its
 // standard error.
 const programFiles = 4
 
-// maxProgram bounds the description of a program: its variables have the headers of a request (MHB).
-const maxProgram = 8 << 20
+// homeVariables are the variables that say which is the home folder of a user.
+var homeVariables = []string{"HOME"}
 
-// describeProgram is a program as it goes to the root process: whether it is a worker, its path, its folder, how many
-// arguments, the arguments, and the variables. None can have a zero byte, which ends each one.
-func describeProgram(program customNetHttp.TurboProgram) ([]byte, error) {
-	worker := "0"
-	if program.Worker {
-		worker = "1"
+func sameVariable(a string, b string) bool { return a == b }
+
+// programRequest has the request to start a program go with its description and its files. The web process calls sent
+// once it is answered.
+func programRequest(request rootRequest, description []byte, files []*os.File) (_ rootRequest, all []*os.File, sent func(), err error) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		return request, nil, nil, err
 	}
-	texts := append([]string{worker, program.Path, program.Dir, strconv.Itoa(len(program.Args))}, program.Args...)
-	var description bytes.Buffer
-	for _, text := range append(texts, program.Env...) {
-		if strings.IndexByte(text, 0) != -1 {
-			return nil, errors.New("an argument or a variable of the program has a zero byte")
-		}
-		description.WriteString(text)
-		description.WriteByte(0)
-	}
-	if description.Len() > maxProgram {
-		return nil, errors.New("the arguments and the variables of the program are too long")
-	}
-	return description.Bytes(), nil
+	go func() { // It may not fit in the pipe
+		_, _ = write.Write(description)
+		_ = write.Close()
+	}()
+	return request, append([]*os.File{read}, files...), func() { _ = read.Close() }, nil
 }
 
-func parseProgram(description []byte) (program customNetHttp.TurboProgram, err error) {
-	invalid := errors.New("the description of the program isn't valid")
-	if len(description) == 0 || description[len(description)-1] != 0 {
-		return program, invalid
-	}
-	texts := strings.Split(string(description[:len(description)-1]), "\x00")
-	if len(texts) < 4 || texts[0] != "0" && texts[0] != "1" || texts[1] == "" {
-		return program, invalid
-	}
-	arguments, err := strconv.ParseUint(texts[3], 10, 31)
-	if err != nil || arguments == 0 || arguments > uint64(len(texts)-4) {
-		return program, invalid
-	}
-	end := 4 + int(arguments) // #nosec G115 -- at most the texts that there are
-	return customNetHttp.TurboProgram{Worker: texts[0] == "1", Path: texts[1], Dir: texts[2], Args: texts[4:end], Env: texts[end:]}, nil
-}
-
-// run starts a program with the user of a site.
-func (server *rootServer) run(request rootRequest, files []*os.File) (*rootRun, error) {
+// programRequested is the program of a request, with the files that came with it.
+func (*rootServer) programRequested(_ rootRequest, files []*os.File) (program customNetHttp.TurboProgram, err error) {
 	if len(files) != programFiles {
-		return nil, errors.New("the files of the program aren't there")
+		return program, errors.New("the files of the program aren't there")
 	}
 	content, err := io.ReadAll(io.LimitReader(files[0], maxProgram+1)) // First: the web process is writing it, or has ended
 	if err != nil || len(content) > maxProgram {
-		return nil, errors.New("the description of the program can't be read")
+		return program, errors.New("the description of the program can't be read")
 	}
-	program, err := parseProgram(content)
-	if err != nil {
-		return nil, err
-	}
-	account, owner, err := server.userOf(request.Site)
-	if err != nil {
-		return nil, err
-	}
-	home := server.users.home(owner)
-	program.Env = slices.DeleteFunc(program.Env, func(variable string) bool {
-		name, _, _ := strings.Cut(variable, "=")
-		return name == "HOME" || slices.Contains(cgiTempVariables, name)
-	})
-	program.Env = append(program.Env, "HOME="+home)
-	for _, name := range cgiTempVariables {
-		program.Env = append(program.Env, name+"="+home)
+	if program, err = parseProgram(content); err != nil {
+		return program, err
 	}
 	program.Stdin, program.Stdout, program.Stderr = files[1], files[2], files[3]
+	return program, nil
+}
+
+// startWith starts a program with the user of a site.
+func (server *rootServer) startWith(account siteUser, _ string, program customNetHttp.TurboProgram) (customNetHttp.TurboProcess, error) {
 	program.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: account.ID, Gid: account.ID}}
-
-	server.runsMutex.Lock()
-	ended := server.ended
-	server.runsMutex.Unlock()
-	if ended {
-		return nil, errRootProcessGone
-	}
-	process, err := customNetHttp.TurboStartProgram(program)
-	if err != nil {
-		return nil, err
-	}
-	started := &rootRun{process: process, site: request.Site, user: account.ID, worker: program.Worker}
-	server.runsMutex.Lock()
-	server.runs[request.ID] = started
-	ended = server.ended
-	server.runsMutex.Unlock()
-	if ended { // Meanwhile
-		process.Kill()
-	}
-	return started, nil
-}
-
-// killRun and releaseRun are Kill and Release of the program that a request started.
-func (server *rootServer) killRun(id uint64) {
-	server.runsMutex.Lock()
-	defer server.runsMutex.Unlock()
-	if started := server.runs[id]; started != nil {
-		started.process.Kill()
-	}
-}
-
-func (server *rootServer) releaseRun(id uint64) {
-	server.runsMutex.Lock()
-	started := server.runs[id]
-	delete(server.runs, id)
-	server.runsMutex.Unlock()
-	if started != nil {
-		go started.process.Release()
-	}
-}
-
-// endRuns ends every program that is still followed, when the web process has ended.
-func (server *rootServer) endRuns() {
-	server.runsMutex.Lock()
-	server.ended = true
-	left := server.runs
-	server.runs = map[uint64]*rootRun{}
-	server.runsMutex.Unlock()
-	var releasing sync.WaitGroup
-	for _, started := range left {
-		started.process.Kill()
-		releasing.Go(started.process.Release)
-	}
-	released := make(chan struct{})
-	go func() {
-		releasing.Wait()
-		close(released)
-	}()
-	select {
-	case <-released:
-	case <-time.After(3 * time.Second):
-	}
-}
-
-// endSite ends what a deleted site, with its subdomains, has running, and empties the home folders of their users. A
-// subdomain without a user of its own leaves the workers: they are those of its site too.
-func (server *rootServer) endSite(site string) error {
-	if err := server.usable(); err != nil {
-		return err
-	}
-	ofSite := func(other string) bool { return other == site || strings.HasPrefix(other, site+"/") }
-	users, numbers := map[string]siteUser{}, map[uint32]bool{}
-	for other, account := range server.users.all() {
-		if ofSite(other) {
-			users[other], numbers[account.ID] = account, true
-		}
-	}
-	server.runsMutex.Lock()
-	var ending []*rootRun
-	for _, started := range server.runs {
-		if numbers[started.user] || ofSite(started.site) && !started.worker {
-			started.process.Kill()
-			ending = append(ending, started)
-		}
-	}
-	server.runsMutex.Unlock()
-	limit := time.After(2 * time.Second)
-	for _, started := range ending {
-		select {
-		case <-started.process.Exited():
-		case <-limit:
-			return errors.New("some of its programs don't end")
-		}
-	}
-	var failure error
-	for other, account := range users {
-		for _, task := range []string{"end", "empty"} {
-			if err := server.accountTask(account, other, task); err != nil {
-				failure = err
-			}
-		}
-	}
-	return failure
-}
-
-// cleanTemporaries deletes once a day, for each user, the temporaries that no one has changed for temporariesAge.
-func (server *rootServer) cleanTemporaries() {
-	if server.users == nil {
-		return
-	}
-	for wait := time.Hour; ; wait = 24 * time.Hour {
-		time.Sleep(wait)
-		for site, account := range server.users.all() {
-			if err := server.accountTask(account, site, "clean"); err != nil {
-				slog.Warn("The old temporaries of a site can't be deleted", "site", site, "error", err)
-			}
-		}
-	}
+	return customNetHttp.TurboStartProgram(program)
 }
 
 // accountTask runs siteAccountTask with the account of a site.

@@ -1463,6 +1463,47 @@ func certificateDueAt(leaf *x509.Certificate) time.Time {
 	return leaf.NotAfter.Add(-min(certificateRenewBefore, left))
 }
 
+// certificatesOfRoot is, in the web process of Windows, the folder where the administrator process has Certbot work,
+// which this one can only read, and certbotOfRoot has that process run it: without names, it only says whether it can
+// be run. Elsewhere there are none, and Turbo runs Certbot itself.
+var (
+	certificatesOfRoot string
+	certbotOfRoot      func(ctx context.Context, job certbotJob) (chain []byte, key []byte, reason string)
+)
+
+// certificatesFolder is Certbot's work directory, with a folder for each site.
+func certificatesFolder() string {
+	if certificatesOfRoot != "" {
+		return certificatesOfRoot + "/"
+	}
+	return sitesDir.Get() + certificatesDirName + "/"
+}
+
+// sitesWebroot and panelWebroot are where Certbot leaves the files of its challenges, for a site and for the panel.
+func sitesWebroot() string {
+	if certificatesOfRoot != "" {
+		return certificatesOfRoot + "/.webroot"
+	}
+	return sitesDir.Get() + sitesWebrootDir
+}
+
+func panelWebroot() string {
+	if certificatesOfRoot != "" {
+		return sitesWebroot()
+	}
+	return sitesDir.Get() + panelCertDirName + "/" + acmeWebrootDirName
+}
+
+// issuedByTurbo says whether a folder of Certbot's is there: in certificatesFolder or, on Windows, also where it was
+// until Turbo was two processes.
+func issuedByTurbo(certDir string) bool {
+	if dirExists(certDir) {
+		return true
+	}
+	inside, isInside := strings.CutPrefix(certDir, certificatesOfRoot+"/")
+	return certificatesOfRoot != "" && isInside && dirExists(sitesDir.Get()+certificatesDirName+"/"+inside)
+}
+
 // renewCertificates renews, one at a time, the certificates that Turbo issued (the site has an e-mail and a folder in
 // turbo.certificates) and that are due. It logs those that can't be read, which are never due, and those that expire
 // without being renewed. It runs at the start and daily.
@@ -1477,7 +1518,7 @@ func renewCertificates() {
 	withReadLock(func() {
 		base := sitesDir.Get()
 		epoch = certSitesEpoch
-		certificatesDir, panelDir = base+putSlash(certificatesDirName), base+panelCertDirName+"/"
+		certificatesDir, panelDir = certificatesFolder(), base+panelCertDirName+"/"
 		for domain := range sitesMap {
 			for subdomain := range sitesMap[domain] {
 				siteKey, lineageDir := joinedSite(subdomain, domain), ""
@@ -1494,7 +1535,7 @@ func renewCertificates() {
 	for _, site := range candidates {
 		// Issued by Turbo: it has its folder or, a subdomain issued by v2.3, its lineage in the domain's
 		// (keepSubdomainLineages)
-		if !dirExists(site.certDir) && (site.lineageDir == "" || !dirExists(site.lineageDir)) {
+		if !issuedByTurbo(site.certDir) && (site.lineageDir == "" || !issuedByTurbo(site.lineageDir)) {
 			continue
 		}
 		switch leaf, err := certificateInFile(site.siteDir + certFileName); {
@@ -1505,7 +1546,7 @@ func renewCertificates() {
 			slog.Warn("The certificate of a site can't be read, so it isn't renewed: put it right, or create it again", "site", site.siteKey, "error", err)
 		}
 	}
-	if panelCandidate && dirExists(certificatesDir+panelCertDirName) {
+	if panelCandidate && issuedByTurbo(certificatesDir+panelCertDirName) {
 		switch leaf, err := certificateInFile(panelDir + certFileName); {
 		case err == nil && !time.Now().Before(certificateDueAt(leaf)):
 			renewing[panelCertDirName] = true
@@ -1786,7 +1827,7 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 	if away := diskAway(); away != "" {
 		return false, away
 	}
-	certificatesDir := sitesDir.Get() + putSlash(certificatesDirName)
+	certificatesDir := certificatesFolder()
 	if diskMakeDir(certificatesDir, 0700) != nil || diskMakeDir(panelDir+acmeWebrootDirName, 0700) != nil {
 		return false, "Error creating the certificates directory"
 	}
@@ -1825,7 +1866,7 @@ func panelACMEChallenge(responseWriter customNetHttp.ResponseWriter, request *cu
 		reqMsg(responseWriter, 404)
 		return true
 	}
-	folder := sitesDir.Get() + panelCertDirName + "/" + acmeWebrootDirName + challengePrefix
+	folder := panelWebroot() + challengePrefix
 	notOpened := func(err error) bool {
 		if contentMissing(err) { // No certificate is being issued, or the token is another one's
 			reqMsg(responseWriter, 404)
@@ -1890,7 +1931,7 @@ func obtainCertificate(domain string, certDir string, siteDir string) {
 			slog.Warn("Certificate issuance interrupted: the site's e-mail was removed", "site", domain)
 			return certbotJob{}, false
 		}
-		return certbotJob{names: []string{domain}, email: settings.email, adapter: settings.adapter, webroot: sitesDir.Get() + sitesWebrootDir, certDir: certDir, destDir: siteDir, site: true}, true
+		return certbotJob{names: []string{domain}, email: settings.email, adapter: settings.adapter, webroot: sitesWebroot(), certDir: certDir, destDir: siteDir, site: true}, true
 	}, func(status interface{}) {
 		if settings, siteFound := siteSSLConfig[domain]; siteFound {
 			settings.certificate = certificateStateAfter(status, siteDir)
@@ -1921,7 +1962,7 @@ func obtainPanelCertificate(certDir string, panelDir string) {
 			slog.Warn("Panel certificate issuance interrupted: its e-mail was removed")
 			return certbotJob{}, false
 		}
-		return certbotJob{names: hosts, email: panelCertEmail, adapter: panelCertAdapter, webroot: panelDir + acmeWebrootDirName, certDir: certDir, destDir: panelDir}, true
+		return certbotJob{names: hosts, email: panelCertEmail, adapter: panelCertAdapter, webroot: panelWebroot(), certDir: certDir, destDir: panelDir}, true
 	}, func(status interface{}) {
 		panelCertStatus = certificateStateAfter(status, panelDir).asSetting()
 		if status != true {
@@ -2098,10 +2139,13 @@ func certbotTimeLimitFor(job certbotJob) time.Duration {
 // open, and would hold every later attempt. A variable for the tests.
 var certbotWaitDelay = 10 * time.Second
 
+// certbotProgram is Certbot, looked for in the PATH.
+var certbotProgram = "certbot"
+
 // certbotCommand is Certbot with args. It has to be run by customNetHttp.TurboCombinedOutput, which also ends whatever
 // Certbot started (a hook).
 func certbotCommand(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "certbot", args...) // #nosec G204 -- fixed program; arguments checked by runCertbot (hostOk, parsePanelAccess, certbotEmailProblem, validCertbotAdapter)
+	cmd := exec.CommandContext(ctx, certbotProgram, args...) // #nosec G204 -- fixed program; arguments checked by who asks for it (hostOk, parsePanelAccess, certbotEmailProblem, validCertbotAdapter)
 	cmd.WaitDelay = certbotWaitDelay
 	cmd.Env = certbotEnvironment()
 	return cmd
@@ -2178,21 +2222,55 @@ func certificateFolderProblem(dir string) error {
 
 // runCertbot runs Certbot for job and moves the new certificate to job.destDir. It returns true, or why it failed.
 func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
-	limit := certbotTimeLimitFor(job)
-	if output, err := customNetHttp.TurboCombinedOutput(certbotCommand(timeoutCtx, "--version")); err != nil {
-		switch {
-		case errors.Is(err, exec.ErrNotFound):
-			return "Certbot is not installed"
-		case len(output) == 0 && timeoutCtx.Err() == nil:
-			return "Certbot can't be run: " + err.Error()
-		}
-		return "Certbot can't be run: " + certbotFailure(timeoutCtx, limit, output, err) // As the one of snap, under the reference unit of systemd
+	ofRoot, reason := certbotOfRoot, ""
+	if ofRoot != nil {
+		_, _, reason = ofRoot(timeoutCtx, certbotJob{adapter: job.adapter, certDir: job.certDir})
+	} else {
+		reason = certbotProblem(timeoutCtx, job)
+	}
+	if reason != "" {
+		return reason
 	}
 	// Before asking for a certificate: if its files couldn't be written, each daily renewal would issue another, up to
 	// Let's Encrypt's limit for the same names
 	if err := certificateFolderProblem(job.destDir); err != nil {
 		return "The certificate wasn't asked for, as its files can't be written in their folder: " + err.Error()
 	}
+	if ofRoot != nil {
+		chain, key, reason := ofRoot(timeoutCtx, job)
+		if reason != "" {
+			return reason
+		}
+		return installCertificateContent(chain, key, job.destDir)
+	}
+	chainPath, keyPath, reason := issueCertificate(timeoutCtx, job)
+	if reason != "" {
+		return reason
+	}
+	return installCertificate(chainPath, keyPath, job.destDir)
+}
+
+const certbotMissing = "Certbot is not installed"
+
+// certbotProblem is why Certbot can't be run for job, or "".
+func certbotProblem(timeoutCtx context.Context, job certbotJob) string {
+	limit := certbotTimeLimitFor(job)
+	if output, err := customNetHttp.TurboCombinedOutput(certbotCommand(timeoutCtx, "--version")); err != nil {
+		switch {
+		case errors.Is(err, exec.ErrNotFound):
+			return certbotMissing
+		case len(output) == 0 && timeoutCtx.Err() == nil:
+			return "Certbot can't be run: " + err.Error()
+		}
+		return "Certbot can't be run: " + certbotFailure(timeoutCtx, limit, output, err) // As the one of snap, under the reference unit of systemd
+	}
+	return ""
+}
+
+// issueCertificate runs Certbot for job, and returns the paths of the new chain and its key in job.certDir, or why it
+// failed.
+func issueCertificate(timeoutCtx context.Context, job certbotJob) (chainPath string, keyPath string, reason string) {
+	limit := certbotTimeLimitFor(job)
 	if job.site {
 		keepSubdomainLineages(job.certDir, job.names[0])
 	}
@@ -2200,7 +2278,7 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 	// found below by its date.
 	for _, previous := range []string{"archive", "live", "renewal"} {
 		if err := os.RemoveAll(job.certDir + "/" + previous); err != nil {
-			return "Error emptying the previous certificate directory: " + err.Error()
+			return "", "", "Error emptying the previous certificate directory: " + err.Error()
 		}
 	}
 	// For that limit too, the sites with the same e-mail share an account
@@ -2215,7 +2293,7 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 		args = append(args, "--"+job.adapter)
 	} else {
 		if err := os.MkdirAll(job.webroot, 0700); err != nil {
-			return "The folder for Certbot's challenge can't be made: " + err.Error()
+			return "", "", "The folder for Certbot's challenge can't be made: " + err.Error()
 		}
 		args = append(args, "--webroot", "--webroot-path", job.webroot)
 	}
@@ -2242,17 +2320,15 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 			os.RemoveAll(job.certDir + "/accounts")       // #nosec G104 -- best effort: Certbot's own error is the answer
 			os.RemoveAll(strings.TrimSuffix(shared, "/")) // #nosec G104 -- as above
 		}
-		return certbotFailure(timeoutCtx, limit, cmdOutput, err)
+		return "", "", certbotFailure(timeoutCtx, limit, cmdOutput, err)
 	}
 	copyACMEAccounts(job.certDir+"/accounts/", shared) // The account it made, for the next sites
 
 	archiveDir := job.certDir + "/archive/"
 	archiveEntries, err := os.ReadDir(archiveDir)
 	if err != nil {
-		return "Certificate directory unreadable when obtaining it: " + err.Error()
+		return "", "", "Certificate directory unreadable when obtaining it: " + err.Error()
 	}
-	var fullchainPath string
-	var privkeyPath string
 	for _, archiveEntry := range archiveEntries {
 		entryDir := archiveDir + archiveEntry.Name() + "/"
 		certSubEntries, err := os.ReadDir(entryDir)
@@ -2268,18 +2344,18 @@ func runCertbot(timeoutCtx context.Context, job certbotJob) interface{} {
 			if len(fileName) > 10 && time.Since(fileInfo.ModTime()) < certbotFilesMaxAge {
 				switch fileName[:4] {
 				case "full":
-					fullchainPath = entryDir + fileName
+					chainPath = entryDir + fileName
 				case "priv":
-					privkeyPath = entryDir + fileName
+					keyPath = entryDir + fileName
 				}
 			}
 		}
 		break // There is only one: the archive was emptied above
 	}
-	if fullchainPath == "" || privkeyPath == "" {
-		return "Certificate files missing when obtaining it"
+	if chainPath == "" || keyPath == "" {
+		return "", "", "Certificate files missing when obtaining it"
 	}
-	return installCertificate(fullchainPath, privkeyPath, job.destDir)
+	return chainPath, keyPath, ""
 }
 
 // Variable for the tests
@@ -2307,16 +2383,26 @@ func moveFile(from string, to string) error {
 // comes back: no handshake can use a pair that doesn't match. If Turbo stops between those two renames, the next start
 // finishes it (finishInstallation). It returns true, or why it failed.
 func installCertificate(chainPath string, keyPath string, dir string) interface{} {
+	return placeCertificate(dir, func(newChain string) error { return moveFile(chainPath, newChain) }, func(newKey string) error { return moveFile(keyPath, newKey) })
+}
+
+// installCertificateContent is installCertificate for a chain and a key that the administrator process read.
+func installCertificateContent(chain []byte, key []byte, dir string) interface{} {
+	return placeCertificate(dir, func(newChain string) error { return writeFileAtomic(newChain, chain) }, func(newKey string) error { return writeFileAtomic(newKey, key) })
+}
+
+// placeCertificate is installCertificate with what puts each of the new files next to its place.
+func placeCertificate(dir string, putChain func(path string) error, putKey func(path string) error) interface{} {
 	chain, key := dir+certFileName, dir+keyFileName
 	newChain, newKey := chain+".new", key+".new"
 	discard := func() {
 		os.Remove(newChain) // #nosec G104 -- best effort: what failed is what the caller reports
 		os.Remove(newKey)   // #nosec G104 -- as above
 	}
-	if err := moveFile(chainPath, newChain); err != nil {
+	if err := putChain(newChain); err != nil {
 		return "'Fullchain' can't be moved when obtaining it: " + err.Error()
 	}
-	if err := moveFile(keyPath, newKey); err != nil {
+	if err := putKey(newKey); err != nil {
 		discard()
 		return "'Privkey' can't be moved when obtaining it: " + err.Error()
 	}
@@ -2384,7 +2470,7 @@ const acmeAccountsDirName = "_acme-accounts"
 // acmeAccountsDir is the folder of the ACME accounts of an e-mail, which Certbot registers with them.
 func acmeAccountsDir(email string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(email)))
-	return sitesDir.Get() + putSlash(certificatesDirName) + acmeAccountsDirName + "/" + hex.EncodeToString(sum[:8]) + "/"
+	return certificatesFolder() + acmeAccountsDirName + "/" + hex.EncodeToString(sum[:8]) + "/"
 }
 
 // copyACMEAccounts copies the accounts of from for each ACME server that to has none for, each put in place whole:

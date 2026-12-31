@@ -245,7 +245,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return false, away
 		}
 
-		certificatesDir := sitesDir.Get() + putSlash(certificatesDirName)
+		certificatesDir := certificatesFolder()
 		fileInfo, statErr := diskStat(certificatesDir)
 		if statErr != nil || !fileInfo.IsDir() {
 			slog.Info("Creating the certificates directory", "directory", certificatesDir)

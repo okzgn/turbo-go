@@ -267,3 +267,50 @@ func (g *turboCGIGroup) release(cmd *exec.Cmd) {
 	syscall.CloseHandle(g.job)
 	g.job = 0
 }
+
+// turboTakenProcess is a TurboProcess that something else than TurboStartProgram started.
+type turboTakenProcess struct {
+	path    string
+	process syscall.Handle
+	group   turboCGIGroup
+	worker  bool
+	exited  chan struct{}
+}
+
+// TurboTakeProcess is TurboStartProgram for a process that was started suspended, as one with another account, which Go
+// can't start: it puts it in its Job Object and lets it run. The handle is its own from then on. Without a Job Object the
+// process is ended: this one doesn't have it as a child, and couldn't end what it starts. turbo:P17
+func TurboTakeProcess(process syscall.Handle, path string, worker bool) (TurboProcess, error) {
+	job, step, err := turboNewJob(uintptr(process))
+	if err == nil {
+		if err = turboResume(uintptr(process)); err != nil {
+			step = "NtResumeProcess"
+			syscall.CloseHandle(job)
+		}
+	}
+	if err != nil {
+		syscall.TerminateProcess(process, 1)
+		syscall.CloseHandle(process)
+		return nil, fmt.Errorf("a program was ended before it ran, as it couldn't go in a Job Object (%s): %w", step, err)
+	}
+	taken := &turboTakenProcess{path: path, process: process, worker: worker, exited: make(chan struct{})}
+	taken.group.job = job
+	go func() {
+		syscall.WaitForSingleObject(process, syscall.INFINITE)
+		close(taken.exited)
+	}()
+	return taken, nil
+}
+
+func (p *turboTakenProcess) Exited() <-chan struct{} { return p.exited }
+
+func (p *turboTakenProcess) Kill() { p.group.kill() }
+
+func (p *turboTakenProcess) Release() {
+	<-p.exited
+	if p.worker {
+		p.group.kill()
+	}
+	p.group.release(&exec.Cmd{Path: p.path})
+	syscall.CloseHandle(p.process)
+}

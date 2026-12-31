@@ -15,6 +15,7 @@ They need only the Go of `go.mod`: no network, no ports of the system and no Cer
 - **Benchmarks:** `go test -run '^$' -bench ResolveRequest -benchtime 2s ./server`.
 - **PHP and Lua:** the tests with a real PHP run where `php-cgi` is installed, and those of `dx-lua` where `TURBO_DX_LUA` names it or it is in the `PATH`. Elsewhere they are skipped.
 - **As root, on Linux:** the tests of the two processes that Turbo then is, and of the users of the sites, are skipped without root: `sudo env "PATH=$PATH" go test -count=1 -run 'Root|BothProcesses|InheritedCapabilities|Giv(e|ing)|SitesAreIsolated|WithUsers|FromAScript|ScriptsEnd|AccountsOfSites|SiteAccount' ./server`. They make accounts only in a private copy of `/etc`.
+- **As administrator, on Windows:** the tests of its two processes, of the users of the sites and of the service make accounts, rights and a service in the machine, and delete them. They are skipped unless you set `TURBO_TEST_ADMINISTRATOR=1` in a console opened with "Run as administrator": `go test -count=1 -run Administrator ./server`. The others start Turbo without those rights, also from such a console.
 - **On Windows,** if you set `TOOLS_BIN` (the folder of the helper tools that the tests build), use a short path: Turbo refuses programs with a path of more than 128 bytes.
 
 What the panel's pages do in a browser, and Certbot against a real authority, are checked by hand.

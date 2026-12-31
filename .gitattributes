@@ -5,5 +5,7 @@
 *.sh text eol=lf
 
 # Embedded in the binary: the same wherever it is built
+*.syso binary
+turbo.windows.manifest text eol=lf
 server/turbo.dev/**/*.html text eol=lf
 server/turbo.dev/**/*.css text eol=lf
