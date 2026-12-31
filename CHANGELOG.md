@@ -5,11 +5,11 @@
 - **To upgrade:** back up the sites folder, `turbo.config` included, and read "Upgrading" of every version newer than yours, from the oldest to the newest. Then stop Turbo, replace the binary, start it and read its log. `dx-lua` is built and replaced apart, if you use it.
 - **To go back:** put the previous binary back. "Upgrading" of v2.4, and of each version since v2.5, says what else it needs.
 - **`turbo.config`** has had the same format since v2.4. An older one is converted, and the first save from the panel keeps the original as `turbo.config.v1.bak`, which going back to v2.3 needs.
-- **Binaries:** v2.5.2 was the first release with binaries after v2.3.rc3; the versions between them are commits of `main`. The published ones are static and built with the latest patch of Go 1.27: check the download with `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
+- **Binaries:** v2.5.2 was the first release with binaries after v2.3.rc3; the versions between them are commits of `main`, and v2.5.4 and v2.5.5 are tags without binaries. The published ones are static and built with the latest patch of Go 1.27: check the download with `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
 ## v2.5.6
 
-Not published yet. It fixes what a review of v2.5.5 found; among it, that nothing said that a certificate wasn't being renewed until it had expired.
+It fixes what a review of v2.5.5 found; among it, that nothing said that a certificate wasn't being renewed until it had expired.
 
 ### Upgrading
 

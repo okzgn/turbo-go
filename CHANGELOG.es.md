@@ -5,11 +5,11 @@
 - **Para actualizar:** haga una copia de la carpeta de sitios, incluido `turbo.config`, y lea "Al actualizar" de cada versión posterior a la suya, de la más antigua a la más nueva. Después pare Turbo, sustituya el binario, arránquelo y lea su log. `dx-lua`, si lo usa, se compila y se sustituye aparte.
 - **Para volver atrás:** ponga de nuevo el binario anterior. "Al actualizar" de v2.4, y de cada versión desde v2.5, dice qué más hace falta.
 - **`turbo.config`** tiene el mismo formato desde v2.4. Uno anterior se convierte, y el primer guardado desde el panel conserva el original como `turbo.config.v1.bak`, que hace falta para volver a v2.3.
-- **Binarios:** v2.5.2 fue la primera versión publicada con binarios después de v2.3.rc3; las intermedias son commits de `main`. Los publicados son estáticos y se compilan con el último parche de Go 1.27: compruebe la descarga con `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
+- **Binarios:** v2.5.2 fue la primera versión publicada con binarios después de v2.3.rc3; las intermedias son commits de `main`, y v2.5.4 y v2.5.5 son etiquetas sin binarios. Los publicados son estáticos y se compilan con el último parche de Go 1.27: compruebe la descarga con `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
 ## v2.5.6
 
-Aún no publicada. Corrige lo que encontró una revisión de v2.5.5; entre ello, que nada decía que un certificado no se estaba renovando hasta que caducaba.
+Corrige lo que encontró una revisión de v2.5.5; entre ello, que nada decía que un certificado no se estaba renovando hasta que caducaba.
 
 ### Al actualizar
 
