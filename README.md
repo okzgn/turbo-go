@@ -159,7 +159,7 @@ The scripts' errors go to Turbo's messages, with lines cut at 4 KiB. To keep all
 
 ## Commercial Version
 
-The commercial license adds integrated issuance of SSL certificates, smarter rate limiting and routing, and an updated `customNetHttp`. Contact: https://okzgn.com/#contact or https://okzgn.github.io/#contact
+The commercial license adds integrated issuance of SSL certificates and smarter rate limiting and routing. Contact: https://okzgn.com/#contact or https://okzgn.github.io/#contact
 
 ## Contributing
 

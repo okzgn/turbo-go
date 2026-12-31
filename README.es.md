@@ -159,7 +159,7 @@ Los errores de los scripts van a los mensajes de Turbo, con las líneas cortadas
 
 ## Versión Comercial
 
-La licencia comercial añade la emisión integrada de certificados SSL, límites de frecuencia y enrutamiento más inteligentes y un `customNetHttp` actualizado. Contacto: https://okzgn.com/#contact o https://okzgn.github.io/#contact
+La licencia comercial añade la emisión integrada de certificados SSL y límites de frecuencia y enrutamiento más inteligentes. Contacto: https://okzgn.com/#contact o https://okzgn.github.io/#contact
 
 ## Contribuir
 

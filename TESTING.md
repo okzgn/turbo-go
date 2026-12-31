@@ -3,20 +3,27 @@
 ## Running the Tests
 
 ```bash
-go test -count=1 ./...
+go test -count=1 -timeout 30m ./...
 ```
 
-They take some seven minutes and need only the Go of `go.mod`: no network, no ports of the system and no Certbot.
+They need only the Go of `go.mod`: no network, no ports of the system and no Certbot.
 
 - **Some of them:** `go test -count=1 -run 'Certificate' ./server`.
-- **Race detector:** `go test -race -count=1 -timeout 60m ./...`, some 15 minutes. It needs cgo and a C compiler: use Linux or WSL.
-- **Random order:** `go test -count=1 -shuffle=on ./...`. No test may depend on another.
+- **Race detector:** `go test -race -count=1 -timeout 60m ./...`, some three times longer. It needs cgo and a C compiler: use Linux or WSL.
+- **Random order:** `go test -count=1 -shuffle=on -timeout 30m ./...`. No test may depend on another.
 - **Fuzzing:** `go test -run '^$' -fuzz '^FuzzHost$' -fuzztime 1m ./server`, one target at a time. The seeds run in every test run.
 - **Benchmarks:** `go test -run '^$' -bench ResolveRequest -benchtime 2s ./server`.
 - **PHP and Lua:** the tests with a real PHP run where `php-cgi` is installed, and those of `dx-lua` where `TURBO_DX_LUA` names it or it is in the `PATH`. Elsewhere they are skipped.
 - **On Windows,** if you set `TOOLS_BIN` (the folder of the helper tools that the tests build), use a short path: Turbo refuses programs with a path of more than 128 bytes.
 
 What the panel's pages do in a browser, and Certbot against a real authority, are checked by hand.
+
+### How Long They Take
+
+It depends on the machine, its system and what else it is doing: from 7 to 10 minutes in the continuous integration, and some 15 on a Windows PC in use, measuring the coverage. With the race detector, some 27 minutes in the continuous integration. Nearly all of it is the package `server`, whose tests run one after another.
+
+- **Keep `-timeout`:** without it, Go ends a package at 10 minutes with `panic: test timed out`, which on a slow machine isn't a failure of Turbo. Raise it if yours needs more.
+- **Leave the machine idle:** some tests measure times, and `TestP06_Throughput` can fail on a busy one. Run by itself what failed before looking for a bug.
 
 ## Writing a Test
 
@@ -43,7 +50,7 @@ staticcheck ./...                            # no warnings outside customNetHttp
 govulncheck ./...
 gosec . ./server ./internal/expr
 go run ./customNetHttp/regenerate -check     # customNetHttp is Go plus the patches
-go test -count=1 ./...                       # on Windows and on Linux
+go test -count=1 -timeout 30m ./...          # on Windows and on Linux
 go test -race -count=1 -timeout 60m ./...    # on Linux
 for d in server internal/expr; do for f in $(grep -ho '^func Fuzz[A-Za-z0-9_]*' $d/*_test.go | cut -c6-); do go test -run '^$' -fuzz "^$f\$" -fuzztime 1m ./$d; done; done
 (cd dx && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked --release)
