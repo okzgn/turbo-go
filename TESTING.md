@@ -13,6 +13,7 @@ They need only the Go of `go.mod`: no network, no ports of the system and no Cer
 - **Random order:** `go test -count=1 -shuffle=on -timeout 30m ./...`. No test may depend on another.
 - **Fuzzing:** `go test -run '^$' -fuzz '^FuzzHost$' -fuzztime 1m ./server`, one target at a time. The seeds run in every test run.
 - **Benchmarks:** `go test -run '^$' -bench ResolveRequest -benchtime 2s ./server`.
+- **Proxies:** `go test -count=1 -run 'Proxy' ./server`, with backends of the tests on `127.0.0.1`.
 - **PHP and Lua:** the tests with a real PHP run where `php-cgi` is installed, and those of `dx-lua` where `TURBO_DX_LUA` names it or it is in the `PATH`. Elsewhere they are skipped.
 - **As root, on Linux:** the tests of the two processes that Turbo then is, and of the users of the sites, are skipped without root: `sudo env "PATH=$PATH" go test -count=1 -run 'Root|BothProcesses|InheritedCapabilities|Giv(e|ing)|SitesAreIsolated|WithUsers|FromAScript|ScriptsEnd|AccountsOfSites|SiteAccount' ./server`. They make accounts only in a private copy of `/etc`.
 - **As administrator, on Windows:** the tests of its two processes, of the users of the sites and of the service make accounts, rights and a service in the machine, and delete them. They are skipped unless you set `TURBO_TEST_ADMINISTRATOR=1` in a console opened with "Run as administrator": `go test -count=1 -run Administrator ./server`. The others start Turbo without those rights, also from such a console.

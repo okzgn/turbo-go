@@ -43,9 +43,9 @@ The token is never read from the URL.
 
 | Parameter | Actions |
 |---|---|
-| `c` | `addMIME`, `addHeader`, `addPreprocessor`, and `addRewrite` if its target is `http://…`, `https://…` or an expression |
+| `c` | `addMIME`, `addHeader`, `addPreprocessor`, and `addRewrite` if its target is `http://…`, `https://…`, a proxy or an expression, or its source is [in the endpoint of a proxy](#proxies) |
 | `b` | Every `set<KEY>`, `closeSessions`, `delSite`, `delMIME`, `delHeader`, `delPreprocessor`, `addDenied`, `addHttpCodeResponse`, `delHttpCodeResponse`, `addCharsReplace`, `delCharsReplace`, `hardUpload`, `cfgU`, `cfgK`, `cfgD`; `cfgC`, `cfgPC` and `cfgS` with `a=0` |
-| `b`, in some cases | `cfgE` that removes a saved e-mail; `cfgA`, `cfgC` and `cfgPC` with another adapter than the saved one |
+| `b`, in some cases | `cfgE` that removes a saved e-mail; `cfgA`, `cfgC` and `cfgPC` with another adapter than the saved one; `delRewrite` of a proxy, or [in its endpoint](#proxies) |
 
 The rest only needs the session.
 
@@ -170,7 +170,7 @@ They return the configuration in use as JSON, and only need the session.
   "#": { "0": { "f": "OKZGN Turbo\\n{TURBO_RESPONSE_CODE}" }, "404": "Page not found: {TURBO_RESPONSE_CODE}" },
   ".": { "M": "/home/server/", "PA": "", "RT": "5s", "RHT": "1s", "WT": "10s", "WFT": "0s", "IT": "2s",
          "MUB": "1000", "MHB": "5000", "MBB": "1048576", "CIL": "10000", "CIS": "1000", "CII": "100",
-         "CGL": "0", "CGP": "0", "PCC": false, "ISO": "1", "DEF": "0" }
+         "CGL": "0", "CGP": "0", "BT": "1m0s", "BR": "1024", "PCC": false, "ISO": "1", "DEF": "0" }
 }
 ```
 
@@ -235,7 +235,7 @@ An entry that can't be deleted comes as `{"f": <value>}`.
 
 | Key | Content |
 |---|---|
-| `=` | Rewrites: source and target |
+| `=` | Rewrites and [proxies](#proxies): source and target |
 | `$` | MIME types, by extension |
 | `.` | Headers |
 | `?` | Preprocessors, by extension |
@@ -274,6 +274,8 @@ A letter such as `ñ` counts as 2 bytes. If `TURBO_USER` or `TURBO_PASSWORD` is 
 | `setWT` | `10s` | `0s` (no limit), or 100 ms to 30 min | The time of a response, and of a script |
 | `setWFT` | `0s` (uses `WT`) | `0s`, or 100 ms to 24 h | The time to send a file, for large downloads |
 | `setIT` | `2s` | `0s` (uses `RT`), or 100 ms to 5 min | The time that an idle connection is kept |
+| `setBT` | `1m` | `0s` (no limit), or 1 s to 24 h | How long a request of a [proxy](#proxies) may go without a byte in either direction |
+| `setBR` | 1024 | 16 to 10,000 | The [requests at a time to each backend](#requests-to-a-backend) of a proxy |
 
 - Times are written with their unit: `500ms`, `10s`, `5m`.
 - `CIS`/`CII` and `RT`/`RHT` depend on each other: a change of either that breaks the condition gets 400.
@@ -293,6 +295,12 @@ A letter such as `ñ` counts as 2 bytes. If `TURBO_USER` or `TURBO_PASSWORD` is 
 - A request that gets no turn within 2 seconds gets 503 with `Retry-After: 2`. Turns are given in order of arrival, but while others wait a client may hold a quarter of them, and an IPv6 /48 half.
 - A CGI gives its turn back when it ends, not when its client has received the answer, which waits in memory and in temporary files. If they, or the client's share of them, are full, the CGI waits for its client with its turn. A client may have a quarter of the turns like that (a /48, half): beyond, the response is cut.
 - The bodies of the requests wait there too: one that doesn't fit gets 503 with `Retry-After: 2`. A client may take a quarter of the space, and a /48 half.
+
+#### Requests to a Backend
+
+- A backend is a host and a port, whatever the proxies and the sites that lead to it. A client may hold a quarter of `BR`, and an IPv6 /48 half.
+- One more waits up to 2 seconds for its place, in order of arrival, and then gets 503 with `Retry-After: 2`. So does, at once, one that finds 1,024 waiting for the same backend, 256 of its client or 512 of its /48.
+- A WebSocket and an open answer (events, a long wait) hold their place until they end: raise `BR` if many visitors keep one open.
 
 #### The Sites Directory (`setM`)
 
@@ -331,7 +339,7 @@ It writes `turbo.config`, with a hash of the password, never the password. Answe
   "example.com": {
     "": {
       "!": { "S": "1", "E": "me%40example.com", "D": "uploads" },
-      "=": { "/old/": "/new/{REWRITE_COMPLEMENT}" },
+      "=": { "/old/": "/new/{REWRITE_COMPLEMENT}", "/api/": "proxy>http://127.0.0.1:3000" },
       "$": { "webmanifest": "application/manifest+json" },
       ".": { "Cache-Control": "=EXT in ['css', 'js'] ? 'max-age=31536000' : 'no-cache'" },
       "?": { "php": "/usr/bin/php-cgi", "lua": "dx>/opt/turbo-dx/dx-lua" },
@@ -376,7 +384,7 @@ Every action takes the site in `s` and the subdomain in `d`, empty for the site 
 |---|---|---|---|
 | `addSite` (only `s`) | | | `"Site added"`; `"Site already exists."` |
 | `addSubdomain` | | | `"Subdomain added"`; `"Subdomain already exists"` |
-| `addRewrite` | [Source](#rewrites) (`/old`) | Target (`/new`, `https://…`), or an expression (`=…`, [§6.3]) | `"Rewrite created"`, `"Rewrite changed"`; `"Rewrite unchanged"`, `"Invalid relative address"`, `"Relative address too long"`, `"Invalid rewrite"`, `"Rewrite too long"` |
+| `addRewrite` | [Source](#rewrites) (`/old`) | Target (`/new`, `https://…`), a [proxy](#proxies) (`proxy>http://…`), or an expression (`=…`, [§6.3]) | `"Rewrite created"`, `"Rewrite changed"`; `"Rewrite unchanged"`, `"Invalid relative address"`, `"Relative address too long"`, `"Invalid rewrite"`, `"Rewrite too long"`. Of a proxy, `"Proxy created"`, `"Proxy changed"`; `"Proxy unchanged"`, or the reason |
 | `addMIME` | [Extension](#mime-types-and-headers) (`png`) | Type, 4 to 128 bytes (`image/png`) | `"MIME created"`, `"MIME changed"`; `"MIME unchanged"`, `"Invalid MIME"`, `"MIME too long or too short"`, `"Invalid extension"`, `"Extension too long"` |
 | `addHeader` | Name, 1 to 48 bytes: letters, digits, `-`, `.` | Value, 1 to 512 bytes, or an expression ([§6.3]) | `"Header created"`, `"Header changed"`; `"Header unchanged"`, `"Header reserved"`, `"Invalid header"`, `"Header too long or too short"`, `"Content too long or too short"` |
 | `addPreprocessor` | Extension (`php`) | [Program](#preprocessors) (`/usr/bin/php-cgi`), or `dx>` and a worker ([§6.4]) | `"Preprocessor added"`, `"Preprocessor modified"`; `"Preprocessor unchanged"`, `"Preprocessor not found"`, `"Invalid preprocessor"` (a folder), `"Invalid preprocessor protocol."`, `"Preprocessor path too long or too short"` |
@@ -445,6 +453,60 @@ Each value is encoded for where it goes: in the path and the fragment, each segm
 
 **The parameters of a target's query win** over the request's in a script: `/x` → `/app.cgi?role=user`, asked for as `/x?role=admin&z=1`, gives it `z=1&role=user` in `QUERY_STRING` and `/x?z=1` in `REQUEST_URI`. Other spellings that PHP takes for the same name (`user.role` for `user_role`, `role[]` for `role`) are taken out too. The script gets 1000 parameters at most, the target's always among them: don't lower PHP's `max_input_vars` below that.
 
+#### Proxies
+
+A proxy is a rewrite whose answer Turbo asks another server for, the **backend**: a program of the same machine, or a server of another one. The visitor only sees the site.
+
+In the panel they are under **Add proxy**, apart from the rewrites, and their target is only the address: `http://127.0.0.1:3000`. In `turbo.config` and in `addRewrite`, which have both in the same list, `proxy>` before the target says that it is a proxy and not a redirection: `"/api/": "proxy>http://127.0.0.1:3000"`.
+
+**The endpoint** is the [source](#rewrites) of a rewrite: `/api/` takes `/api` and everything inside, for every method, and `/`, the whole site. A longer source wins, so `/api/private/` → `/404.html` covers a part of the backend, and a rewrite to a page of the site leaves it out of a proxy of `/`. As that is what closes it, adding or deleting any rewrite in the endpoint of a proxy, or inside it, needs the current password ([§1.2]).
+
+**The target** starts with `http://` or `https://` and has a host, without a user or a password, and maybe a port:
+
+| Endpoint | Target | Request | The backend is asked for |
+|---|---|---|---|
+| `/api/` | `http://127.0.0.1:3000` | `/api/users?x=1` | `/api/users?x=1`, as it was written |
+| `/api/` | `http://127.0.0.1:3000/{REWRITE_COMPLEMENT}` | `/api/users?x=1` | `/users?x=1` |
+| `/api/` | `http://127.0.0.1:3000/v2/{REWRITE_COMPLEMENT}?key=7` | `/api/users?x=1&key=1` | `/v2/users?key=7&x=1` |
+| `/api/` | `http://127.0.0.1:3000/` | `/api/users?x=1` | `/`, always: the log warns of it |
+
+- The keywords may go in the path and in the query, never in the host. The parameters of the target win, as in a script.
+- **An expression** ([§6.3]) can choose the backend, or who gets in: `proxy>=IP == '203.0.113.7' ? 'http://127.0.0.1:3000' : ''`. The host is always written in it.
+- A request that goes above its folder (`..`), or has a `\` or `%00`, gets 404. One with `%2F` arrives as it was written, or gets 404 if the target has a path.
+- With HTTPS, the certificate of the backend has to be valid for its name, by the authorities that the system trusts.
+
+**The `Host` that the backend gets** depends on how its address is written:
+
+| The host of the target | `Host` | For |
+|---|---|---|
+| An IP address, `localhost` or a name without dots (`app`) | The one that the visitor asked for, with its port | Programs of yours, which make their links with it |
+| A domain (`api.example.net`) | The domain, with the port of the target | Services that choose the site by it |
+
+`X-Forwarded-Host` always has the visitor's. To send the visitor's to a server that has a domain, write its IP address, or a name without dots that leads to it in the `hosts` file of the machine. Under a wildcard, the visitor chooses the subdomain of that `Host`.
+
+**What else the backend gets:**
+
+- `X-Forwarded-For` with the IP of the client, and `X-Forwarded-Proto` with `http` or `https`. Those that a client sends are dropped, with `Forwarded`, `X-Real-IP` and every header with `_` in its name; those of another proxy in front, on the same machine, are kept, with the address of that proxy added.
+- The other headers and the body, as they come and while they come, up to `MBB`. The panel's session cookies and the header `ok` never go out.
+- HTTP/1.1 always, whatever the visitor uses.
+
+**Its answer** goes out as it comes, whole, with its status, also if it is an error. The [headers of the site](#mime-types-and-headers) replace those of the same name. `Server` is Turbo's. Neither the MIME types, the indexes, the error pages nor the precompressed files of the site apply. Events (`text/event-stream`) and **WebSockets** work, these over HTTP/1.1, which browsers use for them.
+
+**Its time** isn't limited by `WT` nor `WFT`, but by [`BT`](#5-general-configuration-api-setkey): how long it may go without a byte in either direction. A program that is silent for longer has to send something now and then: a WebSocket, a ping. The body of the request has to arrive within `RT`, as that of a script: raise it, with `MBB`, for large uploads.
+
+| When | The visitor gets |
+|---|---|
+| Their body is malformed or doesn't arrive within `RT`, or passes `MBB` | 400, or 413 |
+| The backend isn't there, its certificate isn't valid or it breaks the protocol | 502 |
+| It is silent for `BT` before its answer | 504 |
+| It has its [`BR`](#requests-to-a-backend) requests | 503 with `Retry-After: 2` |
+| The backend is Turbo itself, directly or through another server | 508 |
+| It ends halfway, or is silent for `BT` then | What came, and the connection is cut |
+
+The page of those errors is the one of [§7.2], without the reason, which is in the log once a minute at most. The limits of each client, the denied IPs, HTTPS and the log of visits are those of the rest of the site.
+
+**Close the port of the backend** to the network: whoever reaches it without Turbo skips the limits, the denied IPs and what a rewrite covers, and can write `X-Forwarded-For`. The best is that it only listens on `127.0.0.1`.
+
 #### MIME Types and Headers
 
 - **An extension** is what follows the last dot of the name: `php`, not `blade.php`. It has 12 bytes at most: letters, digits and `-`, in any case. An empty one is that of the files without an extension.
@@ -484,7 +546,7 @@ The program runs the files of an extension: `cgi>`, the default, starts it for e
 | Endpoint | `a` | `b` | Answers: 200, and 400 |
 |---|---|---|---|
 | `delSite` | | Password | `"Site deleted"`, `"Subdomain deleted"`; `"Site not found"`, `"Subdomain not found"` |
-| `delRewrite` | Source | | `"Rewrite deleted"`; `"Rewrite not found"` |
+| `delRewrite` | Source | Password, if it is a proxy or in the endpoint of one | `"Rewrite deleted"`, `"Proxy deleted"`; `"Rewrite not found"` |
 | `delMIME` | Extension | Password | `"MIME deleted"`; `"MIME not found"` |
 | `delHeader` | Name, in any case | Password | `"Header deleted"`; `"Header not found"` |
 | `delPreprocessor` | Extension. Its files are then served as text, with their source | Password | `"Preprocessor deleted"`; `"Preprocessor not found"` |
@@ -506,7 +568,7 @@ It is away while the sites directory isn't there or can't be listed, or while an
 
 ### 6.3. Expressions in Headers and Rewrites
 
-The value of a header and the target of a rewrite can be computed for each request. A value that starts with `=` is an expression, also in `turbo.config`; the panel adds the `=` by itself. A fixed header that starts with `=` is written `='=text'`.
+The value of a header and the target of a rewrite or a [proxy](#proxies) can be computed for each request. A value that starts with `=` is an expression, also in `turbo.config`; the panel adds the `=` by itself. That of a proxy goes after its mark: `proxy>=…`. A fixed header that starts with `=` is written `='=text'`.
 
 ```text
 Cache-Control                 =EXT in ['css', 'js'] ? 'public, max-age=31536000' : 'no-cache'
@@ -562,13 +624,14 @@ In a header, `DIR`, `FILE`, `EXT` and `PATH` are those of the file served, after
 - **A header** can't carry what the client sends as it came (`HEADER`, `QUERY`, `COOKIE`, `FIRST_REQUEST`, `FIRST_QUERY`, `DIR`, `FILE`, `EXT`, `PATH`, `REWRITE_COMPLEMENT`, `METHOD`): it goes through `oneOf`, `token`, `quoted` or `urlencode`. A condition may read anything.
 - **`Refresh`, `Location` and `Content-Location`**, which a browser follows, can't carry `SUBDOMAIN` nor `FIRST_SUBDOMAIN` either, unless through `oneOf`: redirect with a rewrite. In other headers that name an origin (`Access-Control-Allow-Origin`, `Content-Security-Policy`, `Link`), write a `.` and a domain of yours after them.
 - **A target** starts with a text of the expression: `/…`, `http://…` or `https://…`. It follows the rules of a [target written as a text](#rewrites), also those of the host of a redirection, which may be chosen with `oneOf`. What it gives for the request says whether it is a domain alone.
+- **The target of a proxy** may be an address, `http://…` or `https://…`, a path of the site or `''`, one for each case. The host of the address, with its port, is written in the expression or chosen with `oneOf`: no variable can be in it.
 - The log warns if a value that may give nothing would leave `//` or `..` in a target: `'/' + EXT + '/x'`, or `/{EXT}/x` as a text.
 
 **The result:**
 
-- `''` sends no header, or doesn't apply the rewrite.
+- `''` sends no header, or doesn't apply the rewrite or the proxy.
 - The headers that an expression reads, and `Cookie` if it reads one, are added to `Vary`.
-- If it fails for a request, the answer is 500, before the script runs, and the log says why. One of `turbo.config` that doesn't compile answers 500 until it is fixed: in the whole site if it is a header, in the paths of the source if it is a rewrite.
+- If it fails for a request, the answer is 500, before the script runs, and the log says why. One of `turbo.config` that doesn't compile answers 500 until it is fixed: in the whole site if it is a header, in the paths of the source if it is a rewrite or a proxy.
 
 | Limit | Value |
 |---|---|
@@ -822,8 +885,10 @@ The body of a 200 or a 400 is a message to show to the user, except in the queri
 | `414`, `431` | The URI passes `MUB`, or the headers `MHB` ([§5]) |
 | `429` | The client passed its limits ([§5]) or is denied ([§7.1]), or there were too many failed logins ([§3.1]) or passwords ([§1.2]) |
 | `500` | An unexpected error; in a site, a preprocessor or an expression that fails, or a script that isn't run as the sites have no users ([§8.5]) |
-| `503` | The server passed `CGL`, a password couldn't be checked in time, or a script got no turn or no room for its body ([§5]). In a site, also while it is being deleted, if its file is there and can't be read (the log says which), or in a script while the permissions of the site are set |
-| `504` | A script took longer than `WT` |
+| `502` | In a site, the backend of a [proxy](#proxies) can't be reached or doesn't answer as it should |
+| `503` | The server passed `CGL`, a password couldn't be checked in time, a script got no turn or no room for its body, or a backend has all the requests that `BR` allows ([§5]). In a site, also while it is being deleted, if its file is there and can't be read (the log says which), or in a script while the permissions of the site are set |
+| `504` | A script took longer than `WT`, or a backend was silent for `BT` |
+| `508` | The backend of a proxy is Turbo itself |
 
 ---
 

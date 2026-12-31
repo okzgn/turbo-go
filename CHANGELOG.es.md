@@ -7,6 +7,37 @@
 - **`turbo.config`** tiene el mismo formato desde v2.4. Uno anterior se convierte, y el primer guardado desde el panel conserva el original como `turbo.config.v1.bak`, que hace falta para volver a v2.3.
 - **Binarios:** v2.5.2 fue la primera versión publicada con binarios después de v2.3.rc3; las intermedias son commits de `main`, y v2.5.4 y v2.5.5 son etiquetas sin binarios. Los publicados son estáticos y se compilan con el último parche de Go 1.27: compruebe la descarga con `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
+## v2.7
+
+Proxies inversos: a cualquier ruta de un sitio puede responder otro servidor o un puerto interno, que el visitante no ve.
+
+### Al actualizar
+
+- Sustituya el binario. `turbo.config` no cambia, y nada más lo hace si no añade ningún proxy.
+- Cierre a la red el puerto de cada backend, o haga que solo escuche en `127.0.0.1`.
+
+**API y `turbo.config`**
+
+- `addRewrite` acepta `proxy>http://…`, y `proxy>=…` con una expresión. Están en la misma lista, `=`: un cliente que la lee puede encontrarlos ([API](API_SPECIFICATION.es.md#proxies)).
+- Añadir o borrar una reescritura en el endpoint de un proxy, o dentro de él, pide la contraseña actual. `delRewrite` la recibe en `b`.
+- `.` tiene dos ajustes más, `BT` y `BR`.
+
+**Para volver a v2.6**
+
+- Ponga de nuevo el binario. v2.6 descarta los proxies, `BT` y `BR` con un aviso en el log, y los pierde cuando guarda: conserve una copia de `turbo.config`. A las rutas que tomaba un proxy responden otra vez los archivos del sitio.
+
+### Novedades
+
+- Panel: **Add proxy**, en cada sitio y subdominio, con una dirección o una expresión (`addRewrite`).
+- Lo que pasa se envía según llega, sin esperar al resto, con WebSockets y eventos (`text/event-stream`).
+- El backend recibe el `Host` que pidió el visitante si está escrito por su IP, `localhost` o un nombre sin puntos, y el suyo si es un dominio.
+- Panel: **Silence of a proxy** (`BT`, un minuto) y **Concurrent requests to a backend** (`BR`, 1024, de las que un cliente puede ocupar una cuarta parte).
+- Un proxy que lleva de vuelta a Turbo responde 508 en lugar de dar vueltas.
+
+### En el repositorio
+
+- `server/a.turbo.main.proxy.go` es todo lo que no es de las reescrituras. No añade dependencias ni toca `customNetHttp`.
+
 ## v2.6
 
 En Linux y Windows, los scripts de cada sitio se ejecutan con un usuario del sistema propio, que crea Turbo: no pueden leer otros sitios, `turbo.config` ni las claves de los certificados. Para eso, Turbo arranca como root o como administrador. Si no, **los scripts no se ejecutan**, salvo que usted lo permita.

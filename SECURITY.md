@@ -18,6 +18,12 @@ On Linux as root, and on Windows as administrator, the scripts of each site run 
 
 These aren't: what a site and the subdomains with its user do to each other, and what a script does with `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` or without privileges, where there is no isolation.
 
+## The proxies
+
+These are vulnerabilities: a visitor that makes Turbo ask for something to a host or a port that no proxy of the site names; one that gets through a proxy what a rewrite covers, or a path that isn't in its endpoint; one that makes the backend believe another IP in `X-Forwarded-For`; and a backend that gets the session of the panel.
+
+These aren't: what the backend does with the paths that it is given, and what can be done with its port when it is open to the network ([README](README.md#proxies)).
+
 ## The workers of the mode dx
 
 `dx-lua` isn't in the releases: a fix to `dx/` reaches your server when you build it and install it again ([dx/README.md](dx/README.md)). `dx-lua --version` gives its version and its commit, to compare with an advisory:

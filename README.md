@@ -17,6 +17,7 @@ A cross-platform HTTP web server with a real-time, visual management interface, 
 - **HTTPS:** certificates issued and renewed through Certbot; TLS 1.3, and TLS 1.2 only with modern ciphers; HTTP/2.
 - **Scripts:** a CGI for each request (PHP, with `php-cgi`), or a worker that Turbo keeps running, such as `dx-lua` for Lua in a sandbox ([mode dx](./API_SPECIFICATION.md#64-the-mode-dx-workers-that-turbo-keeps)).
 - **Isolation:** on Linux and Windows, the scripts of each site run with a system user of its own, which can't read other sites nor Turbo's settings ([users of the sites](#users-of-the-sites)).
+- **Reverse proxies:** each path of a site can be answered by another server or an internal port, with WebSockets and events ([proxies](#proxies)).
 - **Customization:** URI rewrites, headers (fixed or [computed for each request](./API_SPECIFICATION.md#63-expressions-in-headers-and-rewrites)), MIME types, indexes, error pages and precompressed files (`.br`, `.gz`).
 - **Protection:** limits of rate, size and time for the requests, denied IPs, and a limit of its own against HTTP/2 Rapid Reset (CVE-2023-44487).
 
@@ -153,6 +154,16 @@ On Linux as root, and on Windows as administrator, Turbo gives each site a syste
 - **Other programs** run as `php-cgi` does: without arguments, in the folder of the program, and with the script in `SCRIPT_FILENAME`. Interpreters that take the script as an argument (`python3`, `perl`) need a wrapper.
 - **What a CGI gets:** the headers with `_` in their name don't reach it, and the body arrives whole, with its `CONTENT_LENGTH`. After a rewrite, `QUERY_STRING` has the parameters of the target last.
 
+## Proxies
+
+**Add proxy**, in a site or a subdomain, takes an endpoint (`/api/`) and its backend (`http://127.0.0.1:3000`): Turbo asks it for what is under that path, and answers with what it gives. The visitor doesn't see it. [All the detail](./API_SPECIFICATION.md#proxies).
+
+- **The path** arrives whole (`/api/users`). To take the endpoint away (`/users`), end the backend with `/{REWRITE_COMPLEMENT}`.
+- **The whole site:** the endpoint `/`. With a rewrite of its own, a path goes back to the files of the site: `/static/` → `/static/{REWRITE_COMPLEMENT}`.
+- **The `Host`** is the visitor's if the backend is written by its IP, `localhost` or a name without dots, and its own if it is a domain.
+- **Close the backend's port** to the network, or make it listen only on `127.0.0.1`: without Turbo in front, nobody limits who gets in.
+- **It has to talk HTTP on a port:** a socket file (`unix:`) or a FastCGI (`php-fpm`) can't be a backend.
+
 ## Certificates
 
 Turbo uses the `fullchain.pem` and `privkey.pem` of each site's folder, issued by Certbot from the panel or put there by hand, and reads them again within 30 s of a change.
@@ -173,6 +184,7 @@ The scripts' errors go to Turbo's messages, with lines cut at 4 KiB. To keep all
 ## Known Limitations
 
 - **Behind a proxy**, every client has the proxy's address: limits, denied IPs, logs and failed logins count for all of them together. The proxy must send `X-Forwarded-For`, `Forwarded` or `X-Real-IP`, or on the same machine its clients pass for local ones, which may use the default password.
+- **A reverse proxy** talks HTTP/1.1 with its backend, tries only the one that it has, without sharing the requests among several nor keeping copies of the answers, and doesn't change the paths of the pages or of the cookies: a program under `/app/` has to know it.
 - **On Windows without administrator rights**, `turbo.config` and the keys get the permissions of their folder: restrict who can read it. In any case, uploads and deletions wait up to 10 s for the files in use of the site, and are refused after that.
 - **Volumes of Windows mounted on Linux** are recognized, and their special names refused, but not their 8.3 short names in a rewrite: keep what is private out of `@` instead of closing it with a rewrite.
 - **A site's `@` may be a symbolic link**, so whoever can write in the folder of a site can publish anything that Turbo can read. On Windows as administrator, such a site is served without scripts.

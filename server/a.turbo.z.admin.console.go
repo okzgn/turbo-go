@@ -1564,7 +1564,7 @@ var literalActions = map[string]bool{
 
 // actionPasswordParams are the parameters of the current password, taken as sent, of the actions whose other parameters
 // have their character replacements undone.
-var actionPasswordParams = map[string]string{"addMIME": "c", "addHeader": "c", "delMIME": "b", "delHeader": "b", "addRewrite": "c", "addDenied": "b"}
+var actionPasswordParams = map[string]string{"addMIME": "c", "addHeader": "c", "delMIME": "b", "delHeader": "b", "addRewrite": "c", "delRewrite": "b", "addDenied": "b"}
 
 // externalRewriteTarget reports whether the target of a rewrite may send the visitors to another address: "http://",
 // "https://" or an expression. It undoes the character replacements, as the validator does. Callers hold the global
@@ -1575,7 +1575,7 @@ func externalRewriteTarget(target string) bool {
 		return true
 	}
 	lower := strings.ToLower(target)
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, proxyMark)
 }
 
 // undoCharReplacements undoes the character replacements (API §2.1) in the parameters of a panel action, once, before
@@ -2879,11 +2879,13 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				if (apiPath == "Preprocessor" || apiPath == "MIME" || apiPath == "Header") && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "c") {
 					return true
 				}
-				// A rewrite to another address can send away the visitors of any site; one inside the site needs only
-				// the session.
+				// A rewrite to another address can send away the visitors of any site, and one in the endpoint of a
+				// proxy, or inside it, cuts them off from its backend; the others need only the session.
 				passwordChecked := apiPath != "Rewrite"
 				if apiPath == "Rewrite" {
-					withReadLock(func() { passwordChecked = externalRewriteTarget(request.Form["b"][0]) })
+					withReadLock(func() {
+						passwordChecked = externalRewriteTarget(request.Form["b"][0]) || proxyTakes(request.Form["s"][0], request.Form["d"][0], request.Form["a"][0])
+					})
 					if passwordChecked && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "c") {
 						return true
 					}
@@ -2912,9 +2914,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				}
 				entries := map[string]interface{}{request.Form["a"][0]: request.Form["b"][0]}
 				applied, message := action.lockedCheckLooking(look, func() (bool, string) {
-					// The character replacements may have changed since the password was asked for: judged again as the
-					// validator will read it.
-					if !passwordChecked && externalRewriteTarget(request.Form["b"][0]) {
+					// The character replacements, and the rewrite that is there, may have changed since the password was
+					// asked for: judged again as the validator will read them.
+					if !passwordChecked && (externalRewriteTarget(request.Form["b"][0]) || proxyTakes(request.Form["s"][0], request.Form["d"][0], request.Form["a"][0])) {
 						return false, msgMissingData + ": the current password (c)"
 					}
 					return subdomainContentCheckers[kind](true, entries, false, request.Form["s"][0], request.Form["d"][0])
@@ -3030,8 +3032,13 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			_, argumentParamExists := request.Form["a"]
 			if destinationParamExists && sourceParamExists && argumentParamExists {
 				// Without its preprocessor, the extension's files would be served as text, their source included. MIME
-				// types and headers need the password as when they are added
-				if (apiPath == "Preprocessor" || apiPath == "Header" || apiPath == "MIME") && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
+				// types, headers and proxies need the password as when they are added, and so does a rewrite inside the
+				// endpoint of a proxy, which may be what covers a part of its backend
+				passwordChecked := apiPath == "Preprocessor" || apiPath == "Header" || apiPath == "MIME"
+				if apiPath == "Rewrite" {
+					withReadLock(func() { passwordChecked = proxyTakes(request.Form["s"][0], request.Form["d"][0], request.Form["a"][0]) })
+				}
+				if passwordChecked && !dangerousActionPasswordOK(responseWriter, request, currentSession, request.Form, "b") {
 					return true
 				}
 				kind := "=" // The key of the deleter: rewrites
@@ -3051,6 +3058,9 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				applied, message := action.lockedCheck(func() (bool, string) {
 					if !siteExists(site, subdomain) {
 						return false, missingSiteMessage(subdomain)
+					}
+					if apiPath == "Rewrite" && !passwordChecked && proxyTakes(site, subdomain, request.Form["a"][0]) { // Since it was looked at
+						return false, msgMissingData + ": the current password (b)"
 					}
 					return subdomainContentDeleters[kind](request.Form["a"][0], site, subdomain)
 				})

@@ -288,7 +288,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		statusMessageEl, mainPanel, siteBreadcrumbLink, deleteSiteOrSubdomainLink,
 		uploadFilesLink, uploadFileInput, addSubdomainLink, addRewriteLink,
 		addMimeLink, addHeaderLink, requestTimingFieldset, requestRateFieldset,
-		addAliasLink, reservedKeysMap, entryLists, newEntryHandlersByContainer,
+		addAliasLink, addProxyLink, reservedKeysMap, entryLists, newEntryHandlersByContainer,
 		generalSettingsDefs, siteSettingsDefs, fieldsetLegendsList, signOutLink, closeSessionsLink, siteEmailLink,
 		siteUserLink, siteUserPasswordLink, writableFoldersLink, sitesHaveUsers;
 	function $q(selector, single, root){ return (root || document)[!single ? 'querySelectorAll' : 'querySelector'](selector); }
@@ -536,6 +536,19 @@ document.addEventListener('DOMContentLoaded', function(){
 	}
 	function subdomainOf(context, site){ return ((site = siteOf(context)) ? site[context.subdomain] : void(0)); }
 	function sayFor(context, kind, message){ statusMessageEl.dataset[kind] = (!context.site || isOpen(context) ? '' : context.site + ': ') + message; }
+	// A proxy is a rewrite whose target Turbo visits itself: its value has a mark before it, which the server keeps and
+	// the panel neither shows nor asks for, as they are shown apart
+	const PROXY_MARK = 'proxy>';
+	function proxyOf(value){ return (typeof value == 'string' && value.slice(0, PROXY_MARK.length).toLowerCase() == PROXY_MARK ? value.slice(PROXY_MARK.length) : null); }
+	function isProxy(value){ return proxyOf(value) != null; }
+	function withoutProxyMark(value){ return (isProxy(value) ? proxyOf(value) : value); }
+	function proxyTakes(context, source){ // As the server: a rewrite there covers a part of the backend, and without it the visitors would reach it
+		var rewrites = (subdomainOf(context) || {})[CONFIG_KEYS.REWRITES] || {}; return Object.keys(rewrites).some(function(k){ return isProxy(rewrites[k]) && (k == source || /\/$/.test(k) && (source + '/').indexOf(k) == 0); });
+	}
+	function renderRewrites(container, entries, lists){
+		lists = [{}, {}], Object.keys(entries || {}).forEach(function(k){ lists[+isProxy(entries[k])][k] = entries[k]; });
+		renderKeyValueList(container, lists[0], 'rewrite'), clearAndRender(addProxyLink.nextElementSibling, lists[1], renderKeyValueList, ['rewrite'], 1);
+	}
 	function renderEntries(kind, subdomain){ kind = entryLists[kind], clearAndRender(kind.addLink.nextElementSibling, (subdomain || {})[kind.key], kind.render, kind.args, 1); }
 	// noteEntry notes what the server has done with an entry of a subdomain: its new value or, without one, that it is
 	// gone. edited is the entry that was changed: with another name, the old one is still there, and it is offered to
@@ -566,12 +579,13 @@ document.addEventListener('DOMContentLoaded', function(){
 		else { mainPanel.prepend(siteActionButtonsListMoveRef), mainPanel.prepend(siteBreadcrumbLink), deleteSiteOrSubdomainLink.innerText = deleteSiteOrSubdomainLink.dataset.siteText; }
 		$q('[href="/admin:inside:cfgW"], [href="/admin:inside:cfgR"]').forEach(function(link){ link.parentNode.hidden = !isSiteMode; }); // These are set at the site's root
 	}
-	function createKeyValueEntry(container, keyValue, propertyName, contentValue, valueFn, linkEl, labelSpan, contentItalic, source){
+	function createKeyValueEntry(container, keyValue, propertyName, contentValue, valueFn, linkEl, labelSpan, contentItalic, source, shown){
+		shown = (propertyName == 'rewrite' ? withoutProxyMark(contentValue) : contentValue);
 		linkEl = document.createElement('a'), linkEl.href = ('#' + keyValue), linkEl[propertyName] = (typeof valueFn != 'function' ? function(j, k){ return { from: k, to: j } } : valueFn).call(linkEl, contentValue, keyValue),
 		labelSpan = document.createElement('span'), labelSpan.innerText = keyValue,
-		contentItalic = document.createElement('i'), contentItalic.innerText = contentValue;
+		contentItalic = document.createElement('i'), contentItalic.innerText = shown;
 		// An expression, marked, on one line; whole when the pointer is on it
-		if((propertyName == 'header' || propertyName == 'rewrite') && (source = expressionOf(contentValue)) != null){ contentItalic.dataset.expression = '', contentItalic.innerText = source.replace(/\s+/g, ' '), contentItalic.title = source; }
+		if((propertyName == 'header' || propertyName == 'rewrite') && (source = expressionOf(shown)) != null){ contentItalic.dataset.expression = '', contentItalic.innerText = source.replace(/\s+/g, ' '), contentItalic.title = source; }
 		container.appendChild(linkEl), linkEl.append(labelSpan), linkEl.append(contentItalic);
 	}
 	function createSiteEntry(container, name, siteData, isHttps, linkEl){
@@ -776,8 +790,8 @@ document.addEventListener('DOMContentLoaded', function(){
 			(dialogConfig.next && typeof dialogConfig.next == 'object' ? (dialogConfig.next.previous = dialogConfig, dialogConfig.next.previous.finalValue = textInput, showDialog(dialogConfig.next.type, dialogConfig.next)) : 0);
 		}
 	}
-	// A value of a header or the target of a rewrite is an expression when it starts with EXPRESSION_MARK. Only these
-	// functions know it.
+	// A value of a header or the target of a rewrite is an expression when it starts with EXPRESSION_MARK (that of a
+	// proxy, after PROXY_MARK). Only these functions know it.
 	function expressionOf(value){ return (typeof value == 'string' && value.charAt(0) == EXPRESSION_MARK ? value.slice(1) : null); }
 	function asExpression(source){ return EXPRESSION_MARK + source; }
 	function shortValue(value, source){
@@ -877,6 +891,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	uploadFileInput = $q('#form-file-upload input', 1),
 	addSubdomainLink = $q('#sec-subdomains > a:first-child', 1),
 	addRewriteLink = $q('#box-rewrites > a:first-child', 1),
+	addProxyLink = $q('#box-proxies > a:first-child', 1),
 	addMimeLink = $q('#box-mime > a:first-child', 1),
 	addHeaderLink = $q('#box-headers > a:first-child', 1),
 	requestTimingFieldset = $q('#sec-request-timing', 1),
@@ -907,7 +922,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	// its entries are drawn
 	entryLists = {
 		alias: { addLink: addAliasLink, key: CONFIG_KEYS.ALIASES, render: renderSimpleEntries },
-		rewrite: { addLink: addRewriteLink, key: CONFIG_KEYS.REWRITES, render: renderKeyValueList, args: ['rewrite'] },
+		rewrite: { addLink: addRewriteLink, key: CONFIG_KEYS.REWRITES, render: renderRewrites },
 		mime: { addLink: addMimeLink, key: CONFIG_KEYS.MIME_TYPES, render: renderKeyValueList, args: ['mime'] },
 		header: { addLink: addHeaderLink, key: CONFIG_KEYS.HEADERS, render: renderKeyValueList, args: ['header', function(a, b){ return { name: b, content: a } }] },
 		preprocessor: { addLink: addPreprocessorLink, key: CONFIG_KEYS.PREPROCESSORS, render: renderKeyValueList, args: ['preprocessor'] },
@@ -930,12 +945,17 @@ document.addEventListener('DOMContentLoaded', function(){
 				});
 			};
 		},
-		'box-rewrites': function handleNewRewriteEntry(container, newLinkEl, deleteBtn, fromOrName, toOrContent){
+		'box-proxies': function(container, newLinkEl){ newEntryHandlersByContainer['box-rewrites'](container, newLinkEl, null, null, null, addProxyLink); },
+		'box-rewrites': function handleNewRewriteEntry(container, newLinkEl, deleteBtn, fromOrName, toOrContent, addLink){
+			addLink = addLink || addRewriteLink;
 			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delRewrite'), fromOrName = newLinkEl.rewrite.from, toOrContent = newLinkEl.rewrite.to,
 			deleteBtn.onclick = function(event, context){
 				event.preventDefault(), context = getCurrentContext();
-				showDialog('confirm', { text: 'Delete the rewrite "' + fromOrName + '" to "' + shortValue(toOrContent) + '"?', okFn: function(){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(fromOrName))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'rewrite', fromOrName); }, function(e){ sayFor(context, 'error', e); }); }});
-			}, newLinkEl.onclick = function(event){ event.preventDefault(), addRewriteLink.onclick(null, { name: fromOrName, value: toOrContent, deleteBtn: deleteBtn }); };
+				var send = function(password){ apiRequest((deleteBtn.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(fromOrName)) + (password == null ? '' : '&b=' + encodeURIComponent(password))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'rewrite', fromOrName); }, function(e){ sayFor(context, 'error', e); }); };
+				var proxy = isProxy(toOrContent), question = 'Delete the ' + (proxy ? 'proxy' : 'rewrite') + ' "' + fromOrName + '" to "' + shortValue(withoutProxyMark(toOrContent)) + '"?';
+				if(!proxyTakes(context, fromOrName)){ return showDialog('confirm', { text: question, okFn: function(){ send(); } }); }
+				showDialogSequence({ type: 'confirm', text: question + (proxy ? ' The visitors will no longer reach its backend there.' : ' The visitors will reach that part of the backend of a proxy.'), abortOnCancel: true }, { text: 'Current password:', secret: true, required: true, okFn: function(z, password){ send(password); } });
+			}, newLinkEl.onclick = function(event){ event.preventDefault(), addLink.onclick(null, { name: fromOrName, value: toOrContent, deleteBtn: deleteBtn }); };
 		},
 		'box-mime': function handleNewMimeEntry(container, newLinkEl, deleteBtn, fromOrName, toOrContent){
 			deleteBtn = createDeleteButton(newLinkEl, '/admin:inside:delMIME'), fromOrName = newLinkEl.mime.from, toOrContent = newLinkEl.mime.to,
@@ -971,7 +991,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	generalSettingsDefs = { 'U': { literal: true }, 'P': { literal: true, secret: true, emptyValue: true, repeat: 'Repeat the new password:' }, 'C': { cfm: true, emptyValue: true, bad: function(context, message){ // A newer turbo.config is only overwritten after confirming it
 		if(String(message).indexOf('a=overwrite') == -1){ return; }
 		showDialog('prompt', { text: message + '. Current password to overwrite it:', required: true, secret: true, okFn: function(z, password){ apiRequest('/admin:inside:setC?a=overwrite&b=' + encodeURIComponent(password), function(r){ statusMessageEl.dataset.ok = r; }, function(e){ statusMessageEl.dataset.error = e; }); } });
-	} }, 'PA': {}, 'RHT': {}, 'RT': {}, 'WT': {}, 'WFT': {}, 'IT': {}, 'CII': {}, 'MUB': {}, 'MHB': {}, 'MBB': {}, 'CIS': {}, 'CIL': {}, 'CGL': {}, 'CGP': {} },
+	} }, 'PA': {}, 'RHT': {}, 'RT': {}, 'WT': {}, 'WFT': {}, 'IT': {}, 'CII': {}, 'MUB': {}, 'MHB': {}, 'MBB': {}, 'CIS': {}, 'CIL': {}, 'CGL': {}, 'CGP': {}, 'BT': {}, 'BR': {} },
 	generalSettingsDefs['M'] = { ok: function(){ // Every value may come from the new directory: the page reloads
 		var reload = function(){ self.location.reload(); };
 		showDialog('confirm', { text: statusMessageEl.dataset.ok + '\n\nThe page will reload with the values of the new directory.', okText: 'OK', cancelText: 'Close', okFn: reload, cancelFn: reload });
@@ -980,6 +1000,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	generalSettingsDefs['RT'].postfix = generalSettingsDefs['WT'].postfix = '(milliseconds [ms], seconds [s], minutes [m], and unlimited [0])',
 	generalSettingsDefs['RHT'].postfix = generalSettingsDefs['IT'].postfix = '(milliseconds [ms], seconds [s], minutes [m]; 0 uses the total request read)',
 	generalSettingsDefs['WFT'].postfix = '(milliseconds [ms], seconds [s], minutes [m], hours [h]; 0 uses the response write)',
+	generalSettingsDefs['BT'].postfix = '(seconds [s], minutes [m], hours [h], and unlimited [0])',
 	generalSettingsDefs['MUB'].postfix = generalSettingsDefs['MHB'].postfix = generalSettingsDefs['MBB'].postfix = '(bytes)',
 	generalSettingsDefs['PA'].text = function(value){ // Warn while the panel has no host of its own
 		return 'Where the panel answers (comma-separated hosts or CIDR networks; * = any. Recommended: a host of its own for the panel that serves no site; the networks limit who gets in)' + (panelHasOwnHost(value) ? '' : '. Warning: without a host of its own, the panel shares its origin with the sites and a page served by Turbo could use its session') + ':';
@@ -1463,31 +1484,41 @@ document.addEventListener('DOMContentLoaded', function(){
 			}
 		});
 	};
+	const PROXY_CHOICES = [
+		{ value: 'keep', label: 'With the endpoint: /api/a goes as /api/a', wrap: function(t){ return t.replace(/\/+$/, ''); }, unwrap: function(v){ return (/^(https?:\/\/[^\/?#]*)?$/i.test(v) ? v : null); } },
+		{ value: 'strip', label: 'Without the endpoint: /api/a goes as /a', wrap: function(t){ return t.replace(/\/+$/, '') + '/{REWRITE_COMPLEMENT}'; }, unwrap: function(v){ return ((v = /^([^=?#][^?#]*)\/\{REWRITE_COMPLEMENT\}$/.exec(v)) ? v[1] : null); } },
+		{ value: 'other', label: 'Another target, with keywords', fallback: true, wrap: function(t){ return t; }, unwrap: function(v){ return v; } },
+		EXPRESSION_CHOICES[1]
+	];
 	// edited is the entry whose link was clicked, to change it: none for the link that adds one
-	addRewriteLink.onclick = function(a, edited, b, c, context){
+	addProxyLink.onclick = function(a, edited){ addRewriteLink.onclick(a, edited, null, null, null, { proxy: true, source: 'Endpoint (/api/):', target: 'Backend (http://127.0.0.1:3000). By IP or localhost it gets the host that the visitor asked for; by a domain, its own:', choices: PROXY_CHOICES, choiceLabel: 'What the backend gets' }); };
+	addRewriteLink.onclick = function(a, edited, b, c, context, form){
+		form = form || { source: 'Relative address (/...):', target: 'Rewrite (/...) or redirect (https://...) to:', choices: EXPRESSION_CHOICES, choiceLabel: 'Text or expression' };
 		if(a){ a.preventDefault(); }
 		context = getCurrentContext(), showDialogSequence({
-			text: 'Relative address (/...):',
+			text: form.source,
 			value: (edited ? edited.name : ''),
 			required: true
 		}, {
-			text: 'Rewrite (/...) or redirect (https://...) to:',
-			value: (edited ? edited.value : ''),
+			text: form.target,
+			value: (edited ? (form.proxy ? withoutProxyMark(edited.value) : edited.value) : ''),
 			required: true,
-			choices: EXPRESSION_CHOICES,
-			choiceLabel: 'Text or expression',
+			choices: form.choices,
+			choiceLabel: form.choiceLabel,
 			assign: { className: 'modal-wide' },
 			okFn: function(z, c){
-				var isExpression = expressionOf(c) != null;
+				c = (form.proxy ? PROXY_MARK + withoutProxyMark(c) : c);
+				var isExpression = expressionOf(withoutProxyMark(c)) != null;
 				b = z.previous.finalValue,
 				b = ((b.charAt(0) != '/' ? '/' : '') + b),
-				c = (isExpression ? c : ((c.charAt(0) != '/' ? (!/^https?:\/\//i.test(c) ? '/' : '') : '') + c)); // An expression goes as written
+				c = (isExpression || isProxy(c) ? c : ((c.charAt(0) != '/' ? (!/^https?:\/\//i.test(c) ? '/' : '') : '') + c)); // An expression goes as written
 				var send = function(password){
 					apiRequest((addRewriteLink.href + context.request + '&a=' + encodeURIComponent(applyCharReplacements(b)) + '&b=' + encodeURIComponent(applyCharReplacements(c)) + (password == null ? '' : '&c=' + encodeURIComponent(password))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'rewrite', b, c, edited); }, function(e){ sayFor(context, 'error', e); });
 				};
-				if(!isExpression && !/^https?:\/\//i.test(c)){ return send(); }
-				// A redirect to another address, and an expression, need the current password
-				z.next = { type: 'prompt', text: (isExpression ? 'Current password (the expression may lead to another address):' : 'Current password (the redirect leads to another address):'), required: true, secret: true, abortOnCancel: true, okFn: function(y, password){ send(password); } };
+				var ofProxy = proxyTakes(context, b);
+				if(!isExpression && !ofProxy && !isProxy(c) && !/^https?:\/\//i.test(c)){ return send(); }
+				// A redirect to another address, an expression, and what goes where a proxy is need the current password
+				z.next = { type: 'prompt', text: (isProxy(c) ? 'Current password (the proxy opens the backend to the visitors):' : (isExpression ? 'Current password (the expression may lead to another address):' : (ofProxy ? 'Current password (a proxy takes that address now):' : 'Current password (the redirect leads to another address):'))), required: true, secret: true, abortOnCancel: true, okFn: function(y, password){ send(password); } };
 			}
 		});
 	};
@@ -1715,6 +1746,7 @@ document.addEventListener('DOMContentLoaded', function(){
 				<li><a href="/admin:inside:setWT">Response write</a></li>
 				<li><a href="/admin:inside:setWFT">File write (downloads)</a></li>
 				<li><a href="/admin:inside:setIT">Idle connection close</a></li>
+				<li><a href="/admin:inside:setBT">Silence of a proxy</a></li>
 			</ul>
 		</fieldset>
 		<fieldset id="sec-request-limits">
@@ -1724,6 +1756,7 @@ document.addEventListener('DOMContentLoaded', function(){
 				<li><a href="/admin:inside:setMHB">Max. size of headers</a></li>
 				<li><a href="/admin:inside:setMBB">Max. body size</a></li>
 				<li><a data-postfix="(0 = automatic)" href="/admin:inside:setCGP">Concurrent CGI processes</a></li>
+				<li><a data-postfix="(16 to 10000; a client, a quarter)" href="/admin:inside:setBR">Concurrent requests to a backend</a></li>
 			</ul>
 		</fieldset>
 		<section id="sec-sites-list">
@@ -1775,6 +1808,10 @@ document.addEventListener('DOMContentLoaded', function(){
 			</div>
 			<div id="box-rewrites" class="data-block">
 				<a class="btn-add-entry" href="/admin:inside:addRewrite">Add rewrite</a>
+				<div class="entry-list"></div>
+			</div>
+			<div id="box-proxies" class="data-block">
+				<a class="btn-add-entry" href="/admin:inside:addRewrite">Add proxy</a>
 				<div class="entry-list"></div>
 			</div>
 			<div id="box-preprocessors" class="data-block">

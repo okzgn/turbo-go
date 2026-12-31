@@ -65,7 +65,7 @@ func FuzzExpressionTargetHost(f *testing.F) {
 			read := &expressionRequest{request: request, site: site, rewriteMatch: "/a", requestPath: "/a", overTLS: https}
 			var target string
 			var answered bool
-			withReadLock(func() { target, _, answered = expressionTarget(&responseRecorder{}, read, source) })
+			withReadLock(func() { target, _, answered = expressionTarget(&responseRecorder{}, read, source, false) })
 			if answered || target == "" || target[0] != 'H' && target[0] != 'S' {
 				continue
 			}
@@ -182,7 +182,7 @@ func TestR251_XP2_URLEncodeIsPlacedAsItIs(t *testing.T) {
 		var target string
 		var answered bool
 		withReadLock(func() {
-			target, _, answered = expressionTarget(&responseRecorder{}, &expressionRequest{request: request, site: site, rewriteMatch: "/s", requestPath: "/s"}, source)
+			target, _, answered = expressionTarget(&responseRecorder{}, &expressionRequest{request: request, site: site, rewriteMatch: "/s", requestPath: "/s"}, source, false)
 		})
 		if target != expected || answered != (expected == "") {
 			t.Errorf("%s: %q, answered %v; expected %q", source, target, answered, expected)

@@ -89,6 +89,8 @@ var (
 	globalRequestLimit  atomic.Int64  // CGL: requests per second for the whole server; 0 = no limit
 	fileWriteTimeout    atomic.Int64  // WFT: nanoseconds to write a site's file; 0 = WT
 	cgiProcesses        atomic.Int64  // CGP: CGI processes at a time; 0 = automatic (see cgiProcessLimit)
+	backendSilence      atomic.Int64  // BT: nanoseconds that a proxied request may go without a byte; 0 = no limit
+	backendRequests     atomic.Int64  // BR: requests in progress with each backend
 	globalRequestWindow atomic.Uint64 // Unix second (high 32 bits) and the requests counted in it (low 32 bits)
 
 	configCheckTicker = time.NewTicker(30 * time.Second)
@@ -601,7 +603,7 @@ func createSafeServer(tlsConfig *tls.Config) *customNetHttp.Server {
 // newHTTPSServer builds the HTTPS server, without listening yet. Both servers read their time limits from
 // TurboTimeLimits on each connection: a change from the panel applies at once.
 func newHTTPSServer(tlsConfig *tls.Config) *customNetHttp.Server {
-	return &customNetHttp.Server{
+	server := &customNetHttp.Server{
 		ConnState: connHandler,
 		Handler:   customNetHttp.HandlerFunc(serverHandlerFn(true)),
 		ErrorLog:  serverErrorLog,
@@ -613,6 +615,8 @@ func newHTTPSServer(tlsConfig *tls.Config) *customNetHttp.Server {
 			PingTimeout:          http2PingTimeout,
 		},
 	}
+	server.RegisterOnShutdown(stopOpenStreams)
+	return server
 }
 
 // A connection of HTTP/2 has a single writer: a client that stops reading blocks it, and the write deadline of a stream
@@ -683,6 +687,7 @@ func createHTTPServer() *customNetHttp.Server {
 		Handler:   customNetHttp.HandlerFunc(serverHandlerFn(false)),
 		ErrorLog:  serverErrorLog,
 	}
+	server.RegisterOnShutdown(stopOpenStreams)
 
 	return httpServerStart(server)
 }
@@ -809,6 +814,13 @@ func serverHandlerFn(overTLS bool) func(w customNetHttp.ResponseWriter, r *custo
 			return
 		}
 
+		if fromTurbo(r) { // Before the panel, which would take it for one of this machine
+			if logDueOnceAMinute("proxy loop") {
+				slog.Error("Proxy whose backend is Turbo itself: 508 (reported once a minute)", "host", r.Host, "reason", errProxyLoop.Error())
+			}
+			reqMsg(w, 508)
+			return
+		}
 		if panelACMEChallenge(w, r) || console(w, r) {
 			return
 		}
@@ -1673,6 +1685,7 @@ type servePlan struct {
 	site              siteMatch
 	rewriteMatch      string
 	requestPath       string
+	backend           string // The URL that answers in the place of the site's folder ("proxy>")
 	overTLS           bool
 	acmeChallenge     bool
 }
@@ -1767,6 +1780,7 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 		rewriteVary:       chosen.vary,
 		site:              site,
 		rewriteMatch:      chosen.match,
+		backend:           chosen.backend,
 		requestPath:       chosen.requested,
 		overTLS:           overTLS,
 		acmeChallenge:     acmeChallenge,
@@ -1776,6 +1790,10 @@ func serve(overTLS bool, site siteMatch, responseWriter customNetHttp.ResponseWr
 // serve answers with the file of the plan, or runs its preprocessor, without the global lock. Files are opened through
 // an os.Root of the site's content folder, so that not even a symbolic link reaches anything outside it.
 func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
+	if plan.backend != "" {
+		plan.serveProxy(responseWriter, request)
+		return
+	}
 	rewrittenPath := plan.path
 	// Without the Vary of the rewrite's expression, a shared cache would keep for everyone an answer given before the
 	// file.
@@ -2333,10 +2351,17 @@ func rewrite(requestURI string, domain string, subdomain string) (string, string
 // "#" leave it empty.
 const redirectHostStarters = `/\?#`
 
-// rewriteRedirect answers with a 302 to the exact target, or, if it is a host alone, to it followed by the original
-// URI. target is the host and the path; query and fragment come with their "?" and "#". site and source name the
-// rewrite in the log.
+// rewriteRedirect answers with a 302 to what rewriteURL gives.
 func rewriteRedirect(secure bool, target string, query string, fragment string, site string, source string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) {
+	if address, ok := rewriteURL(secure, target, query, fragment, site, source, responseWriter, request); ok {
+		customNetHttp.Redirect(responseWriter, request, address, 302)
+	}
+}
+
+// rewriteURL is the exact target of a redirection or of a proxy, or, if it is a host alone, it followed by the original
+// URI. target is the host and the path; query and fragment come with their "?" and "#". site and source name the
+// rewrite in the log. It returns false once it has answered 500, when the host isn't one.
+func rewriteURL(secure bool, target string, query string, fragment string, site string, source string, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) (string, bool) {
 	scheme := "http://"
 	if secure {
 		scheme = "https://"
@@ -2348,7 +2373,7 @@ func rewriteRedirect(secure bool, target string, query string, fragment string, 
 			slog.Warn("Rewrite without a host when responding: 500 (reported once a minute)", "site", site, "source", source)
 		}
 		reqMsg(responseWriter, 500)
-		return
+		return "", false
 	}
 	// "https://{SUBDOMAIN}.example.com/" in the site's root gives "https://.example.com/", where no browser goes.
 	if redirectHostMalformed(target) {
@@ -2356,18 +2381,17 @@ func rewriteRedirect(secure bool, target string, query string, fragment string, 
 			slog.Warn(`Rewrite whose host would start with a "." or have ".." when responding (a value before a "." gave nothing): 500 (reported once a minute)`, "site", site, "source", source)
 		}
 		reqMsg(responseWriter, 500)
-		return
+		return "", false
 	}
 	// As the target is written: values are encoded, so these characters are of a text. "https://example.com?" +
 	// QUERY('q') isn't a host alone, even when q gives nothing.
 	if strings.IndexByte(target, '/') == -1 && query == "" && fragment == "" {
-		customNetHttp.Redirect(responseWriter, request, scheme+target+request.RequestURI, 302)
-		return
+		return scheme + target + request.RequestURI, true
 	}
 	if query != "?" { // Alone, it only says that the target isn't a host alone
 		target += query
 	}
-	customNetHttp.Redirect(responseWriter, request, scheme+target+fragment, 302)
+	return scheme + target + fragment, true
 }
 
 // redirectHostMalformed reports whether the host name of a target is empty, starts with a "." or has "..". An IPv6
@@ -2411,6 +2435,7 @@ type chosenPath struct {
 	rewritten bool
 	match     string
 	requested string
+	backend   string
 	vary      []string
 }
 
@@ -2418,13 +2443,23 @@ type chosenPath struct {
 // which rewrite is for what the path opens in root, the content folder of the site (look). Callers hold the global read
 // lock.
 func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request, site siteMatch, root string, look *diskLookup) (chosenPath, bool) {
-	pathWithoutQuery, ok := cleanRequestPath(cutAt(request.RequestURI, '?'))
-	if !ok {
-		reqMsg(responseWriter, 404) // Whether the file exists or not
-		return chosenPath{}, false
+	rawPath := cutAt(request.RequestURI, '?')
+	pathWithoutQuery, isFile := cleanRequestPath(rawPath)
+	if !isFile { // It names no file, but a backend may take it
+		var ok bool
+		if pathWithoutQuery, ok = decodedRequestPath(rawPath, false); !ok {
+			reqMsg(responseWriter, 404) // Whether the file exists or not
+			return chosenPath{}, false
+		}
 	}
 	rewriteResult, matchedRewrite := rewrite(pathWithoutQuery, site.siteDomain, site.siteSubdomain)
-	if alike := rewriteLookalikes(pathWithoutQuery, matchedRewrite, site.siteDomain, site.siteSubdomain); len(alike) > 0 {
+	if !isFile && !isProxy(rewriteResult) {
+		reqMsg(responseWriter, 404)
+		return chosenPath{}, false
+	}
+	if !isFile {
+		// The disk has nothing to say of it
+	} else if alike := rewriteLookalikes(pathWithoutQuery, matchedRewrite, site.siteDomain, site.siteSubdomain); len(alike) > 0 {
 		if look.lookalikes.root != root { // Not asked yet, or the host is of another site since then
 			look.lookalikes = lookalikeLookup{root: root, rewrites: alike}
 			return chosenPath{}, false
@@ -2437,13 +2472,18 @@ func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *
 		return chosenPath{path: pathWithoutQuery, requested: pathWithoutQuery}, true
 	}
 	var vary []string
+	rewriteResult, proxied := strings.CutPrefix(rewriteResult, "P")
 	if source, isExpression := strings.CutPrefix(rewriteResult, "X"); isExpression {
 		read := &expressionRequest{request: request, site: site, rewriteMatch: matchedRewrite, requestPath: pathWithoutQuery, overTLS: overTLS}
 		var answered bool
-		if rewriteResult, vary, answered = expressionTarget(responseWriter, read, source); answered {
+		if rewriteResult, vary, answered = expressionTarget(responseWriter, read, source, proxied); answered {
 			return chosenPath{}, false
 		}
 		if rewriteResult == "" { // No rewrite for this request
+			if !isFile {
+				reqMsg(responseWriter, 404)
+				return chosenPath{}, false
+			}
 			return chosenPath{path: pathWithoutQuery, requested: pathWithoutQuery, vary: vary}, true
 		}
 	} else if problem := textTargetProblem(rewriteResult); problem != "" { // Refused when added and read: checked again
@@ -2470,11 +2510,39 @@ func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *
 	rewriteResult, query := splitQuery(rewriteResult)
 	switch rewriteResult[0] {
 	case 'H', 'S':
-		addVary(responseWriter.Header(), vary)
-		rewriteRedirect(rewriteResult[0] == 'S', rewriteResult[1:], query, fragment, joinedSite(site.siteSubdomain, site.siteDomain), matchedRewrite, responseWriter, request)
-		return chosenPath{}, false
+		if !isFile && !proxied {
+			reqMsg(responseWriter, 404)
+			return chosenPath{}, false
+		}
+		siteName := joinedSite(site.siteSubdomain, site.siteDomain)
+		if !proxied {
+			addVary(responseWriter.Header(), vary)
+			rewriteRedirect(rewriteResult[0] == 'S', rewriteResult[1:], query, fragment, siteName, matchedRewrite, responseWriter, request)
+			return chosenPath{}, false
+		}
+		// The backend gets no fragment, and the parameters of the target win, as in a script
+		_, sent, _ := strings.Cut(request.RequestURI, "?")
+		if own, both := strings.CutSuffix(query, "&"+sent); both && sent != "" {
+			query = own
+			if kept := clientParameters(sent, own[1:]); kept != "" {
+				query += "&" + kept
+			}
+		}
+		backend, ok := rewriteURL(rewriteResult[0] == 'S', rewriteResult[1:], query, "", siteName, matchedRewrite, responseWriter, request)
+		if !ok {
+			return chosenPath{}, false
+		}
+		if strings.Contains(strings.ToLower(rawPath), "%2f") && !strings.HasSuffix(backend, request.RequestURI) {
+			reqMsg(responseWriter, 404) // Without its source, "%2F" would reach the backend as "/"
+			return chosenPath{}, false
+		}
+		return chosenPath{backend: backend, requested: pathWithoutQuery, match: matchedRewrite, vary: vary}, true
 	case 'N':
 		rewriteResult = rewriteResult[1:]
+	}
+	if !isFile {
+		reqMsg(responseWriter, 404)
+		return chosenPath{}, false
 	}
 	if rewriteResult == "" { // Its placeholders gave nothing
 		rewriteResult = "/"

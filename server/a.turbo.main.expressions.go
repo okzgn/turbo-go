@@ -38,7 +38,7 @@ import (
 )
 
 // expressionMark starts a header's value, or a rewrite's target, that is an expression. The panel adds it and takes it
-// away. A header written as it is can't start with it.
+// away. A header written as it is can't start with it. That of a proxy goes after its own mark (proxyMark).
 const expressionMark = "="
 
 func expressionSource(value string) (string, bool) { return strings.CutPrefix(value, expressionMark) }
@@ -56,6 +56,7 @@ func normalizedExpression(value string) string {
 // are undone.
 func sentExpression(value string) bool {
 	withReadLock(func() { value = replaceURIChars(value) }) // charReplacements
+	value, _ = cutProxy(value)
 	_, isExpression := expressionSource(value)
 	return isExpression
 }
@@ -130,18 +131,26 @@ func compileExpression(target expr.Target, header string, source string) (*expr.
 
 var expressionCompiles atomic.Int64
 
-// rewriteProgram returns the compiled expression of a rewrite's target, kept with the views of the state (siteViews),
-// so that requests share no mutex for it. Callers hold the global lock.
-func rewriteProgram(source string) (*expr.Program, error) {
+// rewriteProgram returns the compiled expression of the target of a rewrite, or of a proxy, kept with the views of the
+// state (siteViews), so that requests share no mutex for it. Callers hold the global lock.
+func rewriteProgram(source string, proxied bool) (*expr.Program, error) {
+	target := expr.RewriteTarget
+	if proxied {
+		target = expr.ProxyTarget
+	}
 	kept := viewsKept()
 	if kept == nil { // A writer, who may be changing the state: nothing is kept
-		return compileExpression(expr.RewriteTarget, "", source)
+		return compileExpression(target, "", source)
 	}
-	if compiled, found := kept.rewriteExpressions.Load(source); found {
+	programs := &kept.rewriteExpressions
+	if proxied {
+		programs = &kept.proxyExpressions
+	}
+	if compiled, found := programs.Load(source); found {
 		return compiled.(compiledExpression).program, compiled.(compiledExpression).err
 	}
-	program, err := compileExpression(expr.RewriteTarget, "", source)
-	kept.rewriteExpressions.Store(source, compiledExpression{program, err})
+	program, err := compileExpression(target, "", source)
+	programs.Store(source, compiledExpression{program, err})
 	return program, err
 }
 
@@ -481,12 +490,12 @@ func joinedVary(base []string, more []string) []string {
 // maxExpressionTarget is the length of the target that the expression of a rewrite may give, once placed.
 const maxExpressionTarget = 2048
 
-// expressionTarget evaluates the expression of a rewrite (source) for a request, and gives its target as
-// shortcutWordsChecked does ("N/…", "H…" or "S…"): the texts of the expression as they are, and the rest encoded for
-// where it goes; "" when the rewrite doesn't apply. The names are for Vary. It returns true once it has answered 500:
-// for an expression that fails or doesn't compile, a target too long, and one whose start or host the client would
-// choose, which Compile refuses and is checked again here.
-func expressionTarget(responseWriter customNetHttp.ResponseWriter, read *expressionRequest, source string) (string, []string, bool) {
+// expressionTarget evaluates the expression of a rewrite (source), or of a proxy (proxied), for a request, and gives its
+// target as shortcutWordsChecked does ("N/…", "H…" or "S…"): the texts of the expression as they are, and the rest
+// encoded for where it goes; "" when the rewrite doesn't apply. The names are for Vary. It returns true once it has
+// answered 500: for an expression that fails or doesn't compile, a target too long, and one whose start or host the
+// client would choose, which Compile refuses and is checked again here.
+func expressionTarget(responseWriter customNetHttp.ResponseWriter, read *expressionRequest, source string, proxied bool) (string, []string, bool) {
 	logKey := joinedSite(read.site.siteSubdomain, read.site.siteDomain) + "|rewrite|" + read.rewriteMatch
 	fail := func(message string, reason string) (string, []string, bool) {
 		if logDueOnceAMinute(logKey) {
@@ -495,7 +504,7 @@ func expressionTarget(responseWriter customNetHttp.ResponseWriter, read *express
 		reqMsg(responseWriter, 500)
 		return "", nil, true
 	}
-	program, err := rewriteProgram(source)
+	program, err := rewriteProgram(source, proxied)
 	if err != nil {
 		return fail("Rewrite whose expression doesn't compile: 500", err.Error())
 	}
@@ -529,6 +538,9 @@ func expressionTarget(responseWriter customNetHttp.ResponseWriter, read *express
 	for _, part := range parts[1:] {
 		if writer.position == targetInHost {
 			ok := true
+			if proxied && part.Class != expr.Const {
+				return fail("Rewrite expression that would place a value in the host of a proxy: 500", "a part that isn't a text of the expression in the host")
+			}
 			switch part.Class {
 			case expr.Labels:
 				labels = 1

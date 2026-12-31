@@ -355,6 +355,8 @@ const (
 	// visitor chooses the whole domain (labelsOneLabel).
 	afterOneLabel
 	afterOneLabelDot
+	// For the whole target (ProxyTarget): its host is only written in the expression.
+	inProxy
 )
 
 const positions = positionStart | positionHostStart | positionHost | positionPath | positionQuery | positionFragment
@@ -362,7 +364,11 @@ const positions = positionStart | positionHostStart | positionHost | positionPat
 // rewriteParts checks the rules of a rewrite's target (flow), and what only its end tells: a redirection without a
 // host, or a host that may end with labels that the client chose.
 func (c *checker) rewriteParts(root *node) *Error {
-	out, err := c.flow(root, positionStart)
+	start := positionStart
+	if c.options.Target == ProxyTarget {
+		start |= inProxy
+	}
+	out, err := c.flow(root, start)
 	switch {
 	case err != nil:
 		return err
@@ -440,6 +446,9 @@ func (c *checker) flow(n *node, in position) (position, *Error) {
 	if inHost && n.op == opVariable && n.variable == Rewrite {
 		return 0, c.errorAt(n.pos, rewriteInTheHost)
 	}
+	if inHost && in&inProxy != 0 {
+		return 0, c.errorAt(n.pos, "the host of a proxy can only be written in the expression, or chosen with oneOf; "+describe(n)+" may fall in it")
+	}
 	if inHost && class != Config && class != Host && class != Labels {
 		return 0, c.errorAt(n.pos, "the host of a redirection can only be written in the expression, chosen with oneOf, or one that Turbo serves; "+describe(n)+" may fall in it")
 	}
@@ -476,7 +485,7 @@ func (c *checker) advance(n *node, in position, text string) (position, *Error) 
 	if text == "" {
 		return in, nil // What was before is before what follows
 	}
-	var out position
+	out := in & inProxy
 	for _, from := range [...]position{positionStart, positionHostStart, positionHost, positionPath, positionQuery, positionFragment} {
 		if in&from == 0 {
 			continue

@@ -758,7 +758,7 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 		delimiter = ","
 	}
 
-	return "{" + jsonBuilder.String() + "},\".\":{\"M\":" + jsonString(sitesDirValue.Get()) + ",\"PA\":" + jsonString(panelAccess.Load().setting) + ",\"RT\":\"" + serverTimeLimits.Load().RT.String() + "\",\"RHT\":\"" + serverTimeLimits.Load().RHT.String() + "\",\"WT\":\"" + serverTimeLimits.Load().WT.String() + "\",\"WFT\":\"" + time.Duration(fileWriteTimeout.Load()).String() + "\",\"IT\":\"" + serverTimeLimits.Load().IT.String() + "\",\"MUB\":\"" + strconv.FormatInt(maxURILength.Load(), 10) + "\",\"MHB\":\"" + strconv.FormatInt(maxHeaderBytes.Load(), 10) + "\",\"MBB\":\"" + strconv.FormatInt(maxBodySize.Load(), 10) + "\",\"CIL\":\"" + strconv.FormatInt(serverRequestLimits.CIL.Load()/int64(time.Millisecond), 10) + "\",\"CIS\":\"" + strconv.FormatInt(serverRequestLimits.CIS.Load()/int64(time.Millisecond), 10) + "\",\"CII\":\"" + strconv.FormatInt(serverRequestLimits.CII.Load(), 10) + "\",\"CGL\":\"" + strconv.FormatInt(globalRequestLimit.Load(), 10) + "\",\"CGP\":\"" + strconv.FormatInt(cgiProcesses.Load(), 10) + "\"" + panelCertSettingsJSON(!includeCredentials) + isolationJSON(!includeCredentials) + defaultPasswordJSON(!includeCredentials) + credentials + "}}"
+	return "{" + jsonBuilder.String() + "},\".\":{\"M\":" + jsonString(sitesDirValue.Get()) + ",\"PA\":" + jsonString(panelAccess.Load().setting) + ",\"RT\":\"" + serverTimeLimits.Load().RT.String() + "\",\"RHT\":\"" + serverTimeLimits.Load().RHT.String() + "\",\"WT\":\"" + serverTimeLimits.Load().WT.String() + "\",\"WFT\":\"" + time.Duration(fileWriteTimeout.Load()).String() + "\",\"IT\":\"" + serverTimeLimits.Load().IT.String() + "\",\"MUB\":\"" + strconv.FormatInt(maxURILength.Load(), 10) + "\",\"MHB\":\"" + strconv.FormatInt(maxHeaderBytes.Load(), 10) + "\",\"MBB\":\"" + strconv.FormatInt(maxBodySize.Load(), 10) + "\",\"CIL\":\"" + strconv.FormatInt(serverRequestLimits.CIL.Load()/int64(time.Millisecond), 10) + "\",\"CIS\":\"" + strconv.FormatInt(serverRequestLimits.CIS.Load()/int64(time.Millisecond), 10) + "\",\"CII\":\"" + strconv.FormatInt(serverRequestLimits.CII.Load(), 10) + "\",\"CGL\":\"" + strconv.FormatInt(globalRequestLimit.Load(), 10) + "\",\"CGP\":\"" + strconv.FormatInt(cgiProcesses.Load(), 10) + "\",\"BT\":\"" + time.Duration(backendSilence.Load()).String() + "\",\"BR\":\"" + strconv.FormatInt(backendRequests.Load(), 10) + "\"" + panelCertSettingsJSON(!includeCredentials) + isolationJSON(!includeCredentials) + defaultPasswordJSON(!includeCredentials) + credentials + "}}"
 }
 
 // dormantSitesList is the "~" entry of the panel's list of sites: those whose folder isn't there (dormantSites), as
@@ -828,16 +828,19 @@ func subdomainLists(domain string, subdomain string) string {
 	delimiter := ""
 	rewrites := sitesMap[domain][subdomain]
 	for _, routeKey := range sortedKeys(rewrites) {
-		scheme := ""
-		switch rewrites[routeKey][0] {
-		case 'H':
-			scheme = "http://"
-		case 'S':
-			scheme = "https://"
-		case 'X': // An expression, as it is written: after its mark
-			scheme = expressionMark
+		scheme, target := "", rewrites[routeKey]
+		if rest, isProxy := strings.CutPrefix(target, "P"); isProxy {
+			scheme, target = proxyMark, rest
 		}
-		jsonBuilder.WriteString(delimiter + jsonString(routeKey) + ":" + jsonString(scheme+rewrites[routeKey][1:]))
+		switch target[0] {
+		case 'H':
+			scheme += "http://"
+		case 'S':
+			scheme += "https://"
+		case 'X': // An expression, as it is written: after its mark
+			scheme += expressionMark
+		}
+		jsonBuilder.WriteString(delimiter + jsonString(routeKey) + ":" + jsonString(scheme+target[1:]))
 		delimiter = ","
 	}
 

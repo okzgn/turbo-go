@@ -802,12 +802,12 @@ func TestR255_B20_AReloadLeavesWhatAStartHas(t *testing.T) {
 	whole := `{"^":{"v":"2"},
 		"localhost":{"":{"!":{"R":"1","E":"a%40example.com","A":"dns-one","Z":"1"},"=":{"/r":"/x"},"$":{"x":"text/x"},".":{"X-A":"1"},"?":{"cgi":` + jsonString(toolPath("cgiecho")) + `},"-":{"a.htm":"1","index.html":"2"},"&":{"one.example":""}}},
 		"a.test":{"":{".":{"X-B":"2"}}},
-		"b.test":{"sub":{"=":{"/s":"https://example.org/"},"-":{"index.html":"1"}}},
+		"b.test":{"sub":{"=":{"/p":"proxy>http://127.0.0.1:3000","/s":"https://example.org/"},"-":{"index.html":"1"}}},
 		"c.test":{"sub":{".":{"X-C":"3"}}},
 		"@":{"203.0.113.7":"4102444800","2001:db8::1":"4102444801"},
 		"#":{"0":"Mine","404":"Not here"},
 		"_":{"!":"-1-"},
-		".":{"PA":"localhost","MUB":"900","MHB":"6000","MBB":"2000000","CIL":"20000","CIS":"2000","CII":"500","CGL":"1000","CGP":"5","RT":"9s","RHT":"2s","WT":"11s","WFT":"24h0m0s","IT":"3s","PCE":"b@example.com","PCA":"dns-two"}}`
+		".":{"PA":"localhost","MUB":"900","MHB":"6000","MBB":"2000000","CIL":"20000","CIS":"2000","CII":"500","CGL":"1000","CGP":"5","RT":"9s","RHT":"2s","WT":"11s","WFT":"24h0m0s","IT":"3s","BT":"5m0s","BR":"64","PCE":"b@example.com","PCA":"dns-two"}}`
 	type object = map[string]interface{}
 	decode := func(text string) (decoded object) {
 		if err := json.Unmarshal([]byte(text), &decoded); err != nil {

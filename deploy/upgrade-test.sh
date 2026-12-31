@@ -165,6 +165,8 @@ else
 	check "login with Admin (the previous version didn't save the password)" "$r" "yes"
 fi
 check "setCGP (new key)" "$(panel setCGP "a=8&b=$PASSWORD")" ".* 200"
+# A version before v2.7 drops it, and starts all the same
+check "a proxy" "$(panel addRewrite "s=a.test&d=&a=/api/&b=proxy%3Ehttp://127.0.0.1:9&c=$PASSWORD")" "Proxy created 200"
 check "setC (save)" "$(panel setC "a=&b=$PASSWORD")" ".* 200"
 check "schema 2 when saving" "$(grep -o '"\^":{"v":"2"}' "$RUN/turbo.config")" '"\^":\{"v":"2"\}'
 if [ "$SCHEMA1" = yes ]; then

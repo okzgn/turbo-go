@@ -43,9 +43,9 @@ El token nunca se lee de la URL.
 
 | Parámetro | Acciones |
 |---|---|
-| `c` | `addMIME`, `addHeader`, `addPreprocessor`, y `addRewrite` si su destino es `http://…`, `https://…` o una expresión |
+| `c` | `addMIME`, `addHeader`, `addPreprocessor`, y `addRewrite` si su destino es `http://…`, `https://…`, un proxy o una expresión, o su origen está [en el endpoint de un proxy](#proxies) |
 | `b` | Todos los `set<CLAVE>`, `closeSessions`, `delSite`, `delMIME`, `delHeader`, `delPreprocessor`, `addDenied`, `addHttpCodeResponse`, `delHttpCodeResponse`, `addCharsReplace`, `delCharsReplace`, `hardUpload`, `cfgU`, `cfgK`, `cfgD`; `cfgC`, `cfgPC` y `cfgS` con `a=0` |
-| `b`, en algunos casos | `cfgE` que quita un e-mail guardado; `cfgA`, `cfgC` y `cfgPC` con otro adaptador que el guardado |
+| `b`, en algunos casos | `cfgE` que quita un e-mail guardado; `cfgA`, `cfgC` y `cfgPC` con otro adaptador que el guardado; `delRewrite` de un proxy, o [en su endpoint](#proxies) |
 
 A las demás les basta la sesión.
 
@@ -170,7 +170,7 @@ Devuelven la configuración en uso como JSON, y les basta la sesión.
   "#": { "0": { "f": "OKZGN Turbo\\n{TURBO_RESPONSE_CODE}" }, "404": "Page not found: {TURBO_RESPONSE_CODE}" },
   ".": { "M": "/home/server/", "PA": "", "RT": "5s", "RHT": "1s", "WT": "10s", "WFT": "0s", "IT": "2s",
          "MUB": "1000", "MHB": "5000", "MBB": "1048576", "CIL": "10000", "CIS": "1000", "CII": "100",
-         "CGL": "0", "CGP": "0", "PCC": false, "ISO": "1", "DEF": "0" }
+         "CGL": "0", "CGP": "0", "BT": "1m0s", "BR": "1024", "PCC": false, "ISO": "1", "DEF": "0" }
 }
 ```
 
@@ -235,7 +235,7 @@ Una entrada que no se puede borrar llega como `{"f": <valor>}`.
 
 | Clave | Contenido |
 |---|---|
-| `=` | Reescrituras: origen y destino |
+| `=` | Reescrituras y [proxies](#proxies): origen y destino |
 | `$` | Tipos MIME, por extensión |
 | `.` | Cabeceras |
 | `?` | Preprocesadores, por extensión |
@@ -274,6 +274,8 @@ Una letra como `ñ` cuenta 2 bytes. Si está puesta `TURBO_USER` o `TURBO_PASSWO
 | `setWT` | `10s` | `0s` (sin límite), o de 100 ms a 30 min | El tiempo de una respuesta, y de un script |
 | `setWFT` | `0s` (usa `WT`) | `0s`, o de 100 ms a 24 h | El tiempo para enviar un archivo, para las descargas grandes |
 | `setIT` | `2s` | `0s` (usa `RT`), o de 100 ms a 5 min | El tiempo que se mantiene una conexión sin uso |
+| `setBT` | `1m` | `0s` (sin límite), o de 1 s a 24 h | Cuánto puede estar una petición de un [proxy](#proxies) sin que pase un byte en ningún sentido |
+| `setBR` | 1024 | De 16 a 10 000 | Las [peticiones a la vez a cada backend](#peticiones-a-un-backend) de un proxy |
 
 - Los tiempos se escriben con su unidad: `500ms`, `10s`, `5m`.
 - `CIS`/`CII` y `RT`/`RHT` dependen uno del otro: un cambio de cualquiera que rompa la condición recibe 400.
@@ -293,6 +295,12 @@ Una letra como `ñ` cuenta 2 bytes. Si está puesta `TURBO_USER` o `TURBO_PASSWO
 - Una petición que no consigue turno en 2 segundos recibe 503 con `Retry-After: 2`. Los turnos se dan por orden de llegada, pero mientras otros esperan un cliente puede tener una cuarta parte, y un /48 IPv6 la mitad.
 - Un CGI devuelve su turno al terminar, y no cuando su cliente ha recibido la respuesta, que espera en memoria y en archivos temporales. Si están llenos, o lo está la parte del cliente, el CGI espera a su cliente con su turno. Un cliente puede tener así una cuarta parte de los turnos (un /48, la mitad): si pasa de ahí, la respuesta se corta.
 - Los cuerpos de las peticiones también esperan ahí: uno que no cabe recibe 503 con `Retry-After: 2`. Un cliente puede ocupar una cuarta parte del espacio, y un /48 la mitad.
+
+#### Peticiones a un Backend
+
+- Un backend es un host y un puerto, sean cuales sean los proxies y los sitios que llevan a él. Un cliente puede ocupar una cuarta parte de `BR`, y un /48 IPv6 la mitad.
+- Una más espera su sitio hasta 2 segundos, por orden de llegada, y después recibe 503 con `Retry-After: 2`. También lo recibe, al momento, la que encuentra 1024 esperando al mismo backend, 256 de su cliente o 512 de su /48.
+- Un WebSocket y una respuesta abierta (eventos, una espera larga) ocupan su sitio hasta que terminan: suba `BR` si muchos visitantes mantienen uno abierto.
 
 #### El Directorio de Sitios (`setM`)
 
@@ -331,7 +339,7 @@ Escribe `turbo.config`, con un hash de la contraseña y nunca la contraseña. Re
   "example.com": {
     "": {
       "!": { "S": "1", "E": "me%40example.com", "D": "uploads" },
-      "=": { "/old/": "/new/{REWRITE_COMPLEMENT}" },
+      "=": { "/old/": "/new/{REWRITE_COMPLEMENT}", "/api/": "proxy>http://127.0.0.1:3000" },
       "$": { "webmanifest": "application/manifest+json" },
       ".": { "Cache-Control": "=EXT in ['css', 'js'] ? 'max-age=31536000' : 'no-cache'" },
       "?": { "php": "/usr/bin/php-cgi", "lua": "dx>/opt/turbo-dx/dx-lua" },
@@ -376,7 +384,7 @@ Todas las acciones llevan el sitio en `s` y el subdominio en `d`, vacío para el
 |---|---|---|---|
 | `addSite` (solo `s`) | | | `"Site added"`; `"Site already exists."` |
 | `addSubdomain` | | | `"Subdomain added"`; `"Subdomain already exists"` |
-| `addRewrite` | [Origen](#reescrituras) (`/old`) | Destino (`/new`, `https://…`), o una expresión (`=…`, [§6.3]) | `"Rewrite created"`, `"Rewrite changed"`; `"Rewrite unchanged"`, `"Invalid relative address"`, `"Relative address too long"`, `"Invalid rewrite"`, `"Rewrite too long"` |
+| `addRewrite` | [Origen](#reescrituras) (`/old`) | Destino (`/new`, `https://…`), un [proxy](#proxies) (`proxy>http://…`), o una expresión (`=…`, [§6.3]) | `"Rewrite created"`, `"Rewrite changed"`; `"Rewrite unchanged"`, `"Invalid relative address"`, `"Relative address too long"`, `"Invalid rewrite"`, `"Rewrite too long"`. De un proxy, `"Proxy created"`, `"Proxy changed"`; `"Proxy unchanged"`, o el motivo |
 | `addMIME` | [Extensión](#tipos-mime-y-cabeceras) (`png`) | Tipo, de 4 a 128 bytes (`image/png`) | `"MIME created"`, `"MIME changed"`; `"MIME unchanged"`, `"Invalid MIME"`, `"MIME too long or too short"`, `"Invalid extension"`, `"Extension too long"` |
 | `addHeader` | Nombre, de 1 a 48 bytes: letras, dígitos, `-`, `.` | Valor, de 1 a 512 bytes, o una expresión ([§6.3]) | `"Header created"`, `"Header changed"`; `"Header unchanged"`, `"Header reserved"`, `"Invalid header"`, `"Header too long or too short"`, `"Content too long or too short"` |
 | `addPreprocessor` | Extensión (`php`) | [Programa](#preprocesadores) (`/usr/bin/php-cgi`), o `dx>` y un worker ([§6.4]) | `"Preprocessor added"`, `"Preprocessor modified"`; `"Preprocessor unchanged"`, `"Preprocessor not found"`, `"Invalid preprocessor"` (una carpeta), `"Invalid preprocessor protocol."`, `"Preprocessor path too long or too short"` |
@@ -445,6 +453,60 @@ Cada valor se codifica según dónde va: en la ruta y en el fragmento, cada segm
 
 **Los parámetros de la consulta de un destino ganan** a los de la petición en un script: `/x` → `/app.cgi?role=user`, pedido como `/x?role=admin&z=1`, le da `z=1&role=user` en `QUERY_STRING` y `/x?z=1` en `REQUEST_URI`. También se quitan otras grafías que PHP toma por el mismo nombre (`user.role` por `user_role`, `role[]` por `role`). El script recibe 1000 parámetros como máximo, siempre con los del destino: no baje de ahí el `max_input_vars` de PHP.
 
+#### Proxies
+
+Un proxy es una reescritura cuya respuesta pide Turbo a otro servidor, el **backend**: un programa de la misma máquina, o un servidor de otra. El visitante solo ve el sitio.
+
+En el panel están bajo **Add proxy**, aparte de las reescrituras, y su destino es solo la dirección: `http://127.0.0.1:3000`. En `turbo.config` y en `addRewrite`, que tienen los dos en la misma lista, `proxy>` delante del destino dice que es un proxy y no una redirección: `"/api/": "proxy>http://127.0.0.1:3000"`.
+
+**El endpoint** es el [origen](#reescrituras) de una reescritura: `/api/` toma `/api` y todo lo que hay dentro, con cualquier método, y `/`, el sitio entero. Un origen más largo gana, así que `/api/private/` → `/404.html` tapa una parte del backend, y una reescritura a una página del sitio la deja fuera de un proxy de `/`. Como eso es lo que la cierra, añadir o borrar cualquier reescritura en el endpoint de un proxy, o dentro de él, pide la contraseña actual ([§1.2]).
+
+**El destino** empieza por `http://` o `https://` y tiene un host, sin usuario ni contraseña, y si hace falta un puerto:
+
+| Endpoint | Destino | Petición | Al backend se le pide |
+|---|---|---|---|
+| `/api/` | `http://127.0.0.1:3000` | `/api/users?x=1` | `/api/users?x=1`, tal como se escribió |
+| `/api/` | `http://127.0.0.1:3000/{REWRITE_COMPLEMENT}` | `/api/users?x=1` | `/users?x=1` |
+| `/api/` | `http://127.0.0.1:3000/v2/{REWRITE_COMPLEMENT}?key=7` | `/api/users?x=1&key=1` | `/v2/users?key=7&x=1` |
+| `/api/` | `http://127.0.0.1:3000/` | `/api/users?x=1` | `/`, siempre: el registro lo avisa |
+
+- Las palabras clave pueden ir en la ruta y en la consulta, nunca en el host. Ganan los parámetros del destino, como en un script.
+- **Una expresión** ([§6.3]) puede elegir el backend, o quién entra: `proxy>=IP == '203.0.113.7' ? 'http://127.0.0.1:3000' : ''`. El host siempre está escrito en ella.
+- Una petición que sube de su carpeta (`..`), o que tiene una `\` o `%00`, recibe 404. Una con `%2F` llega tal como se escribió, o recibe 404 si el destino tiene una ruta.
+- Con HTTPS, el certificado del backend tiene que valer para su nombre, según las autoridades en las que confía el sistema.
+
+**El `Host` que recibe el backend** depende de cómo está escrita su dirección:
+
+| El host del destino | `Host` | Para |
+|---|---|---|
+| Una dirección IP, `localhost` o un nombre sin puntos (`app`) | El que pidió el visitante, con su puerto | Programas propios, que hacen sus enlaces con él |
+| Un dominio (`api.example.net`) | El dominio, con el puerto del destino | Servicios que eligen el sitio por él |
+
+`X-Forwarded-Host` tiene siempre el del visitante. Para enviar el del visitante a un servidor que tiene un dominio, escriba su dirección IP, o un nombre sin puntos que lleve a él en el archivo `hosts` de la máquina. Bajo un comodín, el visitante elige el subdominio de ese `Host`.
+
+**Qué más recibe el backend:**
+
+- `X-Forwarded-For` con la IP del cliente, y `X-Forwarded-Proto` con `http` o `https`. Se quitan los que envíe un cliente, con `Forwarded`, `X-Real-IP` y toda cabecera con `_` en su nombre; los de otro proxy que esté delante, en la misma máquina, se conservan, con la dirección de ese proxy añadida.
+- Las demás cabeceras y el cuerpo, tal como llegan y mientras llegan, hasta `MBB`. Nunca salen las cookies de sesión del panel ni la cabecera `ok`.
+- HTTP/1.1 siempre, use lo que use el visitante.
+
+**Su respuesta** sale según llega, entera, con su estado, también si es un error. Las [cabeceras del sitio](#tipos-mime-y-cabeceras) sustituyen a las del mismo nombre. `Server` es la de Turbo. No se aplican los tipos MIME, los índices, las páginas de error ni los archivos precomprimidos del sitio. Funcionan los eventos (`text/event-stream`) y los **WebSockets**, estos por HTTP/1.1, que es lo que usan los navegadores para ellos.
+
+**Su tiempo** no lo limitan `WT` ni `WFT`, sino [`BT`](#5-api-de-configuración-general-setclave): cuánto puede estar sin que pase un byte en ningún sentido. Un programa que calla más tiempo tiene que enviar algo de vez en cuando: un WebSocket, un ping. El cuerpo de la petición tiene que llegar en `RT`, como el de un script: súbalo, con `MBB`, para las subidas grandes.
+
+| Cuándo | El visitante recibe |
+|---|---|
+| Su cuerpo está mal formado o no llega en `RT`, o pasa de `MBB` | 400, o 413 |
+| El backend no está, su certificado no vale o rompe el protocolo | 502 |
+| Calla durante `BT` antes de responder | 504 |
+| Tiene ya sus [`BR`](#peticiones-a-un-backend) peticiones | 503 con `Retry-After: 2` |
+| El backend es el propio Turbo, directamente o a través de otro servidor | 508 |
+| Termina a medias, o calla entonces durante `BT` | Lo que llegó, y la conexión se corta |
+
+La página de esos errores es la de [§7.2], sin el motivo, que va al registro una vez por minuto como máximo. Los límites de cada cliente, las IP denegadas, HTTPS y el registro de visitas son los del resto del sitio.
+
+**Cierre a la red el puerto del backend:** quien llega a él sin pasar por Turbo se salta los límites, las IP denegadas y lo que tapa una reescritura, y puede escribir `X-Forwarded-For`. Lo mejor es que solo escuche en `127.0.0.1`.
+
 #### Tipos MIME y Cabeceras
 
 - **Una extensión** es lo que sigue al último punto del nombre: `php`, no `blade.php`. Tiene 12 bytes como máximo: letras, dígitos y `-`, en mayúsculas o minúsculas. Una vacía es la de los archivos sin extensión.
@@ -484,7 +546,7 @@ El programa ejecuta los archivos de una extensión: `cgi>`, el modo por defecto,
 | Endpoint | `a` | `b` | Respuestas: 200, y 400 |
 |---|---|---|---|
 | `delSite` | | Contraseña | `"Site deleted"`, `"Subdomain deleted"`; `"Site not found"`, `"Subdomain not found"` |
-| `delRewrite` | Origen | | `"Rewrite deleted"`; `"Rewrite not found"` |
+| `delRewrite` | Origen | Contraseña, si es un proxy o está en el endpoint de uno | `"Rewrite deleted"`, `"Proxy deleted"`; `"Rewrite not found"` |
 | `delMIME` | Extensión | Contraseña | `"MIME deleted"`; `"MIME not found"` |
 | `delHeader` | Nombre, en mayúsculas o minúsculas | Contraseña | `"Header deleted"`; `"Header not found"` |
 | `delPreprocessor` | Extensión. Sus archivos se sirven entonces como texto, con su código fuente | Contraseña | `"Preprocessor deleted"`; `"Preprocessor not found"` |
@@ -506,7 +568,7 @@ No está mientras el directorio de sitios falta o no se puede listar, o mientras
 
 ### 6.3. Expresiones en Cabeceras y Reescrituras
 
-El valor de una cabecera y el destino de una reescritura se pueden calcular en cada petición. Un valor que empieza por `=` es una expresión, también en `turbo.config`; el panel pone el `=` por sí solo. Una cabecera fija que empieza por `=` se escribe `='=texto'`.
+El valor de una cabecera y el destino de una reescritura o de un [proxy](#proxies) se pueden calcular en cada petición. Un valor que empieza por `=` es una expresión, también en `turbo.config`; el panel pone el `=` por sí solo. La de un proxy va detrás de su marca: `proxy>=…`. Una cabecera fija que empieza por `=` se escribe `='=texto'`.
 
 ```text
 Cache-Control                 =EXT in ['css', 'js'] ? 'public, max-age=31536000' : 'no-cache'
@@ -562,13 +624,14 @@ En una cabecera, `DIR`, `FILE`, `EXT` y `PATH` son los del archivo que se sirve,
 - **Una cabecera** no puede llevar lo que envía el cliente tal como llegó (`HEADER`, `QUERY`, `COOKIE`, `FIRST_REQUEST`, `FIRST_QUERY`, `DIR`, `FILE`, `EXT`, `PATH`, `REWRITE_COMPLEMENT`, `METHOD`): pasa por `oneOf`, `token`, `quoted` o `urlencode`. Una condición puede leer cualquier cosa.
 - **`Refresh`, `Location` y `Content-Location`**, que un navegador sigue, tampoco pueden llevar `SUBDOMAIN` ni `FIRST_SUBDOMAIN`, salvo por `oneOf`: redirija con una reescritura. En otras cabeceras que nombran un origen (`Access-Control-Allow-Origin`, `Content-Security-Policy`, `Link`), escriba detrás un `.` y un dominio propio.
 - **Un destino** empieza por un texto de la expresión: `/…`, `http://…` o `https://…`. Sigue las reglas de un [destino escrito como texto](#reescrituras), también las del host de una redirección, que se puede elegir con `oneOf`. Lo que da en la petición dice si es un dominio a secas.
+- **El destino de un proxy** puede ser una dirección, `http://…` o `https://…`, una ruta del sitio o `''`, uno para cada caso. El host de la dirección, con su puerto, está escrito en la expresión o se elige con `oneOf`: no puede haber ninguna variable en él.
 - El registro avisa si un valor que puede no dar nada dejaría `//` o `..` en un destino: `'/' + EXT + '/x'`, o `/{EXT}/x` como texto.
 
 **El resultado:**
 
-- `''` no envía la cabecera, o no aplica la reescritura.
+- `''` no envía la cabecera, o no aplica la reescritura o el proxy.
 - Las cabeceras que lee una expresión, y `Cookie` si lee una, se añaden a `Vary`.
-- Si falla en una petición, la respuesta es 500, antes de que se ejecute el script, y el registro dice por qué. Una de `turbo.config` que no compila responde 500 hasta que se corrige: en todo el sitio si es una cabecera, en las rutas del origen si es una reescritura.
+- Si falla en una petición, la respuesta es 500, antes de que se ejecute el script, y el registro dice por qué. Una de `turbo.config` que no compila responde 500 hasta que se corrige: en todo el sitio si es una cabecera, en las rutas del origen si es una reescritura o un proxy.
 
 | Límite | Valor |
 |---|---|
@@ -822,8 +885,10 @@ El cuerpo de un 200 o de un 400 es un mensaje para mostrar al usuario, salvo en 
 | `414`, `431` | La URI pasa de `MUB`, o las cabeceras de `MHB` ([§5]) |
 | `429` | El cliente pasó sus límites ([§5]) o está denegado ([§7.1]), o hubo demasiados logins fallidos ([§3.1]) o contraseñas ([§1.2]) |
 | `500` | Un error inesperado; en un sitio, un preprocesador o una expresión que falla, o un script que no se ejecuta porque los sitios no tienen usuarios ([§8.5]) |
-| `503` | El servidor pasó de `CGL`, una contraseña no se pudo comprobar a tiempo, o un script no tuvo turno o sitio para su cuerpo ([§5]). En un sitio, también mientras se borra, si su archivo está y no se puede leer (el registro dice cuál), o en un script mientras se ponen los permisos del sitio |
-| `504` | Un script tardó más que `WT` |
+| `502` | En un sitio, no se llega al backend de un [proxy](#proxies), o no responde como debe |
+| `503` | El servidor pasó de `CGL`, una contraseña no se pudo comprobar a tiempo, un script no tuvo turno o sitio para su cuerpo, o un backend tiene todas las peticiones que permite `BR` ([§5]). En un sitio, también mientras se borra, si su archivo está y no se puede leer (el registro dice cuál), o en un script mientras se ponen los permisos del sitio |
+| `504` | Un script tardó más que `WT`, o un backend calló durante `BT` |
+| `508` | El backend de un proxy es el propio Turbo |
 
 ---
 

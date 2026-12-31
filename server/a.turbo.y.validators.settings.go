@@ -49,12 +49,14 @@ var defaultSettingsResetFallbacks = map[string]map[string]func(){
 		"RHT": func() { setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.RHT = 1 * time.Second }) },
 		"WT":  func() { setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.WT = 10 * time.Second }) },
 		"WFT": func() { fileWriteTimeout.Store(0) },
+		"BT":  func() { backendSilence.Store(int64(60 * time.Second)) },
+		"BR":  func() { backendRequests.Store(1024) },
 		"IT":  func() { setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.IT = 2 * time.Second }) },
 	},
 }
 
 var defaultSettingKeysGroup = map[string][]string{
-	".": {"M", "PA", "MUB", "MHB", "MBB", "CIL", "CIS", "CII", "CGL", "CGP", "RT", "RHT", "WT", "WFT", "IT"}, // Not "C": saving is an action
+	".": {"M", "PA", "MUB", "MHB", "MBB", "CIL", "CIS", "CII", "CGL", "CGP", "RT", "RHT", "WT", "WFT", "IT", "BT", "BR"}, // Not "C": saving is an action
 }
 
 // otherGlobalSettingKeys are the keys of "." of turbo.config that other code reads (credentials, the panel's
@@ -78,6 +80,8 @@ var defaultSettingErrorExceptions = map[string]map[string]map[string]bool{ // Re
 		"WT":  map[string]bool{msgValueUnchanged: true},
 		"WFT": map[string]bool{msgValueUnchanged: true},
 		"IT":  map[string]bool{msgValueUnchanged: true},
+		"BT":  map[string]bool{msgValueUnchanged: true},
+		"BR":  map[string]bool{msgValueUnchanged: true},
 	},
 }
 
@@ -484,6 +488,49 @@ var defaultSettingValidators = map[string]map[string]func(...string) (bool, stri
 			fileWriteTimeout.Store(int64(value))
 			return true, "File write timeout saved"
 		},
+		"BT": func(args ...string) (bool, string) { // Silence of a proxied request
+			if len(args) != 2 {
+				return false, msgMissingData + " for BT"
+			}
+			if !passwordMatches(args[1]) {
+				return false, "Wrong current password"
+			}
+			value, err := time.ParseDuration(args[0])
+			if err != nil {
+				return false, "Invalid value"
+			}
+			if int64(value) == backendSilence.Load() {
+				return false, msgValueUnchanged
+			}
+			if value != 0 && (value < time.Second || value > 24*time.Hour) {
+				return false, "Must be 0 (no limit) or from 1 second to 24 hours"
+			}
+			backendSilence.Store(int64(value))
+			if value == 0 && !loadingConfig {
+				warnUnlimitedTimeouts()
+			}
+			return true, "Silence of a proxy saved"
+		},
+		"BR": func(args ...string) (bool, string) { // Requests at a time with each backend
+			if len(args) != 2 {
+				return false, msgMissingData + " for BR"
+			}
+			if !passwordMatches(args[1]) {
+				return false, "Wrong current password"
+			}
+			value, err := strconv.ParseInt(args[0], 10, 64)
+			if err != nil {
+				return false, "Invalid value"
+			}
+			if value == backendRequests.Load() {
+				return false, msgValueUnchanged
+			}
+			if value < 16 || value > 10000 { // A client has a quarter; and each one takes a port of this machine
+				return false, "Must be from 16 to 10000"
+			}
+			backendRequests.Store(value)
+			return true, "Concurrent requests to a backend saved"
+		},
 		"IT": func(args ...string) (bool, string) {
 			if len(args) != 2 {
 				return false, msgMissingData + " for IT"
@@ -566,7 +613,7 @@ func warnUnlimitedTimeouts() {
 	for _, timeout := range []struct {
 		key  string
 		zero bool
-	}{{"RT", limits.RT == 0}, {"RHT", limits.RHT == 0 && limits.RT == 0}, {"WT", limits.WT == 0}, {"IT", limits.IT == 0 && limits.RT == 0}} {
+	}{{"RT", limits.RT == 0}, {"RHT", limits.RHT == 0 && limits.RT == 0}, {"WT", limits.WT == 0}, {"IT", limits.IT == 0 && limits.RT == 0}, {"BT", backendSilence.Load() == 0}} {
 		if timeout.zero {
 			unlimited = append(unlimited, timeout.key)
 		}

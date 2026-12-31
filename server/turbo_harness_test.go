@@ -241,7 +241,7 @@ var testHooks []testHook
 
 func notedTestHooks() []testHook {
 	return []testHook{
-		hookOf("beforeActionApplied", &beforeActionApplied), hookOf("beforeConfigRead", &beforeConfigRead),
+		hookOf("backends", &backends), hookOf("openStreams", &openStreams), hookOf("beforeActionApplied", &beforeActionApplied), hookOf("beforeConfigRead", &beforeConfigRead),
 		hookOf("beforeFollowing", &beforeFollowing), hookOf("beforeMissingSitesDeleted", &beforeMissingSitesDeleted),
 		hookOf("beforeSessionRenewal", &beforeSessionRenewal), hookOf("beforeSitesScan", &beforeSitesScan),
 		hookOf("beforeUploadSwap", &beforeUploadSwap), hookOf("certificateFileRead", &certificateFileRead),

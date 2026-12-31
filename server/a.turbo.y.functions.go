@@ -499,10 +499,19 @@ func existWildcards(pattern string, domain string) bool {
 // rejects (false: 404) invalid escapes, an encoded "/" or "\", "..", "\", control characters, invalid UTF-8 and what
 // pathSegmentAllowed rejects.
 func cleanRequestPath(raw string) (string, bool) {
+	if strings.Contains(strings.ToLower(raw), "%2f") {
+		return "", false
+	}
+	return decodedRequestPath(raw, true)
+}
+
+// decodedRequestPath is cleanRequestPath for a path that no file may have, without fileNames: an encoded "/" is one, and
+// any name passes.
+func decodedRequestPath(raw string, fileNames bool) (string, bool) {
 	if raw == "" || raw[0] != '/' {
 		return "", false
 	}
-	if lower := strings.ToLower(raw); strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+	if strings.Contains(strings.ToLower(raw), "%5c") {
 		return "", false
 	}
 	decoded, err := url.PathUnescape(raw)
@@ -510,7 +519,7 @@ func cleanRequestPath(raw string) (string, bool) {
 		return "", false
 	}
 	for _, segment := range strings.Split(decoded[1:], "/") {
-		if segment == ".." || !pathSegmentAllowed(segment, windowsNamesApply()) {
+		if segment == ".." || fileNames && !pathSegmentAllowed(segment, windowsNamesApply()) {
 			return "", false
 		}
 	}

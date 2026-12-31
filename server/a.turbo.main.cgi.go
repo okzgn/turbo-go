@@ -1202,6 +1202,9 @@ func (w cgiResponseWriter) WriteHeader(code int) {
 		header.Del("Content-Length")
 	}
 	for name, values := range header {
+		if values == nil { // Left out on purpose, for the server not to guess it (Content-Type)
+			continue
+		}
 		kept := values[:0]
 		for _, value := range values {
 			if headerValueAllowed(value) {

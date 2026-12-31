@@ -101,6 +101,7 @@ type siteViews struct {
 	foldedRewrites     sync.Map // rewriteSite → map[string]string
 	lookalikeRewrites  sync.Map // rewriteSite → *lookalikeRewrites
 	rewriteExpressions sync.Map // Source of a rewrite's expression → compiledExpression
+	proxyExpressions   sync.Map // The same of those of the proxies, which don't take the same
 }
 
 // rewriteSite is the domain and the subdomain of a site in sitesMap.

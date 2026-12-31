@@ -260,7 +260,7 @@ func FuzzRewriteExpressionMatchesTemplate(f *testing.F) {
 		site := siteMatch{siteDomain: "example.com", siteSubdomain: "*", domain: "foo.example.com", subdomain: "foo"}
 		path := cutAt(uri, '?')
 		want := shortcutWords(request, template, site, match, path)
-		got, _, answered := expressionTarget(&responseRecorder{}, &expressionRequest{request: request, site: site, rewriteMatch: match, requestPath: path}, source)
+		got, _, answered := expressionTarget(&responseRecorder{}, &expressionRequest{request: request, site: site, rewriteMatch: match, requestPath: path}, source, false)
 		if answered {
 			if len(want) > maxExpressionTarget { // The expressions have a limit that the templates don't
 				return

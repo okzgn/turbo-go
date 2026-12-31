@@ -43,6 +43,7 @@ type Target uint8
 const (
 	HeaderValue   Target = iota + 1 // The value of a response header: "" sends none
 	RewriteTarget                   // The target of a rewrite ("/…", "http://…" or "https://…"): "" is no rewrite
+	ProxyTarget                     // The same of a proxy, whose address the server visits itself: its host is only written in the expression
 )
 
 // Class is where a text comes from, which decides where it may go.
@@ -249,7 +250,7 @@ func (p *Program) ReadsCookies() bool { return p.cookies }
 // Compile reads an expression for options.Target, and refuses what could break the rules of its target, with its
 // position. One that compiles can only fail, when evaluated, by a text or a header's value too long.
 func Compile(source string, options Options) (*Program, error) {
-	if options.Target != HeaderValue && options.Target != RewriteTarget {
+	if options.Target != HeaderValue && options.Target != RewriteTarget && options.Target != ProxyTarget {
 		return nil, ErrTarget
 	}
 	if len(source) > MaxSource {
@@ -311,9 +312,9 @@ func (p *Program) Header(r Request) (value string, err error) {
 
 // Rewrite gives the parts of the target for r, without the empty ones; none means that the rewrite doesn't apply to r.
 // The caller places and encodes them, and checks again that no part the client chose falls in the host of a
-// redirection.
+// redirection, and that none but the texts falls in that of a proxy.
 func (p *Program) Rewrite(r Request) ([]Part, error) {
-	if p.target != RewriteTarget {
+	if p.target != RewriteTarget && p.target != ProxyTarget {
 		return nil, ErrTarget
 	}
 	return p.evaluate(r)

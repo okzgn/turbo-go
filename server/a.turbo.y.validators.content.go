@@ -156,11 +156,17 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 			if !isFromFile {
 				strVal = replaceURIChars(strVal)
 			}
+			// A proxy is kept as a rewrite, after a P
+			strVal, proxied := cutProxy(strVal)
+			target, mark, noun := expr.RewriteTarget, "", "Rewrite"
+			if proxied {
+				target, mark, noun = expr.ProxyTarget, "P", "Proxy"
+			}
 			if source, isExpression := expressionSource(normalizedExpression(strVal)); isExpression {
 				// Kept with the mode X. One of turbo.config that doesn't compile is kept too, and its paths answer 500
 				// until it is fixed: dropped, they would be served as they were named. What it gives is checked as it
 				// is placed (choose).
-				program, err := compileExpression(expr.RewriteTarget, "", source)
+				program, err := compileExpression(target, "", source)
 				if err != nil {
 					if printErrors {
 						return false, err.Error()
@@ -169,7 +175,7 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 						continue
 					}
 					slog.Warn("turbo.config rewrite whose expression doesn't compile: the paths it takes answer 500", "site", siteKeys[0], "subdomain", siteKeys[1], "source", targetURI, "reason", err.Error())
-				} else if !(isExisting && current == "X"+source) { // Not again for one unchanged
+				} else if !(isExisting && current == mark+"X"+source) { // Not again for one unchanged
 					if program.LabelsBeforeOneLabel() {
 						slog.Warn("Rewrite whose host is SUBDOMAIN and one label: under a wildcard subdomain, the visitor chooses the whole domain of the redirection. Write the rest of the host as a domain of the site", "site", joinedSite(siteKeys[1], siteKeys[0]), "source", targetURI)
 					}
@@ -180,18 +186,18 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 						slog.Warn(valueJoinsTextsWarning, "site", joinedSite(siteKeys[1], siteKeys[0]), "source", targetURI)
 					}
 				}
-				if isExisting && current == "X"+source {
+				if isExisting && current == mark+"X"+source {
 					if printErrors {
-						return false, "Rewrite unchanged"
+						return false, noun + " unchanged"
 					}
 					continue
 				}
-				sitesMap[siteKeys[0]][siteKeys[1]][targetURI] = "X" + source
+				sitesMap[siteKeys[0]][siteKeys[1]][targetURI] = mark + "X" + source
 				if printErrors {
 					if !isExisting {
-						return true, "Rewrite created"
+						return true, noun + " created"
 					}
-					return true, "Rewrite changed"
+					return true, noun + " changed"
 				}
 				continue
 			}
@@ -202,6 +208,15 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				}
 				discardedFromFile(isFromFile, "rewrite", joinedSite(siteKeys[1], siteKeys[0]), targetURI, `the target is empty or has ".."`)
 				continue
+			}
+			if proxied {
+				if problem := proxyTargetProblem(strVal); problem != "" {
+					if printErrors {
+						return false, problem
+					}
+					discardedFromFile(isFromFile, "proxy", joinedSite(siteKeys[1], siteKeys[0]), targetURI, problem)
+					continue
+				}
 			}
 			schemeMode := "N"
 			if lower := strings.ToLower(strVal); strings.HasPrefix(lower, "http://") { // The scheme in any case
@@ -278,11 +293,14 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 				continue
 			}
 			// Compared as it is kept: decoded, and with its scheme in a letter
-			if isExisting && current == schemeMode+strVal {
+			if isExisting && current == mark+schemeMode+strVal {
 				if printErrors {
-					return false, "Rewrite unchanged"
+					return false, noun + " unchanged"
 				}
 				continue
+			}
+			if proxied && proxyOfOnePath(targetURI, strVal) {
+				slog.Warn("Proxy whose target has a path without keywords: every request that it takes asks the backend for that path. To add what follows the source, end it with {REWRITE_COMPLEMENT}; to send the path as it comes, leave the host alone, without its final /", "site", joinedSite(siteKeys[1], siteKeys[0]), "source", targetURI)
 			}
 			if labelsBeforeOneLabel(schemeMode + strVal) {
 				slog.Warn("Rewrite whose host is {SUBDOMAIN} and one label: under a wildcard subdomain, the visitor chooses the whole domain of the redirection. Write the rest of the host as a domain of the site", "site", joinedSite(siteKeys[1], siteKeys[0]), "source", targetURI)
@@ -293,12 +311,12 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 			if textTargetValueJoins(schemeMode + strVal) {
 				slog.Warn(valueJoinsTextsWarning, "site", joinedSite(siteKeys[1], siteKeys[0]), "source", targetURI)
 			}
-			sitesMap[siteKeys[0]][siteKeys[1]][targetURI] = schemeMode + strVal
+			sitesMap[siteKeys[0]][siteKeys[1]][targetURI] = mark + schemeMode + strVal
 			if printErrors {
 				if !isExisting {
-					return true, "Rewrite created"
+					return true, noun + " created"
 				} else {
-					return true, "Rewrite changed"
+					return true, noun + " changed"
 				}
 			}
 		}
@@ -750,7 +768,11 @@ var subdomainContentCheckers = map[string]func(bool, interface{}, bool, ...strin
 // panel. Callers hold the global lock.
 var subdomainContentDeleters = map[string]func(entry string, domain string, subdomain string) (bool, string){
 	"=": func(source string, domain string, subdomain string) (bool, string) {
-		return deleteEntry(sitesMap[domain][subdomain], replaceURIChars(source), "Rewrite")
+		noun := "Rewrite"
+		if source = replaceURIChars(source); isProxy(sitesMap[domain][subdomain][source]) {
+			noun = "Proxy"
+		}
+		return deleteEntry(sitesMap[domain][subdomain], source, noun)
 	},
 	"$": func(extension string, domain string, subdomain string) (bool, string) {
 		return deleteEntry(mimeTypes[joinedSite(subdomain, domain)], strings.TrimPrefix(strings.ToLower(extension), "."), "MIME")

@@ -7,6 +7,37 @@
 - **`turbo.config`** has had the same format since v2.4. An older one is converted, and the first save from the panel keeps the original as `turbo.config.v1.bak`, which going back to v2.3 needs.
 - **Binaries:** v2.5.2 was the first release with binaries after v2.3.rc3; the versions between them are commits of `main`, and v2.5.4 and v2.5.5 are tags without binaries. The published ones are static and built with the latest patch of Go 1.27: check the download with `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
+## v2.7
+
+Reverse proxies: any path of a site can be answered by another server or an internal port, which the visitor doesn't see.
+
+### Upgrading
+
+- Replace the binary. `turbo.config` doesn't change, and nothing else does if you add no proxy.
+- Close the port of each backend to the network, or make it listen only on `127.0.0.1`.
+
+**API and `turbo.config`**
+
+- `addRewrite` takes `proxy>http://…`, and `proxy>=…` with an expression. They are in the same list, `=`: a client that reads it can find them ([API](API_SPECIFICATION.md#proxies)).
+- Adding or deleting a rewrite in the endpoint of a proxy, or inside it, needs the current password. `delRewrite` takes it in `b`.
+- `.` has two settings more, `BT` and `BR`.
+
+**To go back to v2.6**
+
+- Put back the binary. v2.6 drops the proxies, `BT` and `BR` with a warning in the log, and loses them when it saves: keep a copy of `turbo.config`. The paths that a proxy took are answered by the files of the site again.
+
+### New
+
+- Panel: **Add proxy**, in each site and subdomain, with an address or an expression (`addRewrite`).
+- What goes through is sent as it comes, without waiting for the rest, with WebSockets and events (`text/event-stream`).
+- The backend gets the `Host` that the visitor asked for if it is written by its IP, `localhost` or a name without dots, and its own if it is a domain.
+- Panel: **Silence of a proxy** (`BT`, one minute) and **Concurrent requests to a backend** (`BR`, 1024, of which a client may hold a quarter).
+- A proxy that leads back to Turbo answers 508 instead of going round.
+
+### In the repository
+
+- `server/a.turbo.main.proxy.go` is all of it that isn't of the rewrites. It adds no dependencies, and doesn't touch `customNetHttp`.
+
 ## v2.6
 
 On Linux and Windows, the scripts of each site run with a system user of its own, which Turbo makes: they can't read other sites, `turbo.config` nor the keys of the certificates. For that, Turbo starts as root or as administrator. Without it, **scripts don't run** unless you allow it.

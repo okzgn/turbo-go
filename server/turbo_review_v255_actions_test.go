@@ -57,6 +57,7 @@ func r255PanelWithAll(t *testing.T) *r255Panel {
 	for _, entry := range []string{
 		"addSubdomain?s=localhost&d=old", "addRewrite?s=localhost&d=&a=/old&b=/index.html", "addIndex?s=localhost&d=&a=old.html", "addAlias?s=localhost&d=&a=old-alias.test",
 		"addMIME?s=localhost&d=&a=old&b=text/plain&c" + password, "addHeader?s=localhost&d=&a=X-Old&b=1&c" + password, "addPreprocessor?s=localhost&d=&a=old&b=" + url.QueryEscape(toolPath("cgiecho")) + "&c" + password,
+		"addRewrite?s=localhost&d=&a=/proxied/&b=proxy%3Ehttp://127.0.0.1:3000&c" + password, "addRewrite?s=localhost&d=&a=/proxied/covered&b=/index.html&c" + password,
 		"addDenied?s=203.0.113.8&d=4102444800&b" + password, "addHttpCodeResponse?s=405&d=none&b" + password, "addCharsReplace?s=%7C&d=-pipe-&b" + password,
 	} {
 		if rec := apiFrom(serverHandlerFn(false), r255Asker, token, "/admin:inside:"+entry); rec.code != 200 {
@@ -127,15 +128,17 @@ var r255PanelActions = []r255PanelAction{
 	{name: "setMBB", form: "a=5000000", password: "b"}, {name: "setCIL", form: "a=20000", password: "b"}, {name: "setCIS", form: "a=2000", password: "b"},
 	{name: "setCII", form: "a=120", password: "b"}, {name: "setCGL", form: "a=33000", password: "b"}, {name: "setCGP", form: "a=8", password: "b"},
 	{name: "setRT", form: "a=31s", password: "b"}, {name: "setRHT", form: "a=2s", password: "b"}, {name: "setWT", form: "a=32s", password: "b"},
-	{name: "setWFT", form: "a=33s", password: "b"}, {name: "setIT", form: "a=34s", password: "b"},
+	{name: "setWFT", form: "a=33s", password: "b"}, {name: "setIT", form: "a=34s", password: "b"}, {name: "setBT", form: "a=35s", password: "b"}, {name: "setBR", form: "a=64", password: "b"},
 	{name: "addSite", form: "s=new.test"}, {name: "addSubdomain", form: "s=localhost&d=new"},
 	{name: "addRewrite", form: "s=localhost&d=&a=/new&b=/index.html"}, {name: "addRewrite", form: "s=localhost&d=&a=/new&b=https://other.test/", password: "c"},
+	{name: "addRewrite", form: "s=localhost&d=&a=/new&b=proxy%3Ehttp://127.0.0.1:3000", password: "c"}, {name: "addRewrite", form: "s=localhost&d=&a=/proxied/&b=/index.html", password: "c"}, {name: "addRewrite", form: "s=localhost&d=&a=/proxied/new&b=/index.html", password: "c"},
 	{name: "addMIME", form: "s=localhost&d=&a=new&b=text/plain", password: "c"}, {name: "addHeader", form: "s=localhost&d=&a=X-New&b=1", password: "c"},
 	{name: "addPreprocessor", form: "s=localhost&d=&a=new&b={program}", password: "c"}, {name: "addIndex", form: "s=localhost&d=&a=new.html"},
 	{name: "addAlias", form: "s=localhost&d=&a=new-alias.test"}, {name: "addDenied", form: "s=203.0.113.9&d=4102444800", password: "b"},
 	{name: "addHttpCodeResponse", form: "s=404&d=none", password: "b"}, {name: "addCharsReplace", form: "s=%2B&d=-plus-", password: "b"},
 	{name: "delSite", form: "s=localhost&d=", password: "b", onDisk: true}, {name: "delSite", form: "s=localhost&d=old", password: "b", onDisk: true},
-	{name: "delRewrite", form: "s=localhost&d=&a=/old"}, {name: "delMIME", form: "s=localhost&d=&a=old", password: "b"}, {name: "delHeader", form: "s=localhost&d=&a=X-Old", password: "b"},
+	{name: "delRewrite", form: "s=localhost&d=&a=/old"}, {name: "delRewrite", form: "s=localhost&d=&a=/proxied/", password: "b"}, {name: "delRewrite", form: "s=localhost&d=&a=/proxied/covered", password: "b"},
+	{name: "delMIME", form: "s=localhost&d=&a=old", password: "b"}, {name: "delHeader", form: "s=localhost&d=&a=X-Old", password: "b"},
 	{name: "delPreprocessor", form: "s=localhost&d=&a=old", password: "b"}, {name: "delIndex", form: "s=localhost&d=&a=old.html"}, {name: "delAlias", form: "s=localhost&d=&a=old-alias.test"},
 	{name: "delDenied", form: "s=203.0.113.8"}, {name: "delHttpCodeResponse", form: "s=405", password: "b"}, {name: "delCharsReplace", form: "s=%7C", password: "b"},
 	{name: "cfgS", form: "s=localhost&d=&a=1"}, {name: "cfgC", form: "s=localhost&d=&a=0", password: "b"}, {name: "cfgE", form: "s=localhost&d=&a=admin@example.test"},

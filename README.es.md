@@ -17,6 +17,7 @@ Un servidor web HTTP multiplataforma, en un solo binario y con una interfaz visu
 - **HTTPS:** certificados emitidos y renovados con Certbot; TLS 1.3, y TLS 1.2 solo con cifrados modernos; HTTP/2.
 - **Scripts:** un CGI para cada petición (PHP, con `php-cgi`), o un worker que Turbo mantiene en marcha, como `dx-lua` para Lua en un sandbox ([modo dx](./API_SPECIFICATION.es.md#64-el-modo-dx-workers-que-turbo-mantiene)).
 - **Aislamiento:** en Linux y Windows, los scripts de cada sitio se ejecutan con un usuario del sistema propio, que no puede leer otros sitios ni los ajustes de Turbo ([usuarios de los sitios](#usuarios-de-los-sitios)).
+- **Proxies inversos:** a cada ruta de un sitio puede responder otro servidor o un puerto interno, con WebSockets y eventos ([proxies](#proxies)).
 - **Personalización:** reescrituras de URI, cabeceras (fijas o [calculadas en cada petición](./API_SPECIFICATION.es.md#63-expresiones-en-cabeceras-y-reescrituras)), tipos MIME, índices, páginas de error y archivos precomprimidos (`.br`, `.gz`).
 - **Protección:** límites de frecuencia, tamaño y tiempo para las peticiones, IP denegadas y un límite propio contra HTTP/2 Rapid Reset (CVE-2023-44487).
 
@@ -153,6 +154,16 @@ En Linux como root, y en Windows como administrador, Turbo da a cada sitio un us
 - **Otros programas** se ejecutan como `php-cgi`: sin argumentos, en la carpeta del programa y con el script en `SCRIPT_FILENAME`. Los intérpretes que reciben el script como argumento (`python3`, `perl`) necesitan un programa que los envuelva (wrapper).
 - **Lo que recibe un CGI:** no le llegan las cabeceras con `_` en su nombre, y el cuerpo llega entero, con su `CONTENT_LENGTH`. Tras una reescritura, `QUERY_STRING` tiene al final los parámetros del destino.
 
+## Proxies
+
+**Add proxy**, en un sitio o un subdominio, pide un endpoint (`/api/`) y su backend (`http://127.0.0.1:3000`): Turbo le pide lo que hay bajo esa ruta y responde con lo que da. El visitante no lo ve. [Todo el detalle](./API_SPECIFICATION.es.md#proxies).
+
+- **La ruta** llega entera (`/api/users`). Para quitarle el endpoint (`/users`), termine el backend en `/{REWRITE_COMPLEMENT}`.
+- **El sitio entero:** el endpoint `/`. Con una reescritura propia, una ruta vuelve a los archivos del sitio: `/static/` → `/static/{REWRITE_COMPLEMENT}`.
+- **El `Host`** es el del visitante si el backend está escrito por su IP, `localhost` o un nombre sin puntos, y el suyo si es un dominio.
+- **Cierre a la red el puerto del backend**, o haga que solo escuche en `127.0.0.1`: sin Turbo delante, nadie limita quién entra.
+- **Tiene que hablar HTTP en un puerto:** un archivo de socket (`unix:`) o un FastCGI (`php-fpm`) no pueden ser un backend.
+
 ## Certificados
 
 Turbo usa los `fullchain.pem` y `privkey.pem` de la carpeta de cada sitio, emitidos por Certbot desde el panel o puestos ahí a mano, y los vuelve a leer en los 30 s siguientes a un cambio.
@@ -173,6 +184,7 @@ Los errores de los scripts van a los mensajes de Turbo, con las líneas cortadas
 ## Limitaciones Conocidas
 
 - **Detrás de un proxy**, todos los clientes tienen la dirección del proxy: los límites, las IP denegadas, los registros y los inicios de sesión fallidos cuentan para todos juntos. El proxy debe enviar `X-Forwarded-For`, `Forwarded` o `X-Real-IP`: si no lo hace y está en la misma máquina, sus clientes pasan por locales, que pueden usar la contraseña por defecto.
+- **Un proxy inverso** habla HTTP/1.1 con su backend, prueba solo el que tiene, sin repartir las peticiones entre varios ni guardar copias de las respuestas, y no cambia las rutas de las páginas ni de las cookies: un programa que está bajo `/app/` tiene que saberlo.
 - **En Windows sin ser administrador**, `turbo.config` y las claves de los certificados reciben los permisos de su carpeta: limite quién puede leerla. En cualquier caso, las subidas y los borrados esperan hasta 10 s a los archivos en uso del sitio, y después se rechazan.
 - **Los volúmenes de Windows montados en Linux** se reconocen, y sus nombres especiales se rechazan, pero no sus nombres cortos 8.3 en una reescritura: deje lo privado fuera de `@` en lugar de cerrarlo con una reescritura.
 - **La `@` de un sitio puede ser un enlace simbólico**, así que quien puede escribir en la carpeta de un sitio puede publicar todo lo que Turbo puede leer. En Windows como administrador, un sitio así se sirve sin scripts.
