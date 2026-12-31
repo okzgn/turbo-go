@@ -73,6 +73,7 @@ Most of their tests are in `server/turbo_patches_test.go`. "The template" is the
 | **P15** | The header `Status` of a CGI is read in any case, as the others. | `a.server.cgi.host.go` |
 | **P16** | A CGI whose body can't be read whole is killed before its input is closed, so that it doesn't take a part for all of it. | `a.server.cgi.host.go` |
 | **P17** | A CGI is started by the same function as the workers of `dx` (`TurboStartProgram`), the only one that runs scripts. | `a.server.cgi.host.go` |
+| **P18** | An answer given before the whole body is read also reaches a client that asked to close the connection (`Connection: close`, or HTTP/1.0). | `server.go`: `(*conn).serve` |
 
 ### Details that aren't obvious
 
@@ -82,6 +83,7 @@ Most of their tests are in `server/turbo_patches_test.go`. "The template" is the
 - **P10:** reading a multipart can take two or three times its limit in memory. Only `hardUpload` does it, which needs a session.
 - **P14:** the read limit replaces the error of the request only if it cut its headers (`connReader.turboCut`).
 - **P17:** a program only gets files, so that another process can start it. The body of the request, and what it writes to a standard error that isn't a file, go through pipes (`turboStartCGI`), as `exec` did. If the response can't be written to its client, what the CGI started ends with it, as when the client leaves.
+- **P18:** closing a connection with something unread resets it, and a client on Windows loses the answer if it hadn't read it yet. So this connection is now closed as that of the other clients: Turbo ends its side at once, and closes it 0.5 s later (`closeWriteAndWait`).
 
 ### P12: the processes of a CGI
 

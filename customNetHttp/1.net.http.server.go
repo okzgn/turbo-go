@@ -2190,7 +2190,7 @@ func (c *conn) serve(ctx context.Context) {
 		w.finishRequest()
 		c.rwc.SetWriteDeadline(time.Time{})
 		if !w.shouldReuseConnection() {
-			if w.requestBodyLimitHit.Load() || w.closedRequestBodyEarly() {
+			if w.requestBodyLimitHit.Load() || w.closedRequestBodyEarly() || w.reqBody.bodyRemains() { // turbo:P18: also if the client asked to close the connection
 				c.closeWriteAndWait()
 			}
 			return

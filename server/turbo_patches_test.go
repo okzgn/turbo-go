@@ -1359,3 +1359,28 @@ func TestR6_N02_WrappedBodyClosedEarlyClosesConnection(t *testing.T) {
 		}
 	}
 }
+
+// P18: an answer given before the whole body is read reaches a client that asked to close the connection, also over
+// HTTPS. Go closes that connection at once: with something unread the system resets it, and a client on Windows loses
+// the answer if it hadn't read it yet.
+func TestP18_TheAnswerReachesAClientThatIsSendingAndCloses(t *testing.T) {
+	initForTest(t)
+	partly := func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
+		io.CopyN(io.Discard, r.Body, 10)
+		io.WriteString(w, "ok")
+	}
+	plain, secure := forkServer(t, false, partly), forkServer(t, true, partly)
+	for scheme, dial := range map[string]func() (net.Conn, error){
+		"http":  func() (net.Conn, error) { return net.Dial("tcp", plain) },
+		"https": func() (net.Conn, error) { return tls.Dial("tcp", secure, &tls.Config{InsecureSkipVerify: true}) },
+	} {
+		for _, head := range []string{"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n", "POST / HTTP/1.0\r\nHost: x\r\n"} {
+			response, body, err := r255AskAgain(dial, 0, head+"Content-Length: 1000000\r\n\r\n"+strings.Repeat("b", 30000))
+			if err != nil {
+				t.Errorf("%s, %q: %v; expected the whole answer and its end", scheme, head, err)
+			} else if response.StatusCode != 200 || body != "ok" {
+				t.Errorf("%s, %q: %d %q; expected 200 ok", scheme, head, response.StatusCode, body)
+			}
+		}
+	}
+}
