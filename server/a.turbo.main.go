@@ -34,6 +34,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"mime"
 	"net"
 	"net/netip"
 	"net/url"
@@ -190,6 +191,7 @@ func Main(version string) {
 	turboVersion = version
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil))) // systemd keeps stdout in the journal
 	splitProcesses()                                               // As root, only the web process goes on from here
+	go mime.TypeByExtension(".html")                               // On Windows, the first one reads the registry (0.1 s): no visit waits for it
 	version, commit, goVersion := buildDescription()
 	slog.Info("Starting", "server", serverName, "version", version, "commit", commit, "go", goVersion) // They say which advisories apply
 
