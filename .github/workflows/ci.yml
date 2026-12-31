@@ -114,6 +114,10 @@ jobs:
           cache: false
       - name: go test
         run: bash .github/annotate.sh go test -count=1 -timeout 30m ./...
+      - name: go test, as root
+        # The two processes that Turbo is then, and the users of the sites: without root they are skipped (TESTING.md)
+        run: |
+          bash .github/annotate.sh sudo env "PATH=$PATH" go test -count=1 -timeout 15m -run 'Root|BothProcesses|InheritedCapabilities|Giv(e|ing)|SitesAreIsolated|WithUsers|FromAScript|ScriptsEnd|AccountsOfSites|SiteAccount' ./server
       - name: Benchmarks, once
         # So that they keep working: their times aren't compared
         run: bash .github/annotate.sh go test -run '^$' -bench . -benchtime 1x ./...

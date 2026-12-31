@@ -7,6 +7,71 @@
 - **`turbo.config`** tiene el mismo formato desde v2.4. Uno anterior se convierte, y el primer guardado desde el panel conserva el original como `turbo.config.v1.bak`, que hace falta para volver a v2.3.
 - **Binarios:** v2.5.2 fue la primera versión publicada con binarios después de v2.3.rc3; las intermedias son commits de `main`, y v2.5.4 y v2.5.5 son etiquetas sin binarios. Los publicados son estáticos y se compilan con el último parche de Go 1.27: compruebe la descarga con `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
+## v2.6
+
+En Linux y Windows, los scripts de cada sitio se ejecutan con un usuario del sistema propio, que crea Turbo: no pueden leer otros sitios, `turbo.config` ni las claves de los certificados. Para eso, Turbo arranca como root o como administrador. Si no, **los scripts no se ejecutan**, salvo que usted lo permita.
+
+### Al actualizar
+
+**En Linux, con la unidad de referencia**
+
+- Copie la carpeta de sitios, y sustituya el binario **y la unidad** ([`deploy/turbo.service`](deploy/turbo.service)): `sudo cp turbo.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart turbo`. Pase a la nueva lo que hubiera cambiado en la anterior, o déjelo en un añadido (`systemctl edit turbo`). Con la unidad anterior, o con un `User=` suyo, los sitios se sirven, pero sus scripts responden 500.
+- Los permisos cambian en el primer arranque: `/home/server` y la carpeta de cada sitio pasan a `0711`, y cada `@`, a `0750` con el grupo del usuario de su sitio. Lo que guarde junto a los sitios (una copia, una clave) podrían leerlo otros usuarios de la máquina si sus propios permisos lo dejan: el log lo dice.
+- Quien edite los sitios por estar en el grupo `turbo` ya no puede entrar en cada `@`. Copie los archivos como root y devuélvalos con `sudo chown -R turbo:turbo /home/server`: Turbo pone lo demás.
+
+**En Linux, arrancado de otra forma**
+
+- Ponga el binario donde solo root pueda cambiarlo (`/usr/local/bin`) y arránquelo con `sudo` desde la carpeta de sitios. Turbo responde a las peticiones con el usuario dueño de esa carpeta; si es root, con uno nuevo, `turbo`. Para seguir sin root, `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` ejecuta los scripts como hasta ahora.
+
+**En Windows**
+
+- Sustituya el programa y arránquelo desde una consola abierta con "Ejecutar como administrador", en la carpeta de sitios o con `TURBO_DIR`; o [como servicio](README.es.md#como-servicio-de-windows), sin WinSW ni NSSM. Para seguir sin ser administrador, ponga `TURBO_SCRIPTS_WITHOUT_ISOLATION=1`.
+- Si Turbo no acepta su carpeta de sitios, escribe la orden que se lo permite (`icacls … /grant …`). Nunca acepta la raíz del disco de Windows, `C:\Program Files`, `C:\ProgramData` ni la carpeta entera de un usuario.
+- La primera vez, mire si el firewall deja entrar a los visitantes: es otra cuenta la que abre los puertos.
+
+**En macOS**
+
+- Allí los sitios no tienen usuarios: arranque Turbo sin `sudo`, con `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` si tiene scripts. Como root ya no ejecuta ninguno.
+
+**Scripts, en Linux y Windows**
+
+- **Dónde pueden escribir:** los sitios que ya tenían preprocesadores siguen escribiendo en toda la `@`. En uno nuevo, solo en las carpetas de **Writable folders** (`cfgD`). Cuando sepa cuáles necesita un sitio antiguo, elíjalas ahí: es lo que impide que un script cambie las demás.
+- **PHP:** en `php.ini`, `session.save_path = "${TMPDIR}"` (`"${TEMP}"` en Windows). Las sesiones abiertas se pierden: PHP no acepta las de otro usuario.
+- **Programas en una carpeta cerrada** (`php-cgi`, `dx-lua`): cualquier usuario tiene que poder pasar por ella. El log dice cuál no lo permite, con la orden que lo arregla.
+- **Lo que contaba con el usuario de Turbo** deja de funcionar: carpetas de fuera de los sitios en las que escribía un script, tareas de cron, o una base de datos que deja entrar sin contraseña a un usuario del sistema. El nuevo está en **User**, en cada sitio, y puede darle otro nombre.
+- **Los archivos que un script crea con `0600`**, en Linux, no se sirven: Turbo no puede leerlos. Responden 503, y el log lo dice.
+- Un script ya no inicia sesión en el panel con la contraseña por defecto.
+
+**API y `turbo.config`**
+
+- `turbo.config` solo gana `D` en el `!` de cada sitio. En las consultas, `!` lleva también `D`, `U`, `UI` y `UK`, y `.`, `ISO` y `DEF` ([API](API_SPECIFICATION.es.md#85-detalle-operativo-el-usuario-de-cada-sitio-cfgu-cfgk-cfgd)).
+- Turbo deja los desafíos de Certbot en `turbo.certificates/.webroot`, y ya no en la `@` del sitio. En Windows como administrador, la carpeta de Certbot es `C:\ProgramData\Turbo\certificates`, y crea otra cuenta de Let's Encrypt.
+- Los workers dx solo los comparten los sitios con el mismo usuario: puede haber más. Los que están sin uso tienen un límite común, `CGP`.
+
+**Para volver a v2.5.6**
+
+- Ponga de nuevo el binario y, en Linux, la unidad y los permisos: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` y `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. En Windows, borre antes el servicio, si lo creó: v2.5.6 no sabe serlo.
+- `turbo.config` vale tal cual, pero v2.5.6 olvida las carpetas en las que se puede escribir cuando lo guarda. Las cuentas `tb-…` pueden quedarse: no hacen nada.
+
+### Novedades
+
+- Panel: **User**, **User password** y **Writable folders**, en cada sitio y subdominio (`cfgU`, `cfgK`, `cfgD`). Un subdominio usa el usuario de su sitio hasta que se le da uno.
+- Panel: un aviso fijo arriba mientras los sitios no tengan usuarios propios, y otro mientras la contraseña sea la de fábrica.
+- En Linux como root, y en Windows como administrador, Turbo son dos procesos: uno pequeño con privilegios, que no lee lo que llega de la red, y el que responde a las peticiones, sin ellos.
+- En Windows, Turbo puede ser un servicio por sí mismo, con sus mensajes en el Visor de eventos.
+- Borrar un sitio termina todo lo que sus scripts tuvieran en marcha, también lo que se había separado de ellos (`setsid`).
+
+### Correcciones
+
+- HTTP/1: una respuesta dada antes de leer el cuerpo entero (un 404, un 413) le llega a un cliente que pidió cerrar la conexión. En Windows podía perderse.
+- En Windows, la primera visita tras un arranque ya no espera a que se lean los tipos MIME del registro.
+- Panel: un error que llega justo después de un mensaje largo de éxito ya no sale en verde.
+
+### En el repositorio
+
+- Las pruebas de los usuarios de los sitios necesitan root o un administrador ([TESTING.md](TESTING.md#running-the-tests)), y la integración continua las ejecuta.
+- `turbo_windows_amd64.syso` y `turbo_windows_arm64.syso` son el manifiesto que `go build` pone en el programa. Los crea `internal/windowsmanifest`.
+
 ## v2.5.6
 
 Corrige lo que encontró una revisión de v2.5.5; entre ello, que nada decía que un certificado no se estaba renovando hasta que caducaba.

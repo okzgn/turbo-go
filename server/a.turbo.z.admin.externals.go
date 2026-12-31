@@ -709,7 +709,7 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 	for _, siteKey := range sites {
 		jsonBuilder.WriteString(delimiter + jsonString(siteKey) + ":")
 		if !withSubdomains {
-			jsonBuilder.WriteString("{" + createSiteSettingsList(siteKey) + "}")
+			jsonBuilder.WriteString("{" + siteSettingsForPanel(siteKey, "") + "}")
 		} else {
 			jsonBuilder.WriteString(createSubdomainsList(true, siteKey))
 		}
@@ -758,7 +758,7 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 		delimiter = ","
 	}
 
-	return "{" + jsonBuilder.String() + "},\".\":{\"M\":" + jsonString(sitesDirValue.Get()) + ",\"PA\":" + jsonString(panelAccess.Load().setting) + ",\"RT\":\"" + serverTimeLimits.Load().RT.String() + "\",\"RHT\":\"" + serverTimeLimits.Load().RHT.String() + "\",\"WT\":\"" + serverTimeLimits.Load().WT.String() + "\",\"WFT\":\"" + time.Duration(fileWriteTimeout.Load()).String() + "\",\"IT\":\"" + serverTimeLimits.Load().IT.String() + "\",\"MUB\":\"" + strconv.FormatInt(maxURILength.Load(), 10) + "\",\"MHB\":\"" + strconv.FormatInt(maxHeaderBytes.Load(), 10) + "\",\"MBB\":\"" + strconv.FormatInt(maxBodySize.Load(), 10) + "\",\"CIL\":\"" + strconv.FormatInt(serverRequestLimits.CIL.Load()/int64(time.Millisecond), 10) + "\",\"CIS\":\"" + strconv.FormatInt(serverRequestLimits.CIS.Load()/int64(time.Millisecond), 10) + "\",\"CII\":\"" + strconv.FormatInt(serverRequestLimits.CII.Load(), 10) + "\",\"CGL\":\"" + strconv.FormatInt(globalRequestLimit.Load(), 10) + "\",\"CGP\":\"" + strconv.FormatInt(cgiProcesses.Load(), 10) + "\"" + panelCertSettingsJSON(!includeCredentials) + isolationJSON(!includeCredentials) + credentials + "}}"
+	return "{" + jsonBuilder.String() + "},\".\":{\"M\":" + jsonString(sitesDirValue.Get()) + ",\"PA\":" + jsonString(panelAccess.Load().setting) + ",\"RT\":\"" + serverTimeLimits.Load().RT.String() + "\",\"RHT\":\"" + serverTimeLimits.Load().RHT.String() + "\",\"WT\":\"" + serverTimeLimits.Load().WT.String() + "\",\"WFT\":\"" + time.Duration(fileWriteTimeout.Load()).String() + "\",\"IT\":\"" + serverTimeLimits.Load().IT.String() + "\",\"MUB\":\"" + strconv.FormatInt(maxURILength.Load(), 10) + "\",\"MHB\":\"" + strconv.FormatInt(maxHeaderBytes.Load(), 10) + "\",\"MBB\":\"" + strconv.FormatInt(maxBodySize.Load(), 10) + "\",\"CIL\":\"" + strconv.FormatInt(serverRequestLimits.CIL.Load()/int64(time.Millisecond), 10) + "\",\"CIS\":\"" + strconv.FormatInt(serverRequestLimits.CIS.Load()/int64(time.Millisecond), 10) + "\",\"CII\":\"" + strconv.FormatInt(serverRequestLimits.CII.Load(), 10) + "\",\"CGL\":\"" + strconv.FormatInt(globalRequestLimit.Load(), 10) + "\",\"CGP\":\"" + strconv.FormatInt(cgiProcesses.Load(), 10) + "\"" + panelCertSettingsJSON(!includeCredentials) + isolationJSON(!includeCredentials) + defaultPasswordJSON(!includeCredentials) + credentials + "}}"
 }
 
 // dormantSitesList is the "~" entry of the panel's list of sites: those whose folder isn't there (dormantSites), as
@@ -801,17 +801,27 @@ func createSubdomainsList(withData bool, domain string) string {
 		case withData:
 			jsonBuilder.WriteString(createSubdomainData(domain, subdomain))
 		case subdomain != "":
-			jsonBuilder.WriteString("{" + createSiteSettingsList(subdomain+"."+domain) + "}") // Every subdomain and site shows in the panel whether HTTPS is on
+			jsonBuilder.WriteString("{" + siteSettingsForPanel(domain, subdomain) + "}") // Every subdomain and site shows in the panel whether HTTPS is on
 		default:
-			jsonBuilder.WriteString("{" + createSiteAliasList(domain) + "," + createSiteSettingsList(domain) + "}")
+			jsonBuilder.WriteString("{" + createSiteAliasList(domain) + "," + siteSettingsForPanel(domain, "") + "}")
 		}
 		delimiter = ","
 	}
 	return "{" + jsonBuilder.String() + "}"
 }
 
-// createSubdomainData is the JSON of everything of a subdomain of a site (the root is "").
+// createSubdomainData is the JSON of everything of a subdomain of a site (the root is ""), as turbo.config has it.
 func createSubdomainData(domain string, subdomain string) string {
+	return "{" + subdomainLists(domain, subdomain) + "," + createSiteSettingsList(joinedSite(subdomain, domain)) + "}"
+}
+
+// subdomainDataForPanel is createSubdomainData as the panel gets it.
+func subdomainDataForPanel(domain string, subdomain string) string {
+	return "{" + subdomainLists(domain, subdomain) + "," + siteSettingsForPanel(domain, subdomain) + "}"
+}
+
+// subdomainLists are the members of createSubdomainData but the settings.
+func subdomainLists(domain string, subdomain string) string {
 	siteKey := joinedSite(subdomain, domain)
 	var jsonBuilder strings.Builder
 	jsonBuilder.WriteString("\"=\":{")
@@ -859,8 +869,7 @@ func createSubdomainData(domain string, subdomain string) string {
 		delimiter = ","
 	}
 	jsonBuilder.WriteString("}," + createSiteAliasList(siteKey))
-	jsonBuilder.WriteString("," + createSiteSettingsList(siteKey))
-	return "{" + jsonBuilder.String() + "}"
+	return jsonBuilder.String()
 }
 
 // createSiteAliasList is the "&" member of a site's JSON: its aliases.

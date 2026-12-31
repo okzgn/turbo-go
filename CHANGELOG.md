@@ -7,6 +7,71 @@
 - **`turbo.config`** has had the same format since v2.4. An older one is converted, and the first save from the panel keeps the original as `turbo.config.v1.bak`, which going back to v2.3 needs.
 - **Binaries:** v2.5.2 was the first release with binaries after v2.3.rc3; the versions between them are commits of `main`, and v2.5.4 and v2.5.5 are tags without binaries. The published ones are static and built with the latest patch of Go 1.27: check the download with `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
+## v2.6
+
+On Linux and Windows, the scripts of each site run with a system user of its own, which Turbo makes: they can't read other sites, `turbo.config` nor the keys of the certificates. For that, Turbo starts as root or as administrator. Without it, **scripts don't run** unless you allow it.
+
+### Upgrading
+
+**On Linux, with the reference unit**
+
+- Copy the sites folder, and replace the binary **and the unit** ([`deploy/turbo.service`](deploy/turbo.service)): `sudo cp turbo.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart turbo`. Take what you had changed in the old one to the new one, or keep it in a drop-in (`systemctl edit turbo`). With the old unit, or a `User=` of yours, sites are served, but their scripts answer 500.
+- The permissions change at the first start: `/home/server` and the folder of each site become `0711`, and each `@`, `0750` with the group of the user of its site. What you keep next to the sites (a copy, a key) could be read by other users of the machine if its own permissions let them: the log says so.
+- Someone who edits the sites as a member of the group `turbo` can no longer enter each `@`. Copy the files as root, and give them back with `sudo chown -R turbo:turbo /home/server`: Turbo sets the rest.
+
+**On Linux, started in another way**
+
+- Put the binary where only root can change it (`/usr/local/bin`), and start it with `sudo` from the sites folder. Turbo answers the requests with the user that owns that folder; if it is root, with a new one, `turbo`. To go on without root, `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` runs the scripts as until now.
+
+**On Windows**
+
+- Replace the program, and start it from a console opened with "Run as administrator", in the sites folder or with `TURBO_DIR`; or [as a service](README.md#as-a-windows-service), without WinSW nor NSSM. To go on without administrator rights, set `TURBO_SCRIPTS_WITHOUT_ISOLATION=1`.
+- If Turbo doesn't take your sites folder, it writes the order that lets it (`icacls … /grant …`). It never takes the root of the disk of Windows, `C:\Program Files`, `C:\ProgramData` nor the whole folder of a user.
+- The first time, look at whether the firewall lets the visitors in: it is another account that opens the ports.
+
+**On macOS**
+
+- Sites have no users there: start Turbo without `sudo`, with `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` if it has scripts. As root it no longer runs any.
+
+**Scripts, on Linux and Windows**
+
+- **Where they can write:** the sites that already had preprocessors go on writing in the whole `@`. In a new one, only in the folders of **Writable folders** (`cfgD`). Once you know which ones an old site needs, choose them there: that is what keeps a script from changing the others.
+- **PHP:** in `php.ini`, `session.save_path = "${TMPDIR}"` (`"${TEMP}"` on Windows). The open sessions are lost: PHP doesn't take those of another user.
+- **Programs in a closed folder** (`php-cgi`, `dx-lua`): every user has to be able to go through it. The log says which one isn't, with the order that solves it.
+- **What counted on the user of Turbo** stops working: folders out of the sites in which a script wrote, tasks of cron, or a database that lets in a user of the system without a password. The new one is in **User**, in each site, and you can give it another name.
+- **Files that a script makes with `0600`**, on Linux, aren't served: Turbo can't read them. They answer 503, and the log says so.
+- A script no longer signs in to the panel with the default password.
+
+**API and `turbo.config`**
+
+- `turbo.config` only gets `D` in the `!` of each site. In the queries, `!` has `D`, `U`, `UI` and `UK` too, and `.`, `ISO` and `DEF` ([API](API_SPECIFICATION.md#85-operational-detail-the-user-of-each-site-cfgu-cfgk-cfgd)).
+- Turbo makes the challenges of Certbot in `turbo.certificates/.webroot`, no longer in the `@` of the site. On Windows as administrator, Certbot's folder is `C:\ProgramData\Turbo\certificates`, and it makes a new account of Let's Encrypt.
+- The workers dx are shared only by the sites with the same user: there may be more. The idle ones have a common limit, `CGP`.
+
+**To go back to v2.5.6**
+
+- Put back the binary and, on Linux, the unit and the permissions: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` and `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. On Windows, delete the service first, if you made it: v2.5.6 can't be one.
+- `turbo.config` works as it is, but v2.5.6 forgets the writable folders when it saves. The accounts `tb-…` can stay: they do nothing.
+
+### New
+
+- Panel: **User**, **User password** and **Writable folders**, in each site and subdomain (`cfgU`, `cfgK`, `cfgD`). A subdomain uses the user of its site until you give it one.
+- Panel: a notice stays on top while the sites have no users of their own, and another one while the password is the default one.
+- On Linux as root, and on Windows as administrator, Turbo is two processes: a small one with privileges, which doesn't read what comes from the network, and the one that answers the requests, without them.
+- On Windows, Turbo can be a service by itself, with its messages in the Event Viewer.
+- Deleting a site ends all that its scripts had running, also what had left them behind (`setsid`).
+
+### Fixes
+
+- HTTP/1: an answer given before the whole body is read (a 404, a 413) reaches a client that asked to close the connection. On Windows, it could be lost.
+- On Windows, the first visit after a start no longer waits for the MIME types to be read from the registry.
+- Panel: an error that comes just after a long message of success is no longer shown in green.
+
+### In the repository
+
+- The tests of the users of the sites need root or an administrator ([TESTING.md](TESTING.md#running-the-tests)), and the continuous integration runs them.
+- `turbo_windows_amd64.syso` and `turbo_windows_arm64.syso` are the manifest that `go build` puts in the program. `internal/windowsmanifest` makes them.
+
 ## v2.5.6
 
 It fixes what a review of v2.5.5 found; among it, that nothing said that a certificate wasn't being renewed until it had expired.

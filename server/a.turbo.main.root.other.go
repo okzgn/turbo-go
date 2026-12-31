@@ -59,6 +59,12 @@ func reviewSites() {}
 
 func settleSite(string) string { return "" }
 
+func siteUserShown(string) (name string, of string, password bool) { return "", "", false }
+
+func renameSiteUser(string, string) (bool, string) { return false, msgNoIsolation }
+
+func setSiteUserPassword(string, string) (bool, string) { return false, msgNoIsolation }
+
 func resetSiteAccess(string) {}
 
 func permissionsOfUpload(string, string, string) {}

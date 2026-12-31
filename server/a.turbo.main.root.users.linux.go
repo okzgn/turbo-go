@@ -262,6 +262,17 @@ func renameAccount(from string, to string) error {
 	return nil
 }
 
+// renamed does nothing: a script gets the name of its user from the system, which has the new one.
+func (users *siteUsers) renamed(string, siteUser) {}
+
+// hasPassword says whether an account can be used with a password. The system keeps it, and someone may have changed it
+// there.
+func hasPassword(account siteUser) bool {
+	kept, _ := os.ReadFile("/etc/shadow")
+	_, hash, found := strings.Cut("\n"+string(kept), "\n"+account.Name+":")
+	return found && strings.HasPrefix(hash, "$")
+}
+
 // changePassword gives an account a password, and a shell with which it can be used; "" takes both away.
 func (users *siteUsers) changePassword(_ string, account siteUser, password string) error {
 	if _, err := user.Lookup(account.Name); err != nil {

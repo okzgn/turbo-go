@@ -92,9 +92,9 @@ func TestR255_B21_AnActionIsOfTheSiteItWasAskedFor(t *testing.T) {
 		}
 	}
 	// The entries that are added and deleted (12), a setting and the one that is emptied before it, the certificate
-	// that is being issued, the e-mail, the subdomain added, what is uploaded, and the deletion
-	if sent != 19 {
-		t.Errorf("%d requests of a site; expected 19", sent)
+	// that is being issued, the e-mail, the subdomain added, what is uploaded, the deletion, and what is of its user
+	if sent != 20 {
+		t.Errorf("%d requests of a site; expected 20", sent)
 	}
 	for _, accepted := range r255After(t, script, `(?:okFn: |send = )function\([^)]*\)\{`) {
 		if strings.Contains(accepted, "getCurrentContext(") {

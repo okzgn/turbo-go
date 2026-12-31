@@ -26,7 +26,7 @@ aside > section, header, .breadcrumb-frame, .btn-add-entry, .entry-list { width:
 [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { height: 1.5rem; }
 h1 img { height: 2rem; }
 legend { text-transform: uppercase; }
-header p, #isolation-notice, .breadcrumb-frame, .btn-add-entry, [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { text-align: center; }
+header p, .fixed-notice, .breadcrumb-frame, .btn-add-entry, [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { text-align: center; }
 header a, .breadcrumb-frame, .breadcrumb-frame + ul, .btn-add-entry, legend, fieldset a::before, [href$="setC"] { font-weight: bold; }
 .data-block a i { font-style: normal; }
 [data-error]::after, [data-ok]::after, [data-action-delete], #sec-aliases .entry-list a::after { line-height: 1.5; }
@@ -36,7 +36,7 @@ h2, aside > section a, section > a:first-child { font-size: 1.2rem; }
 ul { list-style: none; }
 aside, section, #link-site-breadcrumb + ul, #panel-subdomain > ul, #sec-aliases .entry-list { justify-content: center; }
 header h1, header h2, header p, .data-block a, header a > *, header a::after, aside > fieldset { align-self: center; }
-#isolation-notice { padding: 0.75rem 1rem 0; }
+.fixed-notice { padding: 0.75rem 1rem 0; }
 header p { flex-grow: 1; }
 header a { flex-shrink: 0; }
 aside, .breadcrumb-frame + ul, section, .data-block, .entry-list { flex-wrap: wrap; }
@@ -51,7 +51,7 @@ main[data-active-site], section[data-active-subdomain], .breadcrumb-frame { disp
 [data-action-delete], .data-block a span, #sec-aliases .entry-list a::after { background: rgba(0, 0, 0, 0.125); }
 legend { background: linear-gradient(to top, transparent, #fff 50%); }
 header, section, fieldset, .data-block { background: linear-gradient(to top, transparent calc(100% - 1rem), #fff); }
-[data-error], #isolation-notice, [data-action-delete], #btn-delete-entity, #sec-aliases .entry-list a::after { color: #c00; }
+[data-error], .fixed-notice, [data-action-delete], #btn-delete-entity, #sec-aliases .entry-list a::after { color: #c00; }
 .btn-add-entry { color: #004e9b !important; }
 [data-ok], .data-block a span::after { color: #090 !important; }
 [data-has-https] { color: #360 !important }
@@ -289,7 +289,8 @@ document.addEventListener('DOMContentLoaded', function(){
 		uploadFilesLink, uploadFileInput, addSubdomainLink, addRewriteLink,
 		addMimeLink, addHeaderLink, requestTimingFieldset, requestRateFieldset,
 		addAliasLink, reservedKeysMap, entryLists, newEntryHandlersByContainer,
-		generalSettingsDefs, siteSettingsDefs, fieldsetLegendsList, signOutLink, closeSessionsLink, siteEmailLink;
+		generalSettingsDefs, siteSettingsDefs, fieldsetLegendsList, signOutLink, closeSessionsLink, siteEmailLink,
+		siteUserLink, siteUserPasswordLink, writableFoldersLink, sitesHaveUsers;
 	function $q(selector, single, root){ return (root || document)[!single ? 'querySelectorAll' : 'querySelector'](selector); }
 	function apiRequest(url, bodyOrOnSuccess, onSuccess, onError, xhr, isSuccessInSecondArg, responseTextOrHandler, handleError, context, requestBody){
 	    context = typeof this === 'function' ? this : parseResponse,
@@ -618,16 +619,20 @@ document.addEventListener('DOMContentLoaded', function(){
 	function updatePanelAccessWarning(link){
 		link = $q('[href="/admin:inside:setPA"]', 1), link.innerText = 'Where the panel answers' + (panelHasOwnHost(generalSettingsDefs['PA'].value) ? '' : ' (warning: no host of its own)');
 	}
-	function updateIsolationNotice(notice, noticeEl){ // Fixed while the sites have no users of their own
-		noticeEl = $q('#isolation-notice', 1), noticeEl.innerText = (notice && notice != '1' ? notice : '');
-		if(noticeEl.innerText){ delete noticeEl.dataset.isHidden; } else{ noticeEl.dataset.isHidden = ''; }
+	function setNotice(selector, notice, noticeEl){ // One stays under the header until what it says is solved
+		noticeEl = $q(selector, 1), noticeEl.innerText = notice;
+		if(notice){ delete noticeEl.dataset.isHidden; } else{ noticeEl.dataset.isHidden = ''; }
+	}
+	function updateNotices(general){
+		sitesHaveUsers = general['ISO'] == '1', setNotice('#isolation-notice', (sitesHaveUsers ? '' : general['ISO'] || '')),
+		setNotice('#password-notice', (general['DEF'] == '1' ? 'The panel has the default password (Admin), which only signs in from this machine. Change it in "General settings": "Change password".' : ''));
 	}
 	function loadInitialData(isRetry){
 		(delete mainPanel.loaded), apiRequest.call(parseProxyResponse, '/admin:inside:sites', function(a, b, isRetry, d){
 			if(typeof (a = parseJsonResponse(a)) == 'string'){ return (statusMessageEl.dataset.error = a); }
 			renderSitesList(sitesListSection, a), renderDormantSites(dormantSitesSection, a['~']), charReplacementMap = {};
 			for(b in a[CONFIG_KEYS.GENERAL_CONFIG]){ if(b in generalSettingsDefs && typeof generalSettingsDefs[b].value == 'undefined'){ generalSettingsDefs[b].value = a[CONFIG_KEYS.GENERAL_CONFIG][b]; } }
-			updatePanelAccessWarning(), updatePanelCertificate(a[CONFIG_KEYS.GENERAL_CONFIG]), updateIsolationNotice(a[CONFIG_KEYS.GENERAL_CONFIG]['ISO']);
+			updatePanelAccessWarning(), updatePanelCertificate(a[CONFIG_KEYS.GENERAL_CONFIG]), updateNotices(a[CONFIG_KEYS.GENERAL_CONFIG]);
 			for(b in a[CONFIG_KEYS.CHARS_REPLACE]){
 				isRetry = a[CONFIG_KEYS.CHARS_REPLACE][b], d = 0;
 				switch(typeof isRetry){
@@ -675,13 +680,17 @@ document.addEventListener('DOMContentLoaded', function(){
 		if(!Object.keys(rawJson).length){ return 'Empty content'; }
 		return rawJson;
 	}
+	function decodeSetting(value){ // As the server escapes them, with a "+" for each space
+		value = String(value || '').replace(/\+/g, ' ');
+		try { return decodeURIComponent(value); }
+		catch(__e){ return self['unescape'] ? unescape(value) : value; }
+	}
 	function applySettingsFromQuery(unusedContainer, queryParams, settingsDefs, settingKey, pendingSettingCalls){
 		pendingSettingCalls = {};
 		for(settingKey in queryParams){
 			if(!settingsDefs[settingKey] || typeof settingsDefs[settingKey] != 'object' || !settingsDefs[settingKey].element){ continue; }
 			if(typeof settingsDefs[settingKey].setting == 'function'){ pendingSettingCalls[settingKey] = 1; }
-			try { settingsDefs[settingKey].value = decodeURIComponent(queryParams[settingKey]); }
-			catch(__e){ settingsDefs[settingKey].value = self['unescape'] ? unescape(queryParams[settingKey]) : queryParams[settingKey]; }
+			settingsDefs[settingKey].value = decodeSetting(queryParams[settingKey]);
 		}
 		for(settingKey in pendingSettingCalls){ settingsDefs[settingKey].setting(queryParams[settingKey]); }
 	}
@@ -876,7 +885,10 @@ document.addEventListener('DOMContentLoaded', function(){
 	fieldsetLegendsList = $q('fieldset legend'),
 	signOutLink = $q('[href="/admin:signout:"]', 1),
 	closeSessionsLink = $q('#btn-close-sessions', 1),
-	siteEmailLink = $q('#btn-site-email', 1);
+	siteEmailLink = $q('#btn-site-email', 1),
+	siteUserLink = $q('#btn-site-user', 1),
+	siteUserPasswordLink = $q('#btn-site-user-password', 1),
+	writableFoldersLink = $q('#btn-writable-folders', 1);
 
 	reservedKeysMap = Object.assign(Object.create(null), { // Without a prototype: "constructor" is no reserved key
 		'~': {}, // The sites kept without their folder, listed apart
@@ -973,6 +985,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		return 'Where the panel answers (comma-separated hosts or CIDR networks; * = any. Recommended: a host of its own for the panel that serves no site; the networks limit who gets in)' + (panelHasOwnHost(value) ? '' : '. Warning: without a host of its own, the panel shares its origin with the sites and a page served by Turbo could use its session') + ':';
 	},
 	generalSettingsDefs['PA'].ok = updatePanelAccessWarning,
+	generalSettingsDefs['P'].ok = function(){ setNotice('#password-notice', ''); }, // No new one can be the default
 	requestLimitsFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl), generalSettingsFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl), requestTimingFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl), requestRateFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl);
 	siteSettingsDefs = {
 		'S': {
@@ -998,6 +1011,22 @@ document.addEventListener('DOMContentLoaded', function(){
 			valueFn: toggleValue,
 			ok: function(context, value){ noteSetting(context, 'Z', value); },
 			setting: updateToggleButtonText
+		},
+		'U': { // The user that runs the scripts, whose it is and whether it has a password: their links (siteUserLink)
+			setting: function(of){
+				of = siteSettingsDefs['UI'].value,
+				siteUserLink.innerText = 'User' + (this.value ? ': ' + this.value + (of ? ' (that of ' + of + ')' : '') : ''),
+				siteUserPasswordLink.innerText = 'User password' + (siteSettingsDefs['UK'].value == '1' ? ' (set)' : '');
+				[siteUserLink, siteUserPasswordLink, writableFoldersLink].forEach(function(link){
+					if(!sitesHaveUsers || (of && link == siteUserPasswordLink)){ link.parentNode.dataset.isHidden = ''; } // The password of the user of another site is changed there
+					else { (delete link.parentNode.dataset.isHidden); }
+				});
+			}
+		},
+		'UI': { element: true },
+		'UK': { element: true },
+		'D': {
+			setting: function(){ writableFoldersLink.innerText = 'Writable folders (' + (!this.value ? 'none' : (this.value == '/' ? 'all' : this.value.split(',').length)) + ')'; }
 		},
 		'E': {
 			element: true,
@@ -1316,6 +1345,63 @@ document.addEventListener('DOMContentLoaded', function(){
 			} };
 		} });
 	};
+	// The user that runs the scripts of a site (cfgU), its password (cfgK) and the folders in which it can write (cfgD).
+	// They have handlers of their own, as an empty value also says something.
+	function changeSiteUser(link, context, value, step){ // The last step of a dialog: the current password
+		step.next = { type: 'prompt', secret: true, required: true, abortOnCancel: true, text: 'Current password of the panel:', okFn: function(z, password){
+			apiRequest(link.getAttribute('href') + context.request + '&a=' + encodeURIComponent(value) /* cfg<KEY> takes its values as sent */ + '&b=' + encodeURIComponent(password), function(r){ sayFor(context, 'ok', r), readSiteUsers(context); }, function(e){ sayFor(context, 'error', e); });
+		} };
+	}
+	// readSiteUsers takes from the server the users of a site and of its subdomains, which may share one, and their
+	// folders, as it keeps them.
+	function readSiteUsers(context){
+		apiRequest.call(parseProxyResponse, '/admin:inside:subdomains?s=' + encodeURIComponent(context.domain), function(r){
+			if(typeof (r = parseJsonResponse(r)) == 'string'){ return; }
+			Object.keys(r).forEach(function(subdomain, settings){
+				if(!(settings = r[subdomain][CONFIG_KEYS.SITE_CONFIG])){ return; }
+				['D', 'UI', 'UK', 'U'].forEach(function(key){ // U shows the ones before it
+					noteSetting({ domain: context.domain, subdomain: subdomain, request: '?s=' + encodeURIComponent(context.domain) + '&d=' + encodeURIComponent(subdomain) }, key, decodeSetting(settings[key]));
+				});
+			});
+		}, function(){});
+	}
+	siteUserLink.onclick = function(a, context, saved, of){
+		a.preventDefault(), a.stopPropagation();
+		context = getCurrentContext(), of = siteSettingsDefs['UI'].value, saved = (of ? '' : siteSettingsDefs['U'].value || '');
+		showDialog('prompt', {
+			text: (of ? 'The scripts of "' + context.site + '" run with the user of "' + of + '", and can read what it has. To separate them, name a user of their own' : 'User that runs the scripts of "' + context.site + '"') +
+				' (tb- and up to 17 lowercase letters, digits, - or _' + (of ? '' : (context.subdomain ? '; empty: that of its site' : '; empty: the name that Turbo gave it')) + '):',
+			value: saved,
+			placeholder: 'tb-…',
+			okFn: function(o, name){ if((name = (name || '').trim()) != saved){ changeSiteUser(siteUserLink, context, name, o); } }
+		});
+	};
+	siteUserPasswordLink.onclick = function(a, context){
+		a.preventDefault(), a.stopPropagation(), context = getCurrentContext();
+		showDialog('prompt', {
+			text: 'New password for the account "' + (siteSettingsDefs['U'].value || '') + '", to use it out of Turbo (12 to 64 characters; empty: only Turbo uses it):',
+			secret: true,
+			okFn: function(o, password){
+				if(!password){
+					if(siteSettingsDefs['UK'].value != '1'){ return; }
+					o.next = { type: 'confirm', text: 'Remove the password of the account?', okFn: function(c){ changeSiteUser(siteUserPasswordLink, context, '', c); } };
+					return;
+				}
+				o.next = { type: 'prompt', secret: true, required: true, abortOnCancel: true, text: 'Repeat the new password:', okFn: function(y, again){
+					if(again !== password){ return (statusMessageEl.dataset.error = 'The two passwords are different: nothing was changed'); }
+					changeSiteUser(siteUserPasswordLink, context, password, y);
+				} };
+			}
+		});
+	};
+	writableFoldersLink.onclick = function(a, context){
+		a.preventDefault(), a.stopPropagation(), context = getCurrentContext();
+		showDialog('prompt', {
+			text: 'Folders of "' + context.site + '" in which its scripts can write, separated by commas (uploads, data/cache…; /: all of them; empty: none):',
+			value: siteSettingsDefs['D'].value || '',
+			okFn: function(o, folders){ changeSiteUser(writableFoldersLink, context, folders || '', o); } // Also the same ones: their permissions are set again
+		});
+	};
 	uploadFilesLink.onclick = function(a){
 		a.preventDefault(), opening++, uploadFileInput.context = getCurrentContext(), // The files chosen are for what is open now
 		uploadFileInput['webkitdirectory'] = true,
@@ -1555,10 +1641,12 @@ document.addEventListener('DOMContentLoaded', function(){
 	});
 	observeMutations(statusMessageEl, 'attributes', function(a){
 		if(this.attributeName == 'data-error' && a.dataset.error){
+			(delete a.dataset.largeOk); // Of a message that this one replaces: it would be in green
 			if(a.dataset.error.length > 50 || self.scrollY != 0){ a.dataset.largeError = ''; }
 			clearTimeout(statusMessageEl.T), (delete a.dataset.ok), console.error(a.dataset.error), a.innerText = a.dataset.error, statusMessageEl.T = setTimeout(function(){ a.onclick(), (delete a.dataset.largeError); }, 7890);
 		}
 		if(this.attributeName == 'data-ok' && a.dataset.ok){
+			(delete a.dataset.largeError);
 			if(a.dataset.ok.length > 50 || self.scrollY != 0){ a.dataset.largeOk = ''; }
 			clearTimeout(statusMessageEl.T), (delete a.dataset.error), a.innerText = a.dataset.ok;
 			// What an upload left out stays on the screen until it is closed
@@ -1595,7 +1683,8 @@ document.addEventListener('DOMContentLoaded', function(){
 		<a target="_blank" rel="noopener noreferrer" href="https://okzgn.com"><span>Help</span></a>
 		<a href="/admin:signout:"><span>Sign out</span></a>
 	</header>
-	<p id="isolation-notice" data-is-hidden></p>
+	<p id="isolation-notice" class="fixed-notice" data-is-hidden></p>
+	<p id="password-notice" class="fixed-notice" data-is-hidden></p>
 	<aside>
 		<fieldset id="sec-general-settings">
 			<legend>General settings</legend>
@@ -1663,6 +1752,9 @@ document.addEventListener('DOMContentLoaded', function(){
 			<li><a data-true-text="Enable the redirect from root to www?" data-false-text="Disable the redirect from root to www?" data-true="R. www" data-false="No r. www" href="/admin:inside:cfgW">R. www</a></li>
 			<li><a data-true-text="Enable the redirect from www to root?" data-false-text="Disable the redirect from www to root?" data-true="R. root" data-false="No r. root" href="/admin:inside:cfgR">R. root</a></li>
 			<li><a data-true-text="Serve the precompressed files of this site (file.br, file.gz) to the requests that accept them?" data-false-text="Stop serving the precompressed files of this site?" data-true="Precompressed" data-false="No precompressed" href="/admin:inside:cfgZ">Precompressed</a></li>
+			<li><a id="btn-site-user" href="/admin:inside:cfgU">User</a></li>
+			<li><a id="btn-site-user-password" href="/admin:inside:cfgK">User password</a></li>
+			<li><a id="btn-writable-folders" href="/admin:inside:cfgD">Writable folders</a></li>
 			<li><a id="btn-upload-files" href="/admin:inside:hardUpload">Upload files</a></li>
 			<li><a id="btn-delete-entity" data-site-text="Delete site" data-subdomain-text="Delete subdomain" href="/admin:inside:delSite">Delete site</a></li>
 		</ul>

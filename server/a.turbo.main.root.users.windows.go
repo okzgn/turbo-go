@@ -669,23 +669,38 @@ func (users *siteUsers) makeAccount(site string, entry *siteUser) error {
 			return err
 		}
 	}
-	user := systemUser{name: entry.Name, id: users.idOf(*entry)}
-	password := ""
-	if entry.Password != "" {
-		if password, err = decryptForMachine(entry.Password); err != nil {
-			return errors.New("the password of its account can't be read, and has to be written in the panel again: " + err.Error())
-		}
-	}
-	session, err := newAccountSession(user, password)
+	session, err := users.startOf(*entry)
 	if err != nil {
 		return err
 	}
-	closeToOthers(user, password != "")
-	if err := readyHome(users.data+"/"+users.defaultName(site), user.id); err != nil {
+	closeToOthers(session.user, entry.Password != "")
+	if err := readyHome(users.data+"/"+users.defaultName(site), session.user.id); err != nil {
 		return errors.New("its home folder can't be made: " + err.Error())
 	}
 	users.keepSession(site, session)
 	return nil
+}
+
+// startOf starts the session of an account of the list, with the password that the panel gave it or a new random one.
+func (users *siteUsers) startOf(account siteUser) (*accountSession, error) {
+	password := ""
+	if account.Password != "" {
+		var err error
+		if password, err = decryptForMachine(account.Password); err != nil {
+			return nil, errors.New("the password of its account can't be read, and has to be written in the panel again: " + err.Error())
+		}
+	}
+	return newAccountSession(systemUser{name: account.Name, id: users.idOf(account)}, password)
+}
+
+// renamed gives the user of a site a new session: in the one that it had, the system goes on saying the previous name.
+func (users *siteUsers) renamed(site string, account siteUser) {
+	session, err := users.startOf(account)
+	if err != nil {
+		slog.Warn("The user of a site has another name, but its scripts see the previous one until Turbo starts again", "site", siteOfFolder(site), "user", account.Name, "error", err)
+		return
+	}
+	users.keepSession(site, session)
 }
 
 func (users *siteUsers) keepSession(site string, session *accountSession) {
@@ -747,6 +762,9 @@ func renameAccount(from string, to string) error {
 	}
 	return nil
 }
+
+// hasPassword says whether an account has the password that the panel gave it, and not a random one.
+func hasPassword(account siteUser) bool { return account.Password != "" }
 
 // changePassword gives an account a password with which it can start a local session, as runas does; "" makes it a random
 // one again, and takes that away.

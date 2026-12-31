@@ -87,7 +87,9 @@ func turboCommand(program string) *exec.Cmd {
 func TestPipeChannel(t *testing.T) {
 	root, web := testChannels(t)
 	sent := [][]byte{[]byte("{}"), {}, bytes.Repeat([]byte("x"), 3<<20), []byte("a"), bytes.Repeat([]byte("y"), maxRootMessage)}
+	closed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		for _, message := range sent {
 			if err := web.send(message, nil); err != nil {
 				t.Error(err)
@@ -106,6 +108,7 @@ func TestPipeChannel(t *testing.T) {
 	if _, _, err := root.receive(); err != io.EOF {
 		t.Errorf("closed, it says %v", err)
 	}
+	<-closed // Its two pipes are closed one after the other
 	if err := root.send([]byte("{}"), nil); !errors.Is(err, syscall.EPIPE) {
 		t.Errorf("written to one that is closed: %v", err)
 	}

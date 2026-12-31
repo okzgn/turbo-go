@@ -54,6 +54,7 @@ gosec . ./server ./internal/expr
 go run ./customNetHttp/regenerate -check     # customNetHttp is Go plus the patches
 go test -count=1 -timeout 30m ./...          # on Windows and on Linux
 go test -race -count=1 -timeout 60m ./...    # on Linux
+# and those of the users of the sites, as root on Linux and as administrator on Windows ("Running the Tests")
 for d in server internal/expr; do for f in $(grep -ho '^func Fuzz[A-Za-z0-9_]*' $d/*_test.go | cut -c6-); do go test -run '^$' -fuzz "^$f\$" -fuzztime 1m ./$d; done; done
 (cd dx && cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --locked --release)
 (cd dx && cargo deny check advisories)
@@ -63,13 +64,13 @@ TURBO_DX_LUA="$PWD/dx/target/release/dx-lua" go test -count=1 -run TestDXLua ./s
 And on a real Linux:
 
 - [`deploy/real-ports-test.sh`](./deploy/real-ports-test.sh): a build on ports 80 and 443. It needs them free, and `sudo -n setcap`. `TURBO_BIN=<binary>` tests that one.
-- [`deploy/systemd-test.sh`](./deploy/systemd-test.sh): the reference unit. It needs root and a system with systemd and without Turbo.
+- [`deploy/systemd-test.sh`](./deploy/systemd-test.sh): the reference unit, and the users of the sites with it. It needs root and a system with systemd and without Turbo, whose accounts it adds and deletes.
 - [`deploy/upgrade-test.sh`](./deploy/upgrade-test.sh): upgrading from an earlier version, and going back.
 
 ## Publishing a Release
 
 ```bash
-git tag v2.5.6 && bash release.sh v2.5.6
+git tag v2.6 && bash release.sh v2.6
 ```
 
 [`release.sh`](./release.sh) builds the binaries of each system in `dist/<version>`, with their `SHA256SUMS`. It needs a clean tree, the tag on `HEAD`, `govulncheck` and the Go of `go.mod` first in the `PATH` (`PATH="$(go env GOROOT)/bin:$PATH"`), and deletes `dist/<version>` if a check fails.

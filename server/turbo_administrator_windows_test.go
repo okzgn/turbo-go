@@ -185,14 +185,10 @@ func (p *turboProcess) endsWithin(wait time.Duration) bool {
 // run asks a site, "a.test" or "a.test/shop", for its script x.cgi, and returns what it writes.
 func (system *administratorSystem) run(t *testing.T, site string, query url.Values) string {
 	t.Helper()
-	host := site
-	if domain, subdomain, isSubdomain := strings.Cut(site, "/"); isSubdomain {
-		host = subdomain + "." + domain
-	}
 	if !fileExists(system.dir + site + "/@/x.cgi") {
 		os.WriteFile(system.dir+site+"/@/x.cgi", nil, 0600)
 	}
-	return scriptAnswer(t, system.base, host, "/x.cgi?"+query.Encode(), system.out)
+	return scriptAnswer(t, system.base, hostOf(site), "/x.cgi?"+query.Encode(), system.out)
 }
 
 // try has a script of a site try something with a file, and says whether it can.
@@ -541,6 +537,125 @@ func (system *administratorSystem) uploadTo(t *testing.T, token string, domain s
 	if status != 200 {
 		t.Fatalf("the upload: %d %s\n%s", status, answer, system.out.String())
 	}
+}
+
+// The user of a site changes from the panel: its name, its password, and a subdomain that goes from that of its site to
+// one of its own and back, which keeps nothing of the one that it had.
+func TestAdministratorPanelUsers(t *testing.T) {
+	system := prepareSites(t, `"a.test":{"":{{cgi},"!":{"D":""}},"shop":{{cgi},"!":{"D":"uploads"}}},"b.test":{"":{{cgi},"!":{"D":""}}}`, map[string]string{
+		"a.test/@/secret": "of a", "a.test/shop/@/secret": "of the shop", "a.test/shop/@/uploads/before": "", "b.test/@/secret": "of b"}).start(t)
+	dir, token := system.dir, login(t, system.base)
+	who := func(site string) string {
+		t.Helper()
+		_, name, _ := strings.Cut(strings.TrimSpace(system.output(t, site, "whoami.exe")), `\`)
+		return name
+	}
+	startSleeping := func(site string, id securityID) {
+		t.Helper()
+		go rawGet(system.base, hostOf(site), "/x.cgi?early=1&sleep=60000&child=60000")
+		for start := time.Now(); len(processesOf(t, id)) < 2; time.Sleep(50 * time.Millisecond) {
+			if time.Since(start) > 10*time.Second {
+				t.Fatalf("the script of %s doesn't start\n%s", site, system.out.String())
+			}
+		}
+	}
+	first := who("a.test")
+	accountName, ofA := system.accountOf(t, "a.test")
+	if first != accountName {
+		t.Fatalf("a.test runs as %q, not as %q", first, accountName)
+	}
+	if can, why := system.try(t, "a.test/shop", "write|"+dir+"a.test/shop/@/uploads/of-a"); !can {
+		t.Fatalf("the subdomain can't write in its folder: %s", why)
+	}
+	if users := usersInPanel(t, system.base, token, "a.test"); users[""] != first+"||0" || users["shop"] != first+"|a.test|0" {
+		t.Errorf("at first: %v", users)
+	}
+
+	startSleeping("a.test", ofA)
+	if answer := system.act(t, token, "cfgU?s=a.test&d=&a=tb-renamed&b=Admin"); answer != "User renamed" {
+		t.Errorf("renamed: %q", answer)
+	}
+	if name, id := system.accountOf(t, "a.test"); name != "tb-renamed" || id != ofA || who("a.test") != name || who("a.test/shop") != name {
+		t.Errorf("once renamed: %s", name)
+	}
+	if len(processesOf(t, ofA)) < 2 {
+		t.Error("renaming the user ends its scripts")
+	}
+	if code, body, err := post(system.base, "/admin:inside:cfgU?s=b.test&d=&a=tb-renamed&b=Admin", token); err != nil || code != 400 || body != "User name taken" {
+		t.Errorf("a name that another site has: %d %q %v", code, body, err)
+	}
+
+	if answer := system.act(t, token, "cfgU?s=a.test&d=shop&a=tb-shop&b=Admin"); answer != "The subdomain has its own user now" {
+		t.Errorf("a user for the subdomain: %q", answer)
+	}
+	if shop, site := who("a.test/shop"), who("a.test"); shop != "tb-shop" || site != "tb-renamed" {
+		t.Errorf("the subdomain runs as %s, and its site as %s", shop, site)
+	}
+	_, ofShop := system.accountOf(t, "a.test/shop")
+	for _, test := range []struct {
+		site, what string
+		can        bool
+	}{
+		{"a.test/shop", "read|" + dir + "a.test/shop/@/secret", true}, {"a.test/shop", "read|" + dir + "a.test/@/secret", false}, {"a.test", "read|" + dir + "a.test/shop/@/secret", false},
+		{"a.test/shop", "write|" + dir + "a.test/shop/@/uploads/of-a", true}, {"a.test/shop", "write|" + dir + "a.test/shop/@/uploads/of-shop", true}, {"a.test", "write|" + dir + "a.test/shop/@/uploads/of-shop", false},
+	} {
+		if can, why := system.try(t, test.site, test.what); can != test.can {
+			t.Errorf("with a user each, %s: %s: %v (%s); expected %v", test.site, test.what, can, why, test.can)
+		}
+	}
+
+	const password = "a-Long-password-1"
+	if answer := system.act(t, token, "cfgK?s=a.test&d=shop&a="+password+"&b=Admin"); !strings.HasPrefix(answer, "Password saved. ") {
+		t.Errorf("a password: %q", answer)
+	}
+	if users := usersInPanel(t, system.base, token, "a.test"); users[""] != "tb-renamed||0" || users["shop"] != "tb-shop||1" {
+		t.Errorf("with a password: %v", users)
+	}
+	if err := logon("tb-shop", password, 2); err != nil {
+		t.Errorf("a session with the password: %v", err)
+	}
+	if name := who("a.test/shop"); name != "tb-shop" {
+		t.Errorf("with a password, the subdomain runs as %s", name)
+	}
+	if strings.Contains(system.out.String(), password) {
+		t.Error("the log has the password")
+	}
+
+	home := system.variable(t, "a.test/shop", "TMP")
+	system.try(t, "a.test/shop", "write|"+filepath.ToSlash(home)+"/file")
+	startSleeping("a.test/shop", ofShop)
+	if answer := system.act(t, token, "cfgU?s=a.test&d=shop&a=&b=Admin"); answer != "The subdomain uses the user of its site" {
+		t.Errorf("again with that of its site: %q", answer)
+	}
+	if name := who("a.test/shop"); name != "tb-renamed" {
+		t.Errorf("the subdomain runs as %s", name)
+	}
+	if ofIt, ofSite := processesOf(t, ofShop), processesOf(t, ofA); len(ofIt) != 0 || len(ofSite) < 2 {
+		t.Errorf("the scripts of the user that the subdomain had: %v; those of its site: %v", ofIt, ofSite)
+	}
+	if left, err := os.ReadDir(home); err != nil || len(left) != 0 {
+		t.Errorf("the home folder of the user that the subdomain had: %v %v", left, err)
+	}
+	if err := logon("tb-shop", password, 2); err == nil {
+		t.Error("the user that the subdomain had keeps its password")
+	}
+	for _, what := range []string{"read|" + dir + "a.test/shop/@/uploads/of-shop", "write|" + dir + "a.test/shop/@/uploads/of-shop"} {
+		if can, why := system.try(t, "a.test", what); !can {
+			t.Errorf("the site can't use what the user of its subdomain wrote: %s: %s", what, why)
+		}
+	}
+
+	// A deleted site leaves its account without a password
+	system.act(t, token, "cfgU?s=a.test&d=&a=&b=Admin")
+	system.act(t, token, "cfgK?s=a.test&d=&a="+password+"&b=Admin")
+	if err := logon(first, password, 2); err != nil {
+		t.Errorf("a session as the user of the site: %v", err)
+	}
+	system.act(t, token, "delSite?s=a.test&d=&b=Admin")
+	if err := logon(first, password, 2); err == nil || len(processesOf(t, ofA)) != 0 {
+		t.Error("the user of a deleted site keeps its password, or its scripts")
+	}
+	system.checkLog(t)
 }
 
 // The workers of dx have the user of their site, and Turbo ends with all that it runs however it ends.

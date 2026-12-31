@@ -7,10 +7,16 @@ Only the latest release gets security fixes. To upgrade, follow [CHANGELOG.md](C
 The first line that Turbo writes when it starts says which version you run (under systemd, `journalctl -u turbo | grep msg=Starting`):
 
 ```
-level=INFO msg=Starting server="OKZGN Turbo" version=v2.5.6 commit=<hash> go=go1.27.5
+level=INFO msg=Starting server="OKZGN Turbo" version=v2.6 commit=<hash> go=go1.27.5
 ```
 
 A binary built from the source says `version=development`.
+
+## The users of the sites
+
+On Linux as root, and on Windows as administrator, the scripts of each site run with a system user of its own ([README](README.md#users-of-the-sites)). These are vulnerabilities: a script that reads or changes another site with another user, `turbo.config`, the keys of the certificates or the folder of data; one that writes in its own site out of its writable folders; one that gets the rights of Turbo; and a request that makes the process with privileges do something that the panel doesn't allow.
+
+These aren't: what a site and the subdomains with its user do to each other, and what a script does with `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` or without privileges, where there is no isolation.
 
 ## The workers of the mode dx
 

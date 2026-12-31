@@ -878,10 +878,42 @@ func cleanLoginFailures() {
 	}
 }
 
+// defaultPasswordCheck says whether a hash of the panel's password is that of the default one.
+type defaultPasswordCheck struct {
+	hash    string
+	matches bool
+}
+
+var lastDefaultPasswordCheck atomic.Pointer[defaultPasswordCheck]
+
+// defaultPasswordInUse reports whether the panel still has the default password. Only the first time that a password is
+// looked at costs a PBKDF2: callers don't hold the global lock.
+func defaultPasswordInUse() bool {
+	hash := panelPasswordHash.Get()
+	if last := lastDefaultPasswordCheck.Load(); last != nil && last.hash == hash {
+		return last.matches
+	}
+	matches, _ := passwordMatchesHash(hash, defaultPanelPassword, 0, true, false)
+	lastDefaultPasswordCheck.Store(&defaultPasswordCheck{hash, matches})
+	return matches
+}
+
+// defaultPasswordJSON is "DEF", for the "." of what the panel gets: "1" while the panel has the default password.
+// turbo.config doesn't have it.
+func defaultPasswordJSON(forPanel bool) string {
+	if !forPanel {
+		return ""
+	}
+	if last := lastDefaultPasswordCheck.Load(); last != nil && last.matches && last.hash == panelPasswordHash.Get() {
+		return `,"DEF":"1"`
+	}
+	return `,"DEF":"0"`
+}
+
 // warnDefaultCredentials logs when the panel still has the default password, with the default username or another.
 func warnDefaultCredentials() {
 	switch {
-	case !passwordMatches(defaultPanelPassword):
+	case !defaultPasswordInUse():
 	case panelUser.Get() == defaultPanelUser:
 		slog.Warn("The default credentials (Turbo/Admin) are in use: change them from the panel or with TURBO_USER and TURBO_PASSWORD.")
 	default:
@@ -2668,6 +2700,31 @@ func certificatePasswordNeeded(key string, form map[string][]string) bool {
 	return false
 }
 
+// changeSiteUser answers cfgU and cfgK, which change the user of a site: its name or its password (a). They always need
+// the current password.
+func (action *panelAction) changeSiteUser(change func(site string, value string) (bool, string)) {
+	form := action.request.Form
+	for _, name := range []string{"a", "s", "d"} {
+		if _, sent := form[name]; !sent {
+			badReq(action.responseWriter, msgMissingData)
+			return
+		}
+	}
+	if !dangerousActionPasswordOK(action.responseWriter, action.request, action.session, form, "b") {
+		return
+	}
+	domain, subdomain := form["s"][0], form["d"][0]
+	applied, message := action.lockedCheck(func() (bool, string) { return siteExists(domain, subdomain), missingSiteMessage(subdomain) })
+	if applied { // The accounts of the system take a while: without the lock
+		applied, message = change(strings.TrimSuffix(siteFolder(domain, subdomain), "/"), form["a"][0])
+	}
+	if !applied {
+		action.refused(message)
+		return
+	}
+	respond(action.responseWriter, message)
+}
+
 // consoleActionsAPI runs a panel action of currentSession, which came in the cookie (viaCookie) or in the "ok" header.
 func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, responseWriter customNetHttp.ResponseWriter, request *customNetHttp.Request) (handled bool) {
 	if request.Method != customNetHttp.MethodPost {
@@ -3063,6 +3120,10 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 
 	case "cfg":
 		apiPath = apiPath[3:]
+		if change := map[string]func(string, string) (bool, string){"U": renameSiteUser, "K": setSiteUserPassword}[apiPath]; change != nil {
+			action.changeSiteUser(change)
+			return true
+		}
 		if _, handlerExists := siteSSLSettingCheckers[apiPath]; handlerExists || apiPath == "PC" { // PC: the panel's certificate, of no site
 			_, argumentParamExists := request.Form["a"]
 			_, sourceParamExists := request.Form["s"]
@@ -3289,6 +3350,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 			// Built with the read lock and written without it: a client that reads slowly would hold back a pending
 			// Lock, and every other request with it.
 			var response string
+			defaultPasswordInUse() // Known before the lock is taken, for defaultPasswordJSON
 			withReadLock(func() { response = createDefaultConfig(false, true, false) })
 			respondJSON(responseWriter, response)
 			return true
@@ -3323,7 +3385,7 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 				response := ""
 				withReadLock(func() {
 					if exists = siteExists(request.Form["s"][0], request.Form["d"][0]); exists {
-						response = createSubdomainData(request.Form["s"][0], request.Form["d"][0])
+						response = subdomainDataForPanel(request.Form["s"][0], request.Form["d"][0])
 					}
 				})
 

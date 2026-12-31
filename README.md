@@ -16,6 +16,7 @@ A cross-platform HTTP web server with a real-time, visual management interface, 
 - **Sites:** unlimited domains, multi-level wildcard subdomains and aliases, managed from the panel and applied at once.
 - **HTTPS:** certificates issued and renewed through Certbot; TLS 1.3, and TLS 1.2 only with modern ciphers; HTTP/2.
 - **Scripts:** a CGI for each request (PHP, with `php-cgi`), or a worker that Turbo keeps running, such as `dx-lua` for Lua in a sandbox ([mode dx](./API_SPECIFICATION.md#64-the-mode-dx-workers-that-turbo-keeps)).
+- **Isolation:** on Linux and Windows, the scripts of each site run with a system user of its own, which can't read other sites nor Turbo's settings ([users of the sites](#users-of-the-sites)).
 - **Customization:** URI rewrites, headers (fixed or [computed for each request](./API_SPECIFICATION.md#63-expressions-in-headers-and-rewrites)), MIME types, indexes, error pages and precompressed files (`.br`, `.gz`).
 - **Protection:** limits of rate, size and time for the requests, denied IPs, and a limit of its own against HTTP/2 Rapid Reset (CVE-2023-44487).
 
@@ -31,6 +32,7 @@ A cross-platform HTTP web server with a real-time, visual management interface, 
 - **System:** Windows 10 or later, Linux, or macOS 13 or later; x86-64 or ARM64.
 - **Resources:** 1 vCPU and some 128 MB of RAM (1 GB to build it).
 - **Ports:** 80 and 443, or those of `TURBO_HTTP_ADDR` and `TURBO_HTTPS_ADDR`.
+- **Privileges:** root on Linux, or administrator on Windows, for each site to have its user. Without them Turbo serves the sites, but doesn't run their scripts unless you allow it ([users of the sites](#users-of-the-sites)).
 - **To build it:** the Go of [`go.mod`](./go.mod), which an older Go downloads by itself.
 - **To issue certificates:** [Certbot](https://certbot.eff.org/). Nothing else is needed to run Turbo.
 
@@ -42,24 +44,37 @@ git clone https://github.com/okzgn/turbo-go.git
 cd turbo-go
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o turbo .
 
-# On Linux: let a standard user open ports 80 and 443, then run it without sudo
-sudo setcap cap_net_bind_service=+ep ./turbo
-./turbo
+# On Linux: the program where only root can change it, and Turbo in the folder of the sites
+sudo install -o root -g root -m 0755 turbo /usr/local/bin/turbo
+sudo turbo
 ```
+
+Started with `sudo`, Turbo keeps a small process as root, and answers the requests with the user that owns the folder. Without `sudo`, it needs `sudo setcap cap_net_bind_service=+ep /usr/local/bin/turbo` to open ports 80 and 443, and has no users for the sites. On macOS, start it without `sudo`: any user can open those ports.
 
 For another system, add `GOOS` (`linux`, `windows`, `darwin`) and `GOARCH` (`amd64`, `arm64`) to the build.
 
-On Windows, `turbo.exe` needs no administrator rights to open the ports, but the firewall needs an inbound rule for them. For an `.exe` with an icon, make a `.syso` file from `turbo.windows.manifest` and `turbo.icon.png` with [`rsrc`](https://github.com/akavel/rsrc) and put it in the place of `turbo_windows_<GOARCH>.syso`, which only has the manifest, before building.
+On Windows, open a console with "Run as administrator", go to the folder of the sites and start `turbo.exe` from there. The ports need no rights, but the firewall needs an inbound rule for them. If you open it from the Explorer, Turbo uses the folder of the program if it has a `turbo.config`, and `C:\ProgramData\Turbo\sites` if not. For an `.exe` with an icon, make a `.syso` file from `turbo.windows.manifest` and `turbo.icon.png` with [`rsrc`](https://github.com/akavel/rsrc) and put it in the place of `turbo_windows_<GOARCH>.syso`, which only has the manifest, before building.
 
-The first line that Turbo writes says its version, its commit and its Go: `level=INFO msg=Starting server="OKZGN Turbo" version=v2.5.6 commit=<hash> go=go1.27.5`. A binary built from the source says `version=development`.
+The first line that Turbo writes says its version, its commit and its Go: `level=INFO msg=Starting server="OKZGN Turbo" version=v2.6 commit=<hash> go=go1.27.5`. A binary built from the source says `version=development`.
 
 ### As a systemd Service (Linux)
-[`deploy/turbo.service`](./deploy/turbo.service) is a reference unit, with its installation explained in its comments. Turbo runs as the unprivileged user `turbo`, with a private `/tmp`, no access to other homes or devices, and its messages in the journal (`journalctl -u turbo`).
+[`deploy/turbo.service`](./deploy/turbo.service) is a reference unit, with its installation explained in its comments. Turbo starts as root with only six capabilities, answers the requests as the unprivileged user `turbo`, which it makes, and has a private `/tmp`, no access to other homes or devices, and its messages in the journal (`journalctl -u turbo`).
 
-- CGIs and Certbot run as `turbo` too: a CGI can change the sites, `turbo.config` and the certificates, and read Turbo's environment. Give a site that you don't trust another server.
 - If a PHP extension needs more than the unit allows, add it with `systemctl edit turbo`.
 - Install Certbot with apt or pip, not snap, which doesn't work under `NoNewPrivileges`.
-- If you move the sites out of `/home/server`, change the paths of the unit and create `turbo.dev`, owned by root, in the new folder.
+- If you move the sites out of `/home/server`, change the paths of the unit.
+
+### As a Windows Service
+Turbo is one by itself, without other programs. With `turbo.exe` in `C:\Program Files\Turbo`, in PowerShell as administrator:
+
+```powershell
+New-Service -Name Turbo -BinaryPathName '"C:\Program Files\Turbo\turbo.exe"' -StartupType Automatic
+Start-Service Turbo
+```
+
+- The sites are in `C:\ProgramData\Turbo\sites`, unless `TURBO_DIR` or a `turbo.config` next to the program says another folder.
+- Its messages are in the Event Viewer (Application, source `OKZGN Turbo`), and Windows starts it again if it fails.
+- To take it away: `Stop-Service Turbo`, and `sc.exe delete Turbo`.
 
 ## Getting Started
 
@@ -90,6 +105,8 @@ Turbo keeps its settings in `turbo.config`, a JSON file of the sites directory t
 | `TURBO_USER`, `TURBO_PASSWORD` | Credentials of the panel, over those of the configuration. At most 24 and 64 bytes; Turbo doesn't start if they are set but empty. |
 | `TURBO_DIR` | Sites directory (the working directory by default). |
 | `TURBO_HTTP_ADDR`, `TURBO_HTTPS_ADDR` | Addresses to listen on: `host:port`, `:port` or the port (`:80` and `:443` by default). |
+| `TURBO_SCRIPTS_WITHOUT_ISOLATION` | `1` runs the scripts also where the sites can't have [users of their own](#users-of-the-sites). |
+| `STATE_DIRECTORY` | Folder of Turbo's data: the list of those users and their home folders (`/var/lib/turbo`, or `C:\ProgramData\Turbo`). Two Turbos in a machine need one each. |
 
 Certbot and the programs that it runs don't get them.
 
@@ -117,10 +134,22 @@ Turbo reads it every 30 s and applies it whole: what is no longer in the file st
 - **Large files:** `WT` (10 s) limits a whole response. For large downloads, set `WFT` ("File write"), and for large uploads raise `RT` ("Total request read", 5 s).
 - **Precompressed files:** when turned on for a site, Turbo serves the `.br` or `.gz` next to each file without comparing dates: deployments have to make them again.
 
+## Users of the Sites
+
+On Linux as root, and on Windows as administrator, Turbo gives each site a system user (`tb-` and 16 characters), and runs its scripts with it. There is nothing to turn on.
+
+- **What a script can do:** read its own site, and write in its temporary folder and in the folders that you choose in **Writable folders**, such as `wp-content/uploads` (`/` is the whole site). It can't read other sites, `turbo.config`, the keys of the certificates or Turbo's environment, nor sign in to the panel with the default password.
+- **Subdomains** run with the user of their site, so they can read each other. To separate one, give it a user in **User**.
+- **To use the account out of Turbo** (`su`, `runas`), give it a password in **User password**. On Linux it can then sign in over SSH too, if the server takes passwords: `DenyUsers tb-*` in `sshd_config` prevents it.
+- **Files copied by hand** on Linux: `sudo chown -R turbo:turbo <sites directory>`, or the user that owns it. Turbo sets the permissions of each site again within 30 s or, if a script is asked for before, at once: that one gets 503.
+- **The programs of the scripts** (`php-cgi`, `dx-lua`) must be in folders that every user can go through. If one isn't, the panel or the log says which, and the order that solves it.
+- **Without privileges,** on macOS, or on a disk without permissions (FAT, some network folders), sites have no users: the scripts answer 500, and the log and the panel say why. `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` runs them with the user that started Turbo, which can change `turbo.config` and every site: only for a machine of yours alone. On macOS as root they never run.
+- **It doesn't limit** the network, the memory, the processor or the disk that a script uses, and `/tmp` is shared: what a script leaves there open to all, the others can read.
+
 ## Scripts
 
-- **PHP:** add a preprocessor for `php` with the path of `php-cgi`. `cgi.force_redirect` can stay on. Keep `max_input_vars` at 1000 or more, and under the reference unit set `session.save_path` to a folder of `/home/server`.
-- **Lua:** build `dx-lua` ([dx/README.md](./dx/README.md)), install it where Turbo's user can't change it, and add a preprocessor for `lua` in mode **DX** with its path. A script returns its answer (`return "<h1>Hello</h1>"`) and can't reach files, the network or the system ([guide](./dx/dx-lua/README.md)). Releases don't include it: build it again when one changes `dx/`.
+- **PHP:** add a preprocessor for `php` with the path of `php-cgi`. `cgi.force_redirect` can stay on. Keep `max_input_vars` at 1000 or more. In `php.ini`, `session.save_path = "${TMPDIR}"` (`"${TEMP}"` on Windows) keeps the sessions of each site apart; Turbo deletes what has been there for 30 days without changes.
+- **Lua:** build `dx-lua` ([dx/README.md](./dx/README.md)), install it in a folder that only root or an administrator can change, and add a preprocessor for `lua` in mode **DX** with its path. A script returns its answer (`return "<h1>Hello</h1>"`) and can't reach files, the network or the system ([guide](./dx/dx-lua/README.md)). Releases don't include it: build it again when one changes `dx/`.
 - **Other programs** run as `php-cgi` does: without arguments, in the folder of the program, and with the script in `SCRIPT_FILENAME`. Interpreters that take the script as an argument (`python3`, `perl`) need a wrapper.
 - **What a CGI gets:** the headers with `_` in their name don't reach it, and the body arrives whole, with its `CONTENT_LENGTH`. After a rewrite, `QUERY_STRING` has the parameters of the target last.
 
@@ -144,14 +173,14 @@ The scripts' errors go to Turbo's messages, with lines cut at 4 KiB. To keep all
 ## Known Limitations
 
 - **Behind a proxy**, every client has the proxy's address: limits, denied IPs, logs and failed logins count for all of them together. The proxy must send `X-Forwarded-For`, `Forwarded` or `X-Real-IP`, or on the same machine its clients pass for local ones, which may use the default password.
-- **On Windows**, `turbo.config` and the keys get the permissions of their folder: restrict who can read it. Uploads and deletions wait up to 10 s for the files in use of the site, and are refused after that.
+- **On Windows without administrator rights**, `turbo.config` and the keys get the permissions of their folder: restrict who can read it. In any case, uploads and deletions wait up to 10 s for the files in use of the site, and are refused after that.
 - **Volumes of Windows mounted on Linux** are recognized, and their special names refused, but not their 8.3 short names in a rewrite: keep what is private out of `@` instead of closing it with a rewrite.
-- **A site's `@` may be a symbolic link**, so whoever can write in the folder of a site can publish anything that Turbo can read.
+- **A site's `@` may be a symbolic link**, so whoever can write in the folder of a site can publish anything that Turbo can read. On Windows as administrator, such a site is served without scripts.
 - **Error pages** run no scripts and load no external styles, fonts or images.
 - **A CGI ends when its client goes away**, or with its time (`WT`). One that starts a session of its own (`setsid`) escapes, except under the reference unit and on Windows.
 - **What a script writes** is sent as it goes on once it pauses for 100 ms. Its body can't be longer than its `Content-Length`. A 204, a 304 or a redirect isn't sent until the script ends.
 - **Bodies and outputs of scripts** wait in memory and then in temporary files, up to 1 GiB for the bodies and 1 GiB for the outputs, and one client may take a quarter of each. Beyond that, a request with a body gets 503, and a CGI waits for its client.
-- **A worker of the mode dx** is shared by the sites that name its program, serves one request at a time and holds its body in memory (8 MiB at most in `dx-lua`).
+- **A worker of the mode dx** is shared by the sites that have the same user and name its program, serves one request at a time and holds its body in memory (8 MiB at most in `dx-lua`).
 - **Headers of a site** replace those of the same name of its scripts, `Set-Cookie` and `Vary` included.
 - **An alias** can't be a host under the domain of a site.
 - **HTTP/2:** a client has 1 s to start its connection, which a very slow network may not manage.

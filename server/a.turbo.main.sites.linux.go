@@ -72,6 +72,9 @@ func realFolder(folder string) (string, error) { return filepath.EvalSymlinks(fo
 
 func sameName(a string, b string) bool { return a == b }
 
+// passwordAdvice is what the panel adds when it gives an account a password.
+const passwordAdvice = ". The account can sign in to this machine with it, also over SSH if the server takes passwords: \"DenyUsers " + siteUserPrefix + "*\" in sshd_config prevents it"
+
 func ownNumber() uint32 { return uint32(os.Geteuid()) } // #nosec G115 -- the number of a user
 
 // publicPermissions are those of the @ of a site: the user of the site is its group.
@@ -93,7 +96,7 @@ func setSiteAccess(dir string, site string, writable string) (access siteAccess,
 	if err != nil {
 		return access, err
 	}
-	access = siteAccess{account: siteUser{Name: answer.User, ID: answer.Number}, owner: answer.Of, writable: writable, set: true}
+	access = siteAccess{account: siteUser{Name: answer.User, ID: answer.Number}, password: answer.Password, owner: answer.Of, writable: writable, set: true}
 	keepSiteFolderClosed(dir, site)
 	info, err := os.Stat(public)
 	if err != nil {

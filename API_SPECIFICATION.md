@@ -44,7 +44,7 @@ The token is never read from the URL.
 | Parameter | Actions |
 |---|---|
 | `c` | `addMIME`, `addHeader`, `addPreprocessor`, and `addRewrite` if its target is `http://…`, `https://…` or an expression |
-| `b` | Every `set<KEY>`, `closeSessions`, `delSite`, `delMIME`, `delHeader`, `delPreprocessor`, `addDenied`, `addHttpCodeResponse`, `delHttpCodeResponse`, `addCharsReplace`, `delCharsReplace`, `hardUpload`; `cfgC`, `cfgPC` and `cfgS` with `a=0` |
+| `b` | Every `set<KEY>`, `closeSessions`, `delSite`, `delMIME`, `delHeader`, `delPreprocessor`, `addDenied`, `addHttpCodeResponse`, `delHttpCodeResponse`, `addCharsReplace`, `delCharsReplace`, `hardUpload`, `cfgU`, `cfgK`, `cfgD`; `cfgC`, `cfgPC` and `cfgS` with `a=0` |
 | `b`, in some cases | `cfgE` that removes a saved e-mail; `cfgA`, `cfgC` and `cfgPC` with another adapter than the saved one |
 
 The rest only needs the session.
@@ -124,7 +124,7 @@ While HTTPS is open, a request to the panel over HTTP, on a host that a certific
 | 429 | | Too many failures. `Retry-After` has the seconds |
 | 503 | | The password couldn't be checked within 2 seconds: too many checks. `Retry-After: 2` |
 
-**The default password**, `Admin` (user `Turbo`), only logs in from the machine itself: from a loopback address, to a `Host` that is `localhost`, a loopback address or a host of `PA`, and without a header of a proxy (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `Via`, `CF-Connecting-IP`, `True-Client-IP`). An SSH tunnel to port 80 works. Or set `TURBO_PASSWORD`.
+**The default password**, `Admin` (user `Turbo`), only logs in from the machine itself: from a loopback address, to a `Host` that is `localhost`, a loopback address or a host of `PA`, and without a header of a proxy (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`, `Via`, `CF-Connecting-IP`, `True-Client-IP`). A script of a site with a user of its own can't use it either ([§8.5]). An SSH tunnel to port 80 works. Or set `TURBO_PASSWORD`.
 
 **Failed logins** are counted for 10 minutes. The limit blocks every login, also with the right password, for 1 minute, then 2, 4, 8 and 15 at most:
 
@@ -162,14 +162,15 @@ They return the configuration in use as JSON, and only need the session.
 
 ```json
 {
-  "site1.com": { "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "admin%40site1.com", "A": "", "Z": "0" } },
+  "site1.com": { "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "admin%40site1.com", "A": "", "Z": "0",
+                        "D": "", "U": "tb-3f9a1c7e5b2d4a60", "UI": "", "UK": "0" } },
   "~": { "old-site.com": ["", "www"] },
   "_": { ";": { "f": "-.-" }, "#": { "f": "-,-" }, "&": { "f": "-_-" } },
   "@": { "192.168.1.50": "1798761600" },
   "#": { "0": { "f": "OKZGN Turbo\\n{TURBO_RESPONSE_CODE}" }, "404": "Page not found: {TURBO_RESPONSE_CODE}" },
   ".": { "M": "/home/server/", "PA": "", "RT": "5s", "RHT": "1s", "WT": "10s", "WFT": "0s", "IT": "2s",
          "MUB": "1000", "MHB": "5000", "MBB": "1048576", "CIL": "10000", "CIS": "1000", "CII": "100",
-         "CGL": "0", "CGP": "0", "PCC": false }
+         "CGL": "0", "CGP": "0", "PCC": false, "ISO": "1", "DEF": "0" }
 }
 ```
 
@@ -180,7 +181,7 @@ They return the configuration in use as JSON, and only need the session.
 | `_` | Character replacements ([§7.3]) |
 | `@` | Denied IPs, with the UNIX date until which they are ([§7.1]) |
 | `#` | Templates of the error pages ([§7.2]) |
-| `.` | Global settings ([§5]), without the credentials. `PCC` is the state of the panel's certificate; `PCE` and `PCA`, its e-mail and adapter, come when they are set ([§8.2]) |
+| `.` | Global settings ([§5]), without the credentials. `PCC` is the state of the panel's certificate; `PCE` and `PCA`, its e-mail and adapter, come when they are set ([§8.2]). `ISO` is `1` if the scripts of each site run with a user of its own ([§8.5]); if not, the notice that says why. `DEF` is `1` while the panel has the default password |
 
 An entry that can't be deleted comes as `{"f": <value>}`.
 
@@ -191,9 +192,12 @@ An entry that can't be deleted comes as `{"f": <value>}`.
 ```json
 {
   "": { "&": { "example.org": "" },
-        "!": { "S": "1", "C": "1", "R": "0", "W": "1", "E": "contact%40example.com", "A": "", "Z": "0" } },
-  "api": { "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "api%40example.com", "A": "dns-route53", "Z": "0" } },
-  "*.dev": { "!": { "S": "0", "C": "0", "R": "0", "W": "0", "E": "", "A": "", "Z": "0" } }
+        "!": { "S": "1", "C": "1", "R": "0", "W": "1", "E": "contact%40example.com", "A": "", "Z": "0",
+               "D": "uploads%2Cdata%2Fcache", "U": "tb-example", "UI": "", "UK": "1" } },
+  "api": { "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "api%40example.com", "A": "dns-route53", "Z": "0",
+                  "D": "", "U": "tb-example", "UI": "example.com", "UK": "1" } },
+  "*.dev": { "!": { "S": "0", "C": "0", "R": "0", "W": "0", "E": "", "A": "", "Z": "0",
+                    "D": "", "U": "tb-dev", "UI": "", "UK": "0" } }
 }
 ```
 
@@ -206,6 +210,12 @@ An entry that can't be deleted comes as `{"f": <value>}`.
 | `E` | E-mail for Certbot | URL-encoded (`%40` for `@`) | `cfgE` |
 | `A` | Adapter of Certbot | `dns-<provider>`, or empty for webroot | `cfgA` |
 | `Z` | Precompressed files | `1` or `0` | `cfgZ` |
+| `D` | Folders in which the scripts can write | Between commas, URL-encoded; `/` is the whole `@` | `cfgD` |
+| `U` | User that runs the scripts | Its name, URL-encoded. Empty, there is none, or it is still being made | `cfgU` |
+| `UI` | Which site that user is of | Empty if it is its own; if not, the site, URL-encoded | `cfgU` |
+| `UK` | Whether it can be used with a password | `1` or `0` | `cfgK` |
+
+`U`, `UI` and `UK` are only in the queries, not in `turbo.config` ([§8.5]).
 
 ### 4.3. Get Detailed Data for a Subdomain
 
@@ -219,7 +229,7 @@ An entry that can't be deleted comes as `{"f": <value>}`.
   "?": { "php": "/usr/bin/php-cgi" },
   "-": { "index.html": "1", "index.php": "2" },
   "&": { "alias.com": "" },
-  "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "", "A": "", "Z": "0" }
+  "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "", "A": "", "Z": "0", "D": "uploads", "U": "tb-example", "UI": "", "UK": "0" }
 }
 ```
 
@@ -320,7 +330,7 @@ It writes `turbo.config`, with a hash of the password, never the password. Answe
   ".": { "M": "{TURBO_CURRENT_DIR}", "U": "admin", "PH": "pbkdf2-sha256$…", "PA": "admin.example.com", "WFT": "10m" },
   "example.com": {
     "": {
-      "!": { "S": "1", "E": "me%40example.com" },
+      "!": { "S": "1", "E": "me%40example.com", "D": "uploads" },
       "=": { "/old/": "/new/{REWRITE_COMPLEMENT}" },
       "$": { "webmanifest": "application/manifest+json" },
       ".": { "Cache-Control": "=EXT in ['css', 'js'] ? 'max-age=31536000' : 'no-cache'" },
@@ -328,7 +338,7 @@ It writes `turbo.config`, with a hash of the password, never the password. Answe
       "-": { "index.php": "1", "index.html": "2" },
       "&": { "example.org": "" }
     },
-    "api": { "!": { "S": "1" }, "-": { "index.html": "1" } }
+    "api": { "!": { "S": "1", "D": "" }, "-": { "index.html": "1" } }
   },
   "_": { "+": "-p-" },
   "@": { "203.0.113.7": "1798761600" },
@@ -340,7 +350,7 @@ It writes `turbo.config`, with a hash of the password, never the password. Answe
 |---|---|
 | `^` | `v`, the schema: `2`. Without it, the file is of schema 1 |
 | `.` | The settings of the tables above, by the name after `set`; `U`, the username; `PH`, the hash of the password; `PCE` and `PCA` ([§8.2]). A `P` with a password in plain text (1 to 64 bytes) is read if there is no `PH`, and saved as a hash |
-| A site | Its subdomains, `""` for the site itself, with the lists of [§4.3]. In `!`, `E` and `A` are URL-encoded. `*` is written as such in the names, and as `#` in the folders |
+| A site | Its subdomains, `""` for the site itself, with the lists of [§4.3]. In `!`, `E`, `A` and `D` are URL-encoded. `*` is written as such in the names, and as `#` in the folders |
 | `_`, `@`, `#` | The lists of [§4.1], as `"key": "value"` |
 
 Numbers may be written with or without quotes, and the settings of `!` also as `true` and `false`.
@@ -348,6 +358,7 @@ Numbers may be written with or without quotes, and the settings of `!` also as `
 - **Turbo looks at the file every 30 seconds** and, if it changed, applies it whole: what it no longer has stops applying, and so do the changes that weren't saved. If it can't be read, it is tried again.
 - **An entry that can't be used** is dropped, with a warning in the log. A preprocessor or an expression is kept instead, and what it covers answers 500, so that no script is served as text and no header is missing.
 - **A setting out of range** takes its default. If `CIS`/`CII` or `RT`/`RHT` don't fit together, `CII` or `RHT` takes its default first, and then `CIS` its own, or `RHT` `0s`.
+- **Without `D`,** a section with preprocessors is of a version before v2.6: its scripts can write in the whole `@`, as until then. One without preprocessors, in no folder.
 - **The indexes** of a site or a subdomain are only those that its section lists. A site without `""` gets `index.html`. A site taken out of the file is still served, with the defaults, while its folder is there.
 - **Without `U` or `PH`**, the ones in use stay until Turbo stops. The next start has the default ones.
 
@@ -442,7 +453,7 @@ Each value is encoded for where it goes: in the path and the fragment, each segm
 
 #### Preprocessors
 
-The program runs the files of an extension: `cgi>`, the default, starts it for each request; `dx>` keeps it running ([§6.4]). Its path has 128 bytes at most, may use `{TURBO_CURRENT_DIR}` and must exist. It runs in its own folder, without arguments.
+The program runs the files of an extension: `cgi>`, the default, starts it for each request; `dx>` keeps it running ([§6.4]). Its path has 128 bytes at most, may use `{TURBO_CURRENT_DIR}` and must exist. It runs in its own folder, without arguments, with the user of the site ([§8.5]). If that user can't reach the program, the answer of `addPreprocessor` says so, with the order that solves it.
 
 | The script gets | Value |
 |---|---|
@@ -450,6 +461,7 @@ The program runs the files of an extension: `cgi>`, the default, starts it for e
 | `SCRIPT_NAME`, `PATH_INFO` | The path of the script, after the rewrite, and nothing |
 | `REQUEST_URI`, `QUERY_STRING` | What the client asked for, and its query, with [the parameters of the rewrite](#rewrites) |
 | `HTTP_*` | The headers, but those with `_` in their name, the panel's session cookies and the header `ok` |
+| `HOME`, `TMPDIR`, `TEMP`, `TMP` | The home folder of the user of the site, which only that user reads ([§8.5]). On Windows, `USERPROFILE`, `TEMP` and `TMP` |
 
 **Its answer**, in both modes:
 
@@ -479,7 +491,7 @@ The program runs the files of an extension: `cgi>`, the default, starts it for e
 | `delIndex` | File name | | `"Index deleted"`; `"Index not found"` |
 | `delAlias` | Host | | `"Alias deleted"`; `"Alias not found"`, `"Alias of another site"` |
 
-**`delSite`** deletes the folder of the site, with its subdomains, or that of the subdomain in `d`. While it does, they answer 503 with `Retry-After: 2`. If its client closes the connection while it waits, nothing is deleted.
+**`delSite`** deletes the folder of the site, with its subdomains, or that of the subdomain in `d`. Before that, it ends all that the user of the site has running ([§8.5]), empties its home folder and takes away its password. The account stays: if the site comes back, it is the same one. While it does, they answer 503 with `Retry-After: 2`. If its client closes the connection while it waits, nothing is deleted.
 
 | Answer | When |
 |---|---|
@@ -571,7 +583,7 @@ In a header, `DIR`, `FILE`, `EXT` and `PATH` are those of the file served, after
 
 A preprocessor `dx>` keeps its program running, a **worker**, and gives it the requests one after another through its standard input and output, instead of starting it for each one. In `turbo.config`: `"lua": "dx>/opt/turbo-dx/dx-lua"`. The worker for Lua, `dx-lua`, and the library for writing others are in [`dx/`](dx/README.md).
 
-- **How many there are:** as many as requests of that program at a time, within `CGP`. All the sites that name a program share its workers. One idle for 60 seconds ends within the next minute.
+- **How many there are:** as many as requests of that program at a time, within `CGP`. The sites that name a program and have the same user ([§8.5]) share its workers. One idle for 60 seconds ends within the next minute, and so does the one that has been idle the longest when there are more than `CGP` among all the programs.
 - **When one starts,** it has 5 seconds to write its greeting. If it fails, its program isn't started again for 1 second, then 2, 4… up to 30, and its requests get 500 meanwhile.
 - **When one is used again:** only after an exchange that ended as the protocol says. Otherwise it is killed, with everything that it started.
 - **If a worker had ended** when it is given a request, another gets the request, once: if nothing of it was sent, or if it can be repeated (`GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`, without a body) and there was no answer. A `POST` or a `PATCH` is never repeated.
@@ -659,6 +671,7 @@ A token can't have a replaced character, nor contain another token or be inside 
 | `cfgE` | E-mail, or empty to remove it | The e-mail for Certbot. Without it, the certificate stays but isn't renewed | `"E-mail saved"`, `"E-mail removed"`; `"E-mail unchanged"`, `"Invalid e-mail value"`, `"Invalid e-mail length"` |
 | `cfgA` | `dns-<provider>` (`dns-route53`), or empty for webroot | How Certbot proves the domain. With a wrong one, the renewals fail | `"Adapter saved"`; `"Invalid adapter: dns-<provider> is accepted"` |
 | `cfgZ` | `1` or `0` | Precompressed files ([§8.4]) | `"Precompressed files enabled"`, `"Precompressed files disabled"` |
+| `cfgU`, `cfgK`, `cfgD` | A name, a password or folders | The user that runs the scripts, and where it can write | See [§8.5] |
 
 - Some need the current password in `b` ([§1.2]). `d` is always sent, even if empty.
 - `cfgR` and `cfgW` exclude each other. They are only for the site itself (`d` empty), and not for the site `*`: otherwise, 400 with the reason. They don't redirect the aliases of a wildcard site. `cfgR` isn't turned off if a wildcard site would then serve a host of the panel.
@@ -685,7 +698,7 @@ A token can't have a replaced character, nor contain another token or be inside 
 | 400 | `"The certificate wasn't asked for, as its files can't be written in their folder: …"` | The permissions of the site's folder |
 | 400 | `"The certificate was issued, but by the clock of this system it is already due for its renewal: check the clock"` | It is in place. Asking again would issue another |
 
-Certbot works in `turbo.certificates/<site>`. The new `fullchain.pem` and `privkey.pem` go to the folder of the site and are put in use at once; until then, the previous ones stay in use. Without an adapter, the site serves the files of the challenges as they are: without redirections, rewrites, preprocessors nor computed headers.
+Certbot works in `turbo.certificates/<site>` or, on Windows as administrator, in `C:\ProgramData\Turbo\certificates\<site>`. The new `fullchain.pem` and `privkey.pem` go to the folder of the site and are put in use at once; until then, the previous ones stay in use. Without an adapter, the site serves the files of the challenges as they are: without redirections, rewrites, preprocessors nor computed headers.
 
 **To delete it,** send `a=0`:
 
@@ -728,11 +741,30 @@ Turbo doesn't compress. With `cfgZ` at `1`, it serves the copies that a deployme
 - **The file goes as it is** if there is no copy, or it is empty, a folder or can't be read; if the request has `Range`; if the URL ends in `/index.html`; if a preprocessor runs the file, or the site has one for `br` or `gz`; and if the site sets `Content-Encoding` or `ETag`.
 - **The dates aren't compared:** whoever changes a file makes its copies again, or deletes them.
 
+### 8.5. Operational Detail: The User of Each Site (`cfgU`, `cfgK`, `cfgD`)
+
+On Linux as root, and on Windows as administrator, the scripts of each site run with an account of the system that Turbo makes for it. It reads the `@` of the site, writes in the folders of `D` and in its home folder, and reaches neither the other sites nor what is Turbo's. A subdomain uses that of its site until it is given one of its own.
+
+| Endpoint | `a` | Answers: 200, and 400 |
+|---|---|---|
+| `cfgU` | The new name of the account: `tb-` and 1 to 17 lower-case letters, digits, `-` or `_`. Empty, the one that Turbo gave it or, in a subdomain, the account of its site again | `"User renamed"`, `"The subdomain has its own user now"`, `"The subdomain uses the user of its site"`; `"User name unchanged"`, `"User name taken"`, `"Invalid user name: …"` |
+| `cfgK` | A password of 12 to 64 bytes, to use the account out of Turbo. Empty, none | `"Password saved. …"`, `"Password removed"`; `"The password must have 12 to 64 bytes, without control characters"`, `"The system refuses this password"`, `"This subdomain uses the user of its site: …"`, `"This user has no account in the system"` |
+| `cfgD` | The folders of the `@` in which the scripts can write, between commas; `/` for all of it, and empty for none | `"Writable folders saved"`; `"Folder not found: <folder>"`, `"Invalid folder: …"` |
+
+- The three need the current password of the panel in `b`.
+- **Without users** (`ISO` isn't `1`, [§4.1]), `cfgU` and `cfgK` answer 400 `"Per-user isolation is disabled"`. `cfgD` keeps the folders for when there are.
+- **With another name,** the account keeps its number and its files, and the scripts in progress go on.
+- **A subdomain that changes its account** answers 503 to its scripts while Turbo gives its files to the new one. When it goes back to that of its site, what its own has running ends, its home folder is emptied and it loses its password.
+- **A password** isn't needed for the scripts, and no query returns it. On Linux it gives the account a shell, and lets it sign in over SSH if the server takes passwords: `DenyUsers tb-*` in `sshd_config` prevents it. On Windows it allows a local session, as `runas` starts; if it is changed out of Turbo, the scripts of the site don't run until it is written here too.
+- **`cfgD` is saved with `setC`,** as the other settings. The other two are applied in the system at once, and aren't in `turbo.config`. The same value again in `cfgD` sets the permissions again.
+- **If the permissions can't be set,** the answer 200 ends in `", but its scripts won't run for now: …"`, with the reason. Turbo tries again every 30 seconds, and the scripts answer 503 meanwhile.
+- **Two sites whose `@` is the same folder,** or that have one inside the other, use the same account, which is changed in the one that `UI` says.
+
 ---
 
 ## 9. Physical File Management API (`hardUpload`)
 
-`POST /admin:inside:hardUpload` replaces the whole `@` of a site with the files sent. It writes them apart, in `@.upload-<random>`, and changes the folder at once: if anything fails, `@` stays as it was.
+`POST /admin:inside:hardUpload` replaces the whole `@` of a site with the files sent. It writes them apart, in `@.upload-<random>`, and changes the folder at once: if anything fails, `@` stays as it was. The folders in which the scripts can write ([§8.5]) are replaced too, and those that don't come are made empty: what the scripts had kept there is lost.
 
 The body is `multipart/form-data`:
 
@@ -789,8 +821,8 @@ The body of a 200 or a 400 is a message to show to the user, except in the queri
 | `413` | The body passes `MBB`, 10 MiB in a form, or 4 KiB in the login |
 | `414`, `431` | The URI passes `MUB`, or the headers `MHB` ([§5]) |
 | `429` | The client passed its limits ([§5]) or is denied ([§7.1]), or there were too many failed logins ([§3.1]) or passwords ([§1.2]) |
-| `500` | An unexpected error; in a site, a preprocessor or an expression that fails |
-| `503` | The server passed `CGL`, a password couldn't be checked in time, or a script got no turn or no room for its body ([§5]). In a site, also while it is being deleted, or if its file is there and can't be read (the log says which) |
+| `500` | An unexpected error; in a site, a preprocessor or an expression that fails, or a script that isn't run as the sites have no users ([§8.5]) |
+| `503` | The server passed `CGL`, a password couldn't be checked in time, or a script got no turn or no room for its body ([§5]). In a site, also while it is being deleted, if its file is there and can't be read (the log says which), or in a script while the permissions of the site are set |
 | `504` | A script took longer than `WT` |
 
 ---
@@ -820,4 +852,5 @@ Copyright (C) 2026 [OKZGN](https://okzgn.com)
 [§8.2]: #82-the-panels-own-certificate-cfgpc
 [§8.3]: #83-operational-detail-hot-ssl-activation-cfgs
 [§8.4]: #84-operational-detail-precompressed-files-cfgz
+[§8.5]: #85-operational-detail-the-user-of-each-site-cfgu-cfgk-cfgd
 [§9]: #9-physical-file-management-api-hardupload

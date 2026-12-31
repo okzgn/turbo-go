@@ -1,10 +1,10 @@
 #!/bin/bash
 # Builds the binaries of a release and their SHA256SUMS in dist/<version>/, which is removed if anything fails.
 #
-# Usage: git tag v2.5.6 && bash release.sh v2.5.6
+# Usage: git tag v2.6 && bash release.sh v2.6
 #
 # - The Go of go.mod must be the first in the PATH, not an older one that switches to it:
-#   PATH="$(go env GOROOT)/bin:$PATH" bash release.sh v2.5.6
+#   PATH="$(go env GOROOT)/bin:$PATH" bash release.sh v2.6
 # - HEAD must have the tag, and the tree must be clean, without ignored files that would go into the build.
 # - The binaries are static, without local paths or symbols, and customNetHttp must be that Go's net/http plus the patches.
 # - Without govulncheck it stops, unless TURBO_RELEASE_WITHOUT_GOVULNCHECK=1.

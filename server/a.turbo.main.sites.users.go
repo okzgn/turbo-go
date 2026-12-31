@@ -47,6 +47,7 @@ import (
 // siteAccess is what is known of the user and the permissions of a site.
 type siteAccess struct {
 	account  siteUser // Its number is 0 until the root process says it
+	password bool     // The account has one, with which it can be used out of Turbo
 	owner    string   // The site that it is the user of: this one or, for a subdomain, the one above
 	writable string   // The "D" that the permissions were set for
 	set      bool     // They were
@@ -59,8 +60,9 @@ type siteAccess struct {
 // siteAccesses are those of the active sites, by folder ("example.com/shop"), in the sites directory dir.
 var siteAccesses = struct {
 	sync.Mutex
-	dir   string
-	sites map[string]*siteAccess
+	dir     string
+	sites   map[string]*siteAccess
+	changes int // Of the users, from the panel: noteAccount
 }{sites: map[string]*siteAccess{}}
 
 // accessTurns has a place for each site whose permissions may be set at once.
@@ -142,6 +144,7 @@ func (access *siteAccess) start(dir string, site string, writable string) {
 		return
 	}
 	access.setting = true
+	changes := siteAccesses.changes
 	go func() {
 		accessTurns <- struct{}{}
 		defer func() { <-accessTurns }()
@@ -150,9 +153,13 @@ func (access *siteAccess) start(dir string, site string, writable string) {
 		defer siteAccesses.Unlock()
 		before := access.problem
 		if err != nil {
-			found = siteAccess{problem: err.Error()}
+			found.set, found.problem = false, err.Error() // With its user, if it is known, for the panel
 		}
 		*access = found
+		if err == nil && siteAccesses.changes != changes { // The root process may have said the user that it had before
+			access.set = false
+			access.start(dir, site, writable)
+		}
 		if err != nil && found.problem != before {
 			slog.Error("The user of a site, or its permissions, can't be set: its scripts aren't run. It is tried again every 30 s", "site", site, "error", err)
 		}
@@ -308,4 +315,148 @@ func endSiteScripts(site string) {
 	if _, err := rootProcess.ask(rootRequest{Do: "end", Site: site}); err != nil {
 		slog.Warn("What the scripts of a deleted site have running can't be ended", "site", site, "error", err)
 	}
+}
+
+// ---------------------------------------------------------------- The user of a site, in the panel
+
+// siteUserShown is what the panel shows of the user of a site: its name, the site that it is of, if it is that of
+// another one, and whether it has a password. The name is "" until the root process says it.
+func siteUserShown(site string) (name string, of string, password bool) {
+	if !sitesHaveUsers() {
+		return "", "", false
+	}
+	dir := sitesDir.Get()
+	siteAccesses.Lock()
+	defer siteAccesses.Unlock()
+	access := accessLocked(dir, site)
+	if of = access.through; of != "" {
+		access = accessLocked(dir, of)
+	}
+	if access.owner != "" && access.owner != site {
+		of = access.owner
+	}
+	return access.account.Name, of, access.password
+}
+
+// siteUserChanges is held to change the user of a site from the panel: one at a time.
+var siteUserChanges sync.Mutex
+
+// renameSiteUser is cfgU: it gives the user of a site another name, "" for the first one that it had. A subdomain that
+// uses that of its site gets one of its own and, with "", uses its site's again.
+func renameSiteUser(site string, name string) (bool, string) {
+	if name != "" && !siteUserName.MatchString(name) {
+		return false, "Invalid user name: " + siteUserPrefix + " and 1 to 17 lowercase letters, digits, - or _, the first one a letter or a digit"
+	}
+	siteUserChanges.Lock()
+	defer siteUserChanges.Unlock()
+	before, problem := changeableUser(site)
+	if problem != "" {
+		return false, problem
+	}
+	release := func() {}
+	if own := before.Of == site; strings.Contains(site, "/") && own == (name == "") { // It may be another user from now on
+		held := false
+		if release, held = holdSite(site); !held {
+			return false, "The permissions of this site are still being set: try again"
+		}
+	}
+	defer release()
+	if _, err := rootProcess.ask(rootRequest{Do: "rename", Site: site, Name: name}); err != nil {
+		return false, asSentence(err)
+	}
+	after, err := rootProcess.ask(rootRequest{Do: "user", Site: site})
+	if err != nil {
+		return false, asSentence(err)
+	}
+	if after.User == before.User && after.Of == before.Of {
+		return false, "User name unchanged"
+	}
+	slog.Info("The user of a site was changed from the panel", "site", site, "user", after.User, "before", before.User)
+	if after.Number == before.Number {
+		noteAccount(after)
+		return true, "User renamed"
+	}
+	message := "The subdomain has its own user now"
+	if after.Of != site {
+		message = "The subdomain uses the user of its site"
+	}
+	release()
+	return true, message + settleSite(site)
+}
+
+// setSiteUserPassword is cfgK: it gives the user of a site a password with which it can be used out of Turbo; "" takes
+// it away.
+func setSiteUserPassword(site string, password string) (bool, string) {
+	siteUserChanges.Lock()
+	defer siteUserChanges.Unlock()
+	account, problem := changeableUser(site)
+	if problem != "" {
+		return false, problem
+	}
+	if account.Of != site {
+		return false, "This subdomain uses the user of its site: change it there, or give the subdomain its own"
+	}
+	if _, err := rootProcess.ask(rootRequest{Do: "password", Site: site, Password: password}); err != nil {
+		return false, asSentence(err)
+	}
+	account.Password = password != ""
+	noteAccount(account)
+	slog.Info("The password of the user of a site was changed from the panel", "site", site, "user", account.User, "it has one", account.Password)
+	if password == "" {
+		return true, "Password removed"
+	}
+	return true, "Password saved" + passwordAdvice
+}
+
+// changeableUser is the user of a site, as the root process says it, or why the panel can't change it.
+func changeableUser(site string) (account rootMessage, problem string) {
+	if !sitesHaveUsers() {
+		return account, msgNoIsolation
+	}
+	if through := sharedPublicFolder(sitesDir.Get(), site); through != "" {
+		return account, "The @ of this site is that of " + siteOfFolder(through) + ", or is inside it, and its scripts run with the same user: change it there"
+	}
+	account, err := rootProcess.ask(rootRequest{Do: "user", Site: site})
+	if err != nil {
+		return account, asSentence(err)
+	}
+	return account, ""
+}
+
+// asSentence is what the root process says is wrong, as the panel shows it.
+func asSentence(err error) string {
+	text := err.Error()
+	return strings.ToUpper(text[:min(1, len(text))]) + text[min(1, len(text)):]
+}
+
+// noteAccount notes the name of an account, and whether it has a password, in the sites that use it.
+func noteAccount(account rootMessage) {
+	siteAccesses.Lock()
+	defer siteAccesses.Unlock()
+	siteAccesses.changes++
+	for _, access := range siteAccesses.sites {
+		if access.account.ID == account.Number {
+			access.account.Name, access.password = account.User, account.Password
+		}
+	}
+}
+
+// holdSite has the scripts of a site wait, as while its permissions are set, until release is called: then they are
+// set, as its user may be another one. Not held, it was busy for too long.
+func holdSite(site string) (release func(), held bool) {
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		siteAccesses.Lock()
+		access := accessLocked(sitesDir.Get(), site)
+		if !access.setting {
+			access.setting, access.set, access.problem = true, false, ""
+			siteAccesses.Unlock()
+			return sync.OnceFunc(func() {
+				siteAccesses.Lock()
+				access.setting = false
+				siteAccesses.Unlock()
+			}), true
+		}
+		siteAccesses.Unlock()
+	}
+	return nil, false
 }

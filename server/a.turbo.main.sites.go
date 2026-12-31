@@ -27,6 +27,7 @@ package server
 
 import (
 	"io/fs"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -88,4 +89,27 @@ func writableOfOldSection(section map[string]interface{}, domain string, subdoma
 	if _, written := settings["D"]; !written && len(preprocessors[siteKey]) > 0 && siteSSLConfig[siteKey] != nil {
 		siteSSLConfig[siteKey].writable = wholePublicFolder
 	}
+}
+
+// siteOfFolder is the site, or the subdomain, that has a folder of the sites directory: shop.example.com, of
+// "example.com/shop".
+func siteOfFolder(folder string) string {
+	domain, subdomain, _ := strings.Cut(folder, "/")
+	return putWildcards(joinedSite(subdomain, domain))
+}
+
+// siteSettingsForPanel is createSiteSettingsList for the panel, which also gets the user of the site: "U", its name;
+// "UI", the site that it is of, if it is that of another one; and "UK", whether it has a password. turbo.config doesn't
+// have them: only the root process says which user a site has. Callers hold the global lock.
+func siteSettingsForPanel(domain string, subdomain string) string {
+	settings, hasSettings := strings.CutSuffix(createSiteSettingsList(joinedSite(subdomain, domain)), "\"}")
+	if !hasSettings {
+		return settings
+	}
+	name, of, withPassword := siteUserShown(strings.TrimSuffix(siteFolder(domain, subdomain), "/"))
+	password := "0"
+	if withPassword {
+		password = "1"
+	}
+	return settings + "\",\"U\":" + jsonString(url.QueryEscape(name)) + ",\"UI\":" + jsonString(url.QueryEscape(siteOfFolder(of))) + ",\"UK\":" + jsonString(password) + "}"
 }

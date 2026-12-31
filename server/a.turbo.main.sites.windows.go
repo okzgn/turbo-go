@@ -60,6 +60,9 @@ func realFolder(folder string) (string, error) {
 	return finalPath(handle)
 }
 
+// passwordAdvice is what the panel adds when it gives an account a password.
+const passwordAdvice = ". The account can be used on this machine with it, as runas does"
+
 func sameName(a string, b string) bool { return strings.EqualFold(a, b) }
 
 // setSiteAccess has a site with its user and its permissions.
@@ -73,7 +76,7 @@ func setSiteAccess(dir string, site string, writable string) (access siteAccess,
 	if err != nil {
 		return access, err
 	}
-	access = siteAccess{account: siteUser{Name: answer.User, ID: answer.Number}, owner: answer.Of, writable: writable, set: true}
+	access = siteAccess{account: siteUser{Name: answer.User, ID: answer.Number}, password: answer.Password, owner: answer.Of, writable: writable, set: true}
 	return access, access.setPermissions(site, public, false)
 }
 

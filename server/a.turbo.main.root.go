@@ -64,7 +64,7 @@ const (
 //
 //	dir       Dir: the sites directory from now on
 //	user      Site: which user runs its scripts, made if it has none. With Folder, its @, what was given of it
-//	rename    Site and Name, or none: siteUsers.rename
+//	rename    Site and Name, or none: rootServer.renameUser
 //	password  Site and Password, or none: siteUsers.setPassword
 //	give      Site, Folder and Writable: rootServer.give
 //	take      Folder: all of it for the web process, which is going to delete it
@@ -97,11 +97,12 @@ type rootMessage struct {
 	Exited uint64 `json:"exited,omitempty"` // The ID of the request that started the program
 
 	// To "user"
-	User   string `json:"user,omitempty"`
-	Number uint32 `json:"number,omitempty"`
-	Of     string `json:"of,omitempty"`    // The site that the user is of
-	Given  string `json:"given,omitempty"` // What the user can write in the @ of the site, as of the last "give"
-	Known  bool   `json:"known,omitempty"` // Whether there was one
+	User     string `json:"user,omitempty"`
+	Number   uint32 `json:"number,omitempty"`
+	Password bool   `json:"password,omitempty"` // It has one, with which it can be used out of Turbo
+	Of       string `json:"of,omitempty"`       // The site that the user is of
+	Given    string `json:"given,omitempty"`    // What the user can write in the @ of the site, as of the last "give"
+	Known    bool   `json:"known,omitempty"`    // Whether there was one
 
 	// To "give"
 	Changed int    `json:"changed,omitempty"` // Taken back from the users of the sites
@@ -187,13 +188,11 @@ func (server *rootServer) do(request rootRequest, files []*os.File) (answer root
 	case "user":
 		var account siteUser
 		if account, answer.Of, err = server.userOf(request.Site); err == nil {
-			answer.User, answer.Number = account.Name, account.ID
+			answer.User, answer.Number, answer.Password = account.Name, account.ID, hasPassword(account)
 			answer.Given, answer.Known = server.users.given(request.Folder)
 		}
 	case "rename":
-		if err = server.usable(); err == nil {
-			err = server.users.rename(request.Site, server.dir.Get(), request.Name)
-		}
+		err = server.renameUser(request.Site, request.Name)
 	case "password":
 		if err = server.usable(); err == nil {
 			err = server.users.setPassword(request.Site, server.dir.Get(), request.Password)

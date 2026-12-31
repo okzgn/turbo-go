@@ -34,6 +34,9 @@ import (
 
 const withoutIsolationVariable = "TURBO_SCRIPTS_WITHOUT_ISOLATION"
 
+// msgNoIsolation is what the panel says to who changes the user of a site while they don't have one.
+const msgNoIsolation = "Per-user isolation is disabled"
+
 // isolationState is what Turbo does with the scripts, decided at the start and when the sites directory changes.
 type isolationState struct {
 	notice  string // Why the scripts of each site don't have a user of their own, and what is done; "" if they have it

@@ -224,23 +224,55 @@ func (server *rootServer) endRuns() {
 	}
 }
 
-// endSite ends what a deleted site, with its subdomains, has running, and empties the home folders of their users. A
-// subdomain without a user of its own leaves the workers: they are those of its site too.
+// endSite ends what a deleted site, with its subdomains, has running, and leaves their users without a password and with
+// their home folders empty. A subdomain without a user of its own leaves the workers: they are those of its site too.
 func (server *rootServer) endSite(site string) error {
 	if err := server.usable(); err != nil {
 		return err
 	}
 	ofSite := func(other string) bool { return other == site || strings.HasPrefix(other, site+"/") }
-	users, numbers := map[string]siteUser{}, map[uint32]bool{}
+	users := map[string]siteUser{}
 	for other, account := range server.users.all() {
 		if ofSite(other) {
-			users[other], numbers[account.ID] = account, true
+			users[other] = account
+		}
+	}
+	return server.endUsers(users, func(started *rootRun) bool { return ofSite(started.site) && !started.worker })
+}
+
+// renameUser is siteUsers.rename in the sites directory. The user that a subdomain no longer has, as it uses that of
+// its site again, is left as that of a deleted one.
+func (server *rootServer) renameUser(site string, name string) error {
+	if err := server.usable(); err != nil {
+		return err
+	}
+	before, listed := server.users.listed(site)
+	if err := server.users.rename(site, server.dir.Get(), name); err != nil {
+		return err
+	}
+	if after, _ := server.users.listed(site); listed && !before.Unused && after.Unused {
+		if err := server.endUsers(map[string]siteUser{site: before}, nil); err != nil {
+			slog.Warn("The user that a subdomain no longer has still has something running, or its password", "site", site, "user", before.Name, "error", err)
+		}
+	}
+	return nil
+}
+
+// endUsers takes away the passwords of some users, ends what they have running, and the programs that also says, and
+// empties their home folders. The keys of users are their sites.
+func (server *rootServer) endUsers(users map[string]siteUser, also func(*rootRun) bool) error {
+	numbers := map[uint32]bool{}
+	var failure error
+	for site, account := range users {
+		numbers[account.ID] = true
+		if err := server.users.takePassword(site); err != nil {
+			failure = err
 		}
 	}
 	server.runsMutex.Lock()
 	var ending []*rootRun
 	for _, started := range server.runs {
-		if numbers[started.user] || ofSite(started.site) && !started.worker {
+		if numbers[started.user] || also != nil && also(started) {
 			started.process.Kill()
 			ending = append(ending, started)
 		}
@@ -254,7 +286,6 @@ func (server *rootServer) endSite(site string) error {
 			return errors.New("some of its programs don't end")
 		}
 	}
-	var failure error
 	for other, account := range users {
 		for _, task := range []string{"end", "empty"} {
 			if err := server.accountTask(account, other, task); err != nil {

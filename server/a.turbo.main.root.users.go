@@ -347,7 +347,11 @@ func (users *siteUsers) rename(site string, dir string, name string) error {
 		return err
 	}
 	account.Name = name
-	return users.set(site, account)
+	if err := users.set(site, account); err != nil {
+		return err
+	}
+	users.renamed(site, account)
+	return nil
 }
 
 // named says whether a user of the list has a name.
@@ -379,6 +383,17 @@ func (users *siteUsers) setPassword(site string, dir string, password string) er
 		return err
 	}
 	return users.changePassword(site, entry, password)
+}
+
+// takePassword takes away the password of the user of a site that no longer uses it: no one should sign in with it.
+func (users *siteUsers) takePassword(site string) error {
+	users.accounts.Lock()
+	defer users.accounts.Unlock()
+	account, listed := users.listed(site)
+	if !listed || !hasPassword(account) {
+		return nil
+	}
+	return users.changePassword(site, account, "")
 }
 
 // refusedPassword logs why the system refuses a password, and returns what the panel says.

@@ -75,12 +75,8 @@ func (system *rootSystem) run(t *testing.T, site string, commands string) string
 	system.scripts++
 	name := fmt.Sprintf("/script%d.sh", system.scripts)
 	system.put(t, site+"/@"+name, commands)
-	host := site
-	if domain, subdomain, isSubdomain := strings.Cut(site, "/"); isSubdomain {
-		host = subdomain + "." + domain
-	}
 	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
-		response, body, err := rawGet(system.base, host, name)
+		response, body, err := rawGet(system.base, hostOf(site), name)
 		if err == nil && response.StatusCode == 200 {
 			return strings.TrimSpace(body)
 		}
@@ -183,7 +179,7 @@ func (system *rootSystem) startSleeping(t *testing.T, site string) int {
 	t.Helper()
 	system.put(t, site+"/@/sleep.sh", `echo $$ > "$HOME/pid"; sleep 300`)
 	home := system.run(t, site, `rm -f "$HOME/pid"; echo "$HOME"`)
-	go rawGet(system.base, site, "/sleep.sh")
+	go rawGet(system.base, hostOf(site), "/sleep.sh")
 	for start := time.Now(); time.Since(start) < 5*time.Second; time.Sleep(10 * time.Millisecond) {
 		if content, err := os.ReadFile(home + "/pid"); err == nil && len(content) > 0 {
 			pid, err := strconv.Atoi(strings.TrimSpace(string(content)))
@@ -278,6 +274,119 @@ func TestPanelWithUsers(t *testing.T) {
 	if leftovers, _ := filepath.Glob(dir + deletedFolderMark + "*"); len(leftovers) != 0 {
 		t.Errorf("left: %v", leftovers)
 	}
+	if log := system.out.String(); strings.Contains(log, "level=ERROR") {
+		t.Errorf("the log:\n%s", log)
+	}
+}
+
+// The user of a site changes from the panel: its name, its password, and a subdomain that goes from that of its site to
+// one of its own and back, which keeps nothing of the one that it had.
+func TestPanelUsersAsRoot(t *testing.T) {
+	if inOwnSystem(t) {
+		return
+	}
+	system := startSites(t, `"a.test":{"":{{sh},"!":{"D":""}},"shop":{{sh},"!":{"D":"uploads"}}},"b.test":{"":{{sh},"!":{"D":""}}}`, map[string]string{
+		"a.test/@/secret": "of a", "a.test/shop/@/secret": "of the shop", "a.test/shop/@/uploads/before": "", "b.test/@/secret": "of b"})
+	dir, token := system.dir, login(t, system.base)
+	who := func(site string) (name string, number string) {
+		t.Helper()
+		fields := strings.Fields(system.run(t, site, "id -un; id -u"))
+		if len(fields) != 2 {
+			t.Fatalf("%s runs as %q", site, fields)
+		}
+		return fields[0], fields[1]
+	}
+	first, ofA := who("a.test")
+	if !system.can(t, "a.test/shop", "echo x > "+dir+"a.test/shop/@/uploads/of-a") {
+		t.Fatal("the subdomain can't write in its folder")
+	}
+	if users := usersInPanel(t, system.base, token, "a.test"); users[""] != first+"||0" || users["shop"] != first+"|a.test|0" {
+		t.Errorf("at first: %v", users)
+	}
+
+	pid := system.startSleeping(t, "a.test")
+	if answer := system.act(t, token, "cfgU?s=a.test&d=&a=tb-renamed&b=Admin"); answer != "User renamed" {
+		t.Errorf("renamed: %q", answer)
+	}
+	for _, site := range []string{"a.test", "a.test/shop"} {
+		if name, number := who(site); name != "tb-renamed" || number != ofA {
+			t.Errorf("once renamed, %s runs as %s, %s; expected the same number, %s", site, name, number, ofA)
+		}
+	}
+	if !alive(pid) {
+		t.Error("renaming the user ends its scripts")
+	}
+	if code, body, err := post(system.base, "/admin:inside:cfgU?s=b.test&d=&a=tb-renamed&b=Admin", token); err != nil || code != 400 || body != "User name taken" {
+		t.Errorf("a name that another site has: %d %q %v", code, body, err)
+	}
+
+	if answer := system.act(t, token, "cfgU?s=a.test&d=shop&a=tb-shop&b=Admin"); answer != "The subdomain has its own user now" {
+		t.Errorf("a user for the subdomain: %q", answer)
+	}
+	name, ofShop := who("a.test/shop")
+	if name != "tb-shop" || ofShop == ofA {
+		t.Errorf("the subdomain runs as %s, %s", name, ofShop)
+	}
+	if name, number := who("a.test"); name != "tb-renamed" || number != ofA {
+		t.Errorf("its site runs as %s, %s", name, number)
+	}
+	for _, test := range []struct {
+		site, command string
+		can           bool
+	}{
+		{"a.test/shop", "cat " + dir + "a.test/shop/@/secret", true}, {"a.test/shop", "cat " + dir + "a.test/@/secret", false}, {"a.test", "cat " + dir + "a.test/shop/@/secret", false},
+		{"a.test/shop", "echo x > " + dir + "a.test/shop/@/uploads/of-a", true}, {"a.test/shop", "echo x > " + dir + "a.test/shop/@/uploads/of-shop", true}, {"a.test", "echo x > " + dir + "a.test/shop/@/uploads/of-shop", false},
+	} {
+		if can := system.can(t, test.site, test.command); can != test.can {
+			t.Errorf("with a user each, %s: %s: %v; expected %v", test.site, test.command, can, test.can)
+		}
+	}
+
+	if answer := system.act(t, token, "cfgK?s=a.test&d=shop&a=a-long-password&b=Admin"); !strings.HasPrefix(answer, "Password saved. ") || !strings.Contains(answer, "DenyUsers tb-*") {
+		t.Errorf("a password: %q", answer)
+	}
+	if users := usersInPanel(t, system.base, token, "a.test"); users[""] != "tb-renamed||0" || users["shop"] != "tb-shop||1" || !hasPassword(siteUser{Name: "tb-shop"}) {
+		t.Errorf("with a password: %v", users)
+	}
+	if strings.Contains(system.out.String(), "a-long-password") {
+		t.Error("the log has the password")
+	}
+
+	home, ofTheShop := system.run(t, "a.test/shop", `echo x > "$HOME/file"; echo "$HOME"`), system.startSleeping(t, "a.test/shop")
+	if answer := system.act(t, token, "cfgU?s=a.test&d=shop&a=&b=Admin"); answer != "The subdomain uses the user of its site" {
+		t.Errorf("again with that of its site: %q", answer)
+	}
+	if name, number := who("a.test/shop"); name != "tb-renamed" || number != ofA {
+		t.Errorf("the subdomain runs as %s, %s", name, number)
+	}
+	if !endsSoon(ofTheShop) || !alive(pid) {
+		t.Error("the scripts of the user that the subdomain had go on, or those of its site don't")
+	}
+	if left, err := os.ReadDir(home); err != nil || len(left) != 0 {
+		t.Errorf("the home folder of the user that the subdomain had: %v %v", left, err)
+	}
+	if hasPassword(siteUser{Name: "tb-shop"}) {
+		t.Error("the user that the subdomain had keeps its password")
+	}
+	if !system.can(t, "a.test", "cat "+dir+"a.test/shop/@/uploads/of-shop") || !system.can(t, "a.test/shop", "echo x > "+dir+"a.test/shop/@/uploads/of-shop") {
+		t.Error("the site can't use what the user of its subdomain wrote")
+	}
+
+	// A deleted site leaves its account without a password, and a new one with its name has the same
+	system.act(t, token, "cfgU?s=a.test&d=&a=&b=Admin")
+	system.act(t, token, "cfgK?s=a.test&d=&a=a-long-password&b=Admin")
+	if !hasPassword(siteUser{Name: first}) {
+		t.Error("the user of the site has no password")
+	}
+	system.act(t, token, "delSite?s=a.test&d=&b=Admin")
+	if hasPassword(siteUser{Name: first}) || !endsSoon(pid) {
+		t.Error("the user of a deleted site keeps its password, or its scripts")
+	}
+	system.checkUsersLog(t)
+}
+
+func (system *rootSystem) checkUsersLog(t *testing.T) {
+	t.Helper()
 	if log := system.out.String(); strings.Contains(log, "level=ERROR") {
 		t.Errorf("the log:\n%s", log)
 	}

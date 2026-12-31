@@ -5,7 +5,8 @@
 #
 # It needs curl, openssl, ss and the ports 80 and 443 free, or a network of its own:
 #   sudo unshare --net bash -c 'ip link set lo up && exec bash deploy/systemd-test.sh <Turbo binary>'
-# It refuses to start if there is something of Turbo installed, or drop-ins for every service.
+# It refuses to start if there is something of Turbo installed, or drop-ins for every service. The accounts that Turbo
+# makes (turbo, tb-...) are deleted at the end.
 #
 # DXECHO=<dxecho binary> (internal/testtools/dxecho, for Linux) also tests a worker of the mode dx.
 # CERTBOT_WRAPPER=<folder> and CERTBOT_DOMAIN=<domain> also ask for a certificate with the certbot of that folder (for
@@ -15,6 +16,7 @@ set -u
 SRC_BIN="${1:-}"
 UNIT=/etc/systemd/system/turbo.service
 SITES=/home/server
+PROGRAMS=/opt/turbo-systemd-test # Those that the test gives to Turbo
 FAILURES=0
 INSTALLED=0
 
@@ -27,6 +29,10 @@ check() { # description, value got, value expected (regular expression)
 	fi
 }
 
+site_accounts() { # The names of the accounts of the sites
+	getent passwd | cut -d: -f1 | grep '^tb-'
+}
+
 uninstall() {
 	[ "$INSTALLED" = 1 ] || return
 	echo "== Uninstalling"
@@ -35,16 +41,14 @@ uninstall() {
 	rm -rf /etc/systemd/system/turbo.service.d
 	systemctl daemon-reload
 	systemctl reset-failed turbo >/dev/null 2>&1
-	userdel turbo 2>/dev/null
+	for account in $(site_accounts) turbo; do userdel "$account" 2>/dev/null; done
 	rm -f /usr/local/bin/turbo
-	rm -rf /etc/turbo
-	if [ -n "${DX_INSTALLED:-}" ]; then # Without DXECHO, a folder of that name is someone else's
-		rm -rf /opt/turbo-dx-test
-		check "folder of the worker" "$([ -e /opt/turbo-dx-test ] && echo exists || echo no)" "no"
-	fi
+	rm -rf /etc/turbo /var/lib/turbo "$PROGRAMS"
 	[ "$SITES" = /home/server ] && rm -rf /home/server
 	check "credentials" "$([ -e /etc/turbo ] && echo exists || echo no)" "no"
 	check "turbo user" "$(id turbo >/dev/null 2>&1 && echo exists || echo no)" "no"
+	check "users of the sites" "$(site_accounts | wc -l)" "0"
+	check "data" "$([ -e /var/lib/turbo ] || [ -e "$PROGRAMS" ] && echo exists || echo no)" "no"
 	check "unit" "$([ -e "$UNIT" ] && echo exists || echo no)" "no"
 	check "binary" "$([ -e /usr/local/bin/turbo ] && echo exists || echo no)" "no"
 	check "sites" "$([ -e /home/server ] && echo exists || echo no)" "no"
@@ -59,13 +63,13 @@ trap uninstall EXIT
 for tool in curl openssl ss useradd systemctl journalctl; do
 	command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
-if [ -n "${DXECHO:-}" ] && { [ ! -x "$DXECHO" ] || [ -e /opt/turbo-dx-test ]; }; then
-	echo "DXECHO is not an executable, or /opt/turbo-dx-test exists: it is not touched" >&2
+if [ -n "${DXECHO:-}" ] && [ ! -x "$DXECHO" ]; then
+	echo "DXECHO is not an executable" >&2
 	exit 2
 fi
-if id turbo >/dev/null 2>&1 || [ -e /usr/local/bin/turbo ] || [ -e /home/server ] || [ -e /etc/turbo ] ||
-	[ "$(systemctl show -p LoadState --value turbo)" != not-found ]; then
-	echo "There is already a Turbo installation (turbo user, a turbo.service unit, /usr/local/bin/turbo, /home/server or /etc/turbo): it is not touched" >&2
+if id turbo >/dev/null 2>&1 || [ -n "$(site_accounts)" ] || [ -e /usr/local/bin/turbo ] || [ -e /home/server ] || [ -e /etc/turbo ] ||
+	[ -e /var/lib/turbo ] || [ -e "$PROGRAMS" ] || [ "$(systemctl show -p LoadState --value turbo)" != not-found ]; then
+	echo "There is already a Turbo installation (a turbo or tb-... user, a turbo.service unit, /usr/local/bin/turbo, /home/server, /etc/turbo or /var/lib/turbo), or $PROGRAMS: it is not touched" >&2
 	exit 2
 fi
 for dir in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
@@ -85,24 +89,35 @@ SRC_UNIT="$(cd "$(dirname "$0")" && pwd)/turbo.service"
 
 echo "== Installing as the comments of the unit say"
 INSTALLED=1
-useradd --system --home-dir /home/server --shell /usr/sbin/nologin turbo
+STARTED="$(date '+%F %T')"
+journal() { journalctl -u turbo -o cat --no-pager --since "$STARTED"; } # Without that of another installation
 install -o root -g root -m 0755 "$SRC_BIN" /usr/local/bin/turbo
-mkdir -p /home/server/localhost/@ /home/server/cgi
+mkdir -p /home/server/localhost/@/uploads /home/server/b.test/@ "$PROGRAMS"
+echo "of b.test" >/home/server/b.test/@/secret
+echo "x" >/home/server/b.test/@/x.test
 echo "hello-systemd" >/home/server/localhost/@/index.html
 echo "x" >/home/server/localhost/@/x.test
 echo "x" >/home/server/localhost/@/x.slow
-cat >/home/server/cgi/slow.sh <<'CGI'
+cat >"$PROGRAMS/slow.sh" <<'CGI'
 #!/bin/sh
 sleep 3
 printf 'Content-Type: text/plain\r\n\r\nslow-complete\n'
 CGI
-chmod 0755 /home/server/cgi/slow.sh
-cat >/home/server/cgi/test.sh <<'CGI'
+cat >"$PROGRAMS/test.sh" <<'CGI'
 #!/bin/sh
 printf 'Content-Type: text/plain\r\n\r\n'
 grep '^Cap' /proc/self/status
 ( : >>/usr/local/bin/turbo ) 2>/dev/null && echo "binary: written" || echo "binary: no"
-( : >/home/server/turbo.dev/written ) 2>/dev/null && echo "turbo.dev: written" || echo "turbo.dev: no"
+mkdir /home/server/turbo.dev 2>/dev/null && echo "turbo.dev: made" || echo "turbo.dev: no"
+( : >>/etc/passwd ) 2>/dev/null && echo "accounts: written" || echo "accounts: no"
+( : >/home/server/localhost/@/uploads/file ) 2>/dev/null && echo "uploads: written" || echo "uploads: no"
+( : >/home/server/localhost/@/file ) 2>/dev/null && echo "its @: written" || echo "its @: no"
+cat /home/server/turbo.config >/dev/null 2>&1 && echo "turbo.config: read" || echo "turbo.config: no"
+cat /home/server/localhost/privkey.pem >/dev/null 2>&1 && echo "key: read" || echo "key: no"
+cat /home/server/b.test/@/secret >/dev/null 2>&1 && echo "b.test: read" || echo "b.test: no"
+cat /etc/turbo/credentials >/dev/null 2>&1 || env | grep -q TURBO_ && echo "credentials: read" || echo "credentials: no"
+( : >"$HOME/file" ) 2>/dev/null && [ "$HOME" = "$TMPDIR" ] && echo "home folder: its own" || echo "home folder: no"
+echo "user: $(id -un) $(id -G | wc -w)"
 ( : >/tmp/turbo-systemd-test ) 2>/dev/null && echo "tmp: written" || echo "tmp: no"
 echo "home: $(ls -A /home 2>/dev/null | tr '\n' ' ')"
 if command -v unshare >/dev/null; then
@@ -112,35 +127,36 @@ else
 fi
 echo "umask: $(umask)"
 CGI
-chmod 0755 /home/server/cgi/test.sh
+chmod -R u=rwX,go=rX "$PROGRAMS"
+chmod 0755 "$PROGRAMS"/*.sh
 DX_ENTRY=""
 if [ -n "${DXECHO:-}" ]; then
-	DX_INSTALLED=1
-	install -d -o root -g root -m 0755 /opt/turbo-dx-test
-	install -o root -g root -m 0755 "$DXECHO" /opt/turbo-dx-test/dxecho
+	install -o root -g root -m 0755 "$DXECHO" "$PROGRAMS/dxecho"
 	echo "x" >/home/server/localhost/@/x.dx
-	DX_ENTRY=',"dx":"dx>/opt/turbo-dx-test/dxecho"'
+	DX_ENTRY=',"dx":"dx>'"$PROGRAMS"'/dxecho"'
 fi
-printf '{"^":{"v":"2"},"localhost":{"":{"?":{"test":"/home/server/cgi/test.sh","slow":"/home/server/cgi/slow.sh"%s},"-":{"index.html":"1"},"!":{"S":"1"}}}}' "$DX_ENTRY" >/home/server/turbo.config
+cat >/home/server/turbo.config <<CONFIG
+{"^":{"v":"2"},
+"localhost":{"":{"?":{"test":"$PROGRAMS/test.sh","slow":"$PROGRAMS/slow.sh"$DX_ENTRY},"-":{"index.html":"1"},"!":{"S":"1","D":"uploads"}}},
+"b.test":{"":{"?":{"test":"$PROGRAMS/test.sh"},"!":{"D":""}}}}
+CONFIG
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
 	-keyout /home/server/localhost/privkey.pem -out /home/server/localhost/fullchain.pem >/dev/null 2>&1
 if [ -n "${CERTBOT_WRAPPER:-}" ]; then
 	[ -x "$CERTBOT_WRAPPER/certbot" ] || { echo "There is no certbot executable in $CERTBOT_WRAPPER" >&2; exit 2; }
 	mkdir -p "/home/server/${CERTBOT_DOMAIN:?CERTBOT_DOMAIN is missing}/@"
-	cp -r "$CERTBOT_WRAPPER" /home/server/certbot-bin
+	cp -r "$CERTBOT_WRAPPER" "$PROGRAMS/certbot-bin"
+	chmod -R u=rwX,go=rX "$PROGRAMS/certbot-bin"
 	echo "test-domain" >"/home/server/$CERTBOT_DOMAIN/@/index.html"
 	mkdir -p /etc/systemd/system/turbo.service.d
-	printf '[Service]\nEnvironment=PATH=/home/server/certbot-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n' \
+	printf '[Service]\nEnvironment=PATH=%s/certbot-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n' "$PROGRAMS" \
 		>/etc/systemd/system/turbo.service.d/certbot-test.conf
 fi
-chown -R turbo:turbo /home/server
-chmod 0750 /home/server
-install -d -o root -g root -m 0755 /home/server/turbo.dev
 install -d -o root -g root -m 0755 /etc/turbo
 install -o root -g root -m 0600 /dev/null /etc/turbo/credentials
 PANEL_USER=tester
 PANEL_PASSWORD="$(openssl rand -hex 8)"
-printf 'TURBO_USER=%s\nTURBO_PASSWORD=%s\nTURBO_SCRIPTS_WITHOUT_ISOLATION=1\n' "$PANEL_USER" "$PANEL_PASSWORD" >/etc/turbo/credentials
+printf 'TURBO_USER=%s\nTURBO_PASSWORD=%s\n' "$PANEL_USER" "$PANEL_PASSWORD" >/etc/turbo/credentials
 cp "$SRC_UNIT" "$UNIT"
 if [ "$(readlink /proc/self/ns/net)" != "$(readlink /proc/1/ns/net)" ]; then
 	echo "== The unit goes to the network of this test, which isn't that of the system"
@@ -150,15 +166,32 @@ fi
 systemctl daemon-reload && systemctl enable --now turbo >/dev/null 2>&1
 
 for _ in $(seq 100); do curl -s -o /dev/null http://localhost/ && break; sleep 0.1; done
+# The pages are served at once, and the scripts once their users are made: until then, they answer 503
+READY=503
+for _ in $(seq 100); do
+	READY="$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/x.test)"
+	[ "$READY" = 503 ] || break
+	sleep 0.1
+done
 echo "== Service"
+check "the first script" "$READY" "200"
 check "state" "$(systemctl is-active turbo)" "active"
 PID="$(systemctl show -p MainPID --value turbo)"
-check "user of the process" "$(ps -o user= -p "$PID" | tr -d ' ')" "turbo"
-check "listens on 80 and 443" "$(ss -ltnpH | grep "pid=$PID," | grep -oE ':(80|443) ' | sort -u | tr -d ' \n')" ":443:80"
-check "CapEff of Turbo (only CAP_NET_BIND_SERVICE)" "$(awk '/^CapEff/ {print $2}' /proc/"$PID"/status)" "0000000000000400"
+WEB_PID="$(pgrep -P "$PID" -u turbo -x turbo)"
+check "users of the two processes" "$(ps -o user= -p "$PID" | tr -d ' ') $(ps -o user= -p "${WEB_PID:-0}" | tr -d ' ')" "root turbo"
+check "the one of turbo listens on 80 and 443" "$(ss -ltnpH | grep "pid=${WEB_PID:-none}," | grep -oE ':(80|443) ' | sort -u | tr -d ' \n')" ":443:80"
+check "CapEff of the one of root (the six of the unit)" "$(awk '/^CapEff/ {print $2}' /proc/"$PID"/status)" "00000000000004e3"
+check "CapEff of the one of turbo" "$(awk '/^CapEff/ {print $2}' /proc/"${WEB_PID:-self}"/status)" "0000000000000000"
+check "groups of the one of turbo" "$(awk '/^Groups/ {print NF - 1}' /proc/"${WEB_PID:-self}"/status)" "0"
 check "HTTP redirects to HTTPS" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/)" "301 https://localhost/"
 check "HTTPS" "$(curl -sk https://localhost/)" "hello-systemd"
-check "turbo.dev owned by root" "$(stat -c %U /home/server/turbo.dev)" "root"
+check "the sites directory" "$(stat -c '%a %U' /home/server)" "711 turbo"
+check "turbo.config" "$(stat -c '%a %U' /home/server/turbo.config)" "600 turbo"
+check "the @ of a site" "$(stat -c '%a %U %G' /home/server/localhost/@)" "750 turbo tb-[0-9a-f]{16}"
+check "a folder in which it can write" "$(stat -c '%U' /home/server/localhost/@/uploads)" "tb-[0-9a-f]{16}"
+check "users of the sites" "$(site_accounts | wc -l)" "[2-9]"
+check "their shells" "$(getent passwd | grep '^tb-' | cut -d: -f7 | sort -u)" "/usr/sbin/nologin|/sbin/nologin"
+check "/var/lib/turbo" "$(stat -c '%a %U' /var/lib/turbo)" "711 root"
 check "credentials 0600 owned by root" "$(stat -c '%a %U' /etc/turbo/credentials)" "600 root"
 check "login with Turbo/Admin" "$(curl -sk -o /dev/null -w '%{http_code}' --data 'u=Turbo&p=Admin' https://localhost/admin:)" "403"
 check "login with the credentials of the file" "$(curl -sk --data "u=$PANEL_USER&p=$PANEL_PASSWORD" https://localhost/admin: | cut -c1-2)" "ok"
@@ -168,13 +201,24 @@ OUTPUT="$(curl -sk https://localhost/x.test)"
 for cap in CapInh CapPrm CapEff CapAmb; do
 	check "$cap of the CGI" "$(echo "$OUTPUT" | awk -v c="$cap:" '$1 == c {print $2}')" "0000000000000000"
 done
+USER_OF_SITE="$(echo "$OUTPUT" | sed -n 's/^user: //p')"
+check "user of the CGI, with a single group" "$USER_OF_SITE" "tb-[0-9a-f]{16} 1"
+check "user of the CGI of another site" "$(curl -s -H 'Host: b.test' http://localhost/x.test | sed -n 's/^user: //p' | sed "s/^$USER_OF_SITE\$/the same/")" "tb-[0-9a-f]{16} 1"
+check "the CGI writes in its uploads" "$(echo "$OUTPUT" | grep '^uploads:')" "uploads: written"
+check "the CGI writes in its @" "$(echo "$OUTPUT" | grep '^its @:')" "its @: no"
+check "the CGI reads turbo.config" "$(echo "$OUTPUT" | grep '^turbo.config:')" "turbo.config: no"
+check "the CGI reads the key of its certificate" "$(echo "$OUTPUT" | grep '^key:')" "key: no"
+check "the CGI reads another site" "$(echo "$OUTPUT" | grep '^b.test:')" "b.test: no"
+check "the CGI reads the credentials" "$(echo "$OUTPUT" | grep '^credentials:')" "credentials: no"
+check "the CGI writes the accounts" "$(echo "$OUTPUT" | grep '^accounts:')" "accounts: no"
+check "the CGI has a home folder" "$(echo "$OUTPUT" | grep '^home folder:')" "home folder: its own"
 check "the CGI writes the binary" "$(echo "$OUTPUT" | grep '^binary:')" "binary: no"
-check "the CGI writes turbo.dev" "$(echo "$OUTPUT" | grep '^turbo.dev:')" "turbo.dev: no"
+check "the CGI makes turbo.dev" "$(echo "$OUTPUT" | grep '^turbo.dev:')" "turbo.dev: no"
 check "the CGI writes in its /tmp" "$(echo "$OUTPUT" | grep '^tmp:')" "tmp: written"
 check "its /tmp is private" "$([ -e /tmp/turbo-systemd-test ] && echo "visible in /tmp" || echo private)" "private"
 check "the CGI sees only /home/server in /home" "$(echo "$OUTPUT" | grep '^home:')" "home: server "
 check "the CGI can't create a user namespace" "$(echo "$OUTPUT" | grep '^namespace:')" "namespace: refused.*"
-check "umask of the CGI" "$(echo "$OUTPUT" | grep '^umask:')" "umask: 0027"
+check "umask of the CGI" "$(echo "$OUTPUT" | grep '^umask:')" "umask: 0022"
 
 WORKER_PID=""
 if [ -n "${DXECHO:-}" ]; then
@@ -182,7 +226,7 @@ if [ -n "${DXECHO:-}" ]; then
 	WORKER_PID="$(curl -sk 'https://localhost/x.dx?pid=1' | sed -n 's/^PID=//p')"
 	check "the worker answers" "${WORKER_PID:-none}" "[0-9]+"
 	if [ -n "$WORKER_PID" ]; then
-		check "user of the worker" "$(ps -o user= -p "$WORKER_PID" | tr -d ' ')" "turbo"
+		check "user of the worker" "$(stat -c %U "/proc/$WORKER_PID")" "${USER_OF_SITE% *}"
 		for cap in CapInh CapPrm CapEff CapAmb; do
 			check "$cap of the worker" "$(awk -v c="$cap:" '$1 == c {print $2}' /proc/"$WORKER_PID"/status)" "0000000000000000"
 		done
@@ -190,11 +234,29 @@ if [ -n "${DXECHO:-}" ]; then
 	fi
 fi
 
+# localhost has a certificate: the panel is used over HTTPS
+TOKEN="$(curl -sk --data "u=$PANEL_USER&p=$PANEL_PASSWORD" https://localhost/admin: | sed 's/^ok//')"
+panel() { curl -sk -H "ok: $TOKEN" -o /dev/null -w '%{http_code}' --data "$1" "https://localhost/admin:inside:$2"; }
+
+echo "== The users of the sites, from the panel"
+password_of() { # name of an account: whether it has a password
+	getent shadow "$1" | cut -d: -f2 | grep -q '^\$' && echo "with a password" || echo "without a password"
+}
+check "cfgU (another name)" "$(panel "s=localhost&d=&a=tb-localhost&b=$PANEL_PASSWORD" cfgU)" "200"
+check "user of the CGI" "$(curl -sk https://localhost/x.test | sed -n 's/^user: //p')" "tb-localhost 1"
+SITE_PASSWORD="$(openssl rand -hex 12)"
+check "cfgK (a password)" "$(panel "s=localhost&d=&a=$SITE_PASSWORD&b=$PANEL_PASSWORD" cfgK)" "200"
+check "the account" "$(password_of tb-localhost) $(getent passwd tb-localhost | cut -d: -f7)" "with a password /bin/(ba)?sh"
+check "cfgK (none)" "$(panel "s=localhost&d=&a=&b=$PANEL_PASSWORD" cfgK)" "200"
+check "the account" "$(password_of tb-localhost) $(getent passwd tb-localhost | cut -d: -f7)" "without a password .*/nologin"
+check "addSubdomain" "$(panel "s=localhost&d=shop&b=$PANEL_PASSWORD" addSubdomain)" "200"
+check "the @ of a subdomain" "$(stat -c '%a %U %G' /home/server/localhost/shop/@)" "750 turbo tb-localhost"
+check "cfgU (a user of its own)" "$(panel "s=localhost&d=shop&a=tb-shop&b=$PANEL_PASSWORD" cfgU)" "200"
+check "the @ of the subdomain" "$(stat -c '%a %U %G' /home/server/localhost/shop/@)" "750 turbo tb-shop"
+check "delSite (the subdomain)" "$(panel "s=localhost&d=shop&b=$PANEL_PASSWORD" delSite)" "200"
+
 if [ -n "${CERTBOT_WRAPPER:-}" ]; then
 	echo "== Certbot with NoNewPrivileges ($CERTBOT_DOMAIN)"
-	# localhost has a certificate: the panel is used over HTTPS
-	TOKEN="$(curl -sk --data "u=$PANEL_USER&p=$PANEL_PASSWORD" https://localhost/admin: | sed 's/^ok//')"
-	panel() { curl -sk -H "ok: $TOKEN" -o /dev/null -w '%{http_code}' --data "$1" "https://localhost/admin:inside:$2"; }
 	panel "s=$CERTBOT_DOMAIN&d=&a=1&z=tests@example.org" cfgC >/dev/null
 	STATUS=202
 	for _ in $(seq 60); do
@@ -207,13 +269,15 @@ if [ -n "${CERTBOT_WRAPPER:-}" ]; then
 fi
 
 echo "== Journal"
-check "messages with level and time" "$(journalctl -u turbo -o cat --no-pager | grep -c 'level=INFO' | awk '{print ($1 > 0) ? "yes" : "no"}')" "yes"
+check "warnings about the isolation" "$(journal | grep -c 'isolation of sites and subdomains is disabled')" "0"
+check "errors" "$(journal | grep -c 'level=ERROR')" "0"
+check "messages with level and time" "$(journal | grep -c 'level=INFO' | awk '{print ($1 > 0) ? "yes" : "no"}')" "yes"
 
 echo "== systemd-analyze security"
 EXPOSURE_LINE="$(systemd-analyze security turbo --no-pager 2>/dev/null | tail -1)"
 echo "$EXPOSURE_LINE"
 EXPOSURE="$(echo "$EXPOSURE_LINE" | grep -oE '[0-9]+\.[0-9]+' | head -1)"
-# 1.7 with the reference unit: a change that loosens it shows here
+# 2.7 with the reference unit: a change that loosens it shows here
 check "exposure level at most 3.0" "$(awk -v e="${EXPOSURE:-99}" 'BEGIN { print (e + 0 <= 3.0) ? "ok" : e }')" "ok"
 
 echo "== Restart after a crash"
@@ -253,7 +317,7 @@ if [ -n "$STOP_WORKER" ]; then
 	check "the worker after systemctl stop" "$(kill -0 "$STOP_WORKER" 2>/dev/null && echo running || echo ended)" "ended"
 fi
 if [ -n "${DXECHO:-}" ]; then
-	check "workers after systemctl stop" "$(pgrep -f /opt/turbo-dx-test/dxecho >/dev/null && echo running || echo none)" "none"
+	check "workers after systemctl stop" "$(pgrep -f "$PROGRAMS/dxecho" >/dev/null && echo running || echo none)" "none"
 fi
 
 trap - EXIT

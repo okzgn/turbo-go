@@ -96,3 +96,35 @@ func TestStartWithoutIsolation(t *testing.T) {
 		}
 	}
 }
+
+// The panel knows whether its password is still the default one, and turbo.config doesn't have it.
+func TestDefaultPasswordNotice(t *testing.T) {
+	initForTest(t)
+	base := startServer(t)
+	token := login(t, base)
+	noticed := func() string {
+		t.Helper()
+		_, sites, err := post(base, "/admin:inside:sites", token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, notice, _ := strings.Cut(sites, `"DEF":"`)
+		return notice[:min(1, len(notice))]
+	}
+	if got := noticed(); got != "1" {
+		t.Errorf("with the default password: %q", got)
+	}
+	code, _, err := post(base, "/admin:inside:setP?a=Another-password&b=Admin", token)
+	if err != nil || code != 200 {
+		t.Fatalf("setP: %d %v", code, err)
+	}
+	token, _, _ = signIn("Turbo", "Another-password", "127.0.0.1", true)
+	if got := noticed(); got != "0" {
+		t.Errorf("with another one: %q", got)
+	}
+	withReadLock(func() {
+		if config := createDefaultConfig(true, false, true); strings.Contains(config, `"DEF"`) {
+			t.Error("turbo.config has it")
+		}
+	})
+}
