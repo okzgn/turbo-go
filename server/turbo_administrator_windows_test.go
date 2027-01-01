@@ -335,7 +335,8 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 	if names["a.test"] != names["a.test/shop"] || names["a.test"] == names["b.test"] || names["b.test"] == names["old.test"] || names["a.test"] == names["old.test"] {
 		t.Errorf("users: %v", names)
 	}
-	if rights := system.output(t, "a.test", ofWindows("whoami.exe"), "/priv"); strings.Count(rights, "Privilege ") != 1 || !strings.Contains(rights, "SeChangeNotifyPrivilege ") {
+	rights := system.output(t, "a.test", ofWindows("whoami.exe"), "/priv") // Their names are the same in every language; the titles aren't
+	if found := regexp.MustCompile(`\bSe\w+Privilege\b`).FindAllString(rights, -1); !slices.Equal(found, []string{"SeChangeNotifyPrivilege"}) {
 		t.Errorf("the rights of a script:\n%s", rights)
 	}
 	web, root := system.webProcess(t), system.cmd.Process.Pid
