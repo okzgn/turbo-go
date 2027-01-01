@@ -298,9 +298,9 @@ Una letra como `ñ` cuenta 2 bytes. Si está puesta `TURBO_USER` o `TURBO_PASSWO
 
 #### Peticiones a un Backend
 
-- Un backend es un host y un puerto, sean cuales sean los proxies y los sitios que llevan a él. Un cliente puede ocupar una cuarta parte de `BR`, y un /48 IPv6 la mitad.
+- Un backend es un host y un puerto, se escriban como se escriban, y sean cuales sean los proxies y los sitios que llevan a él. Un cliente puede ocupar una cuarta parte de `BR`, y un /48 IPv6 la mitad.
 - Una más espera su sitio hasta 2 segundos, por orden de llegada, y después recibe 503 con `Retry-After: 2`. También lo recibe, al momento, la que encuentra 1024 esperando al mismo backend, 256 de su cliente o 512 de su /48.
-- Un WebSocket y una respuesta abierta (eventos, una espera larga) ocupan su sitio hasta que terminan: suba `BR` si muchos visitantes mantienen uno abierto.
+- Un WebSocket y una respuesta abierta (eventos, una espera larga) ocupan su sitio hasta que terminan: suba `BR` si muchos visitantes mantienen uno abierto. Siguen aunque se cambie o se borre su proxy, hasta que Turbo se detiene.
 
 #### El Directorio de Sitios (`setM`)
 
@@ -366,7 +366,7 @@ Los números se pueden escribir con comillas o sin ellas, y los ajustes de `!` t
 - **Turbo mira el archivo cada 30 segundos** y, si cambió, lo aplica entero: lo que ya no tiene deja de aplicarse, y también los cambios que no se guardaron. Si no se puede leer, lo intenta otra vez.
 - **Una entrada que no se puede usar** se descarta, con un aviso en el registro. Un preprocesador o una expresión, en cambio, se conserva, y lo que cubre responde 500, para que ningún script se sirva como texto ni falte ninguna cabecera.
 - **Un ajuste fuera de su rango** toma su valor por defecto. Si `CIS`/`CII` o `RT`/`RHT` no encajan, primero toma el suyo `CII` o `RHT`, y después `CIS` el suyo, o `RHT` `0s`.
-- **Sin `D`,** una sección con preprocesadores es de una versión anterior a la v2.6: sus scripts pueden escribir en toda la `@`, como hasta entonces. Una sin preprocesadores, en ninguna carpeta.
+- **Sin `D`,** una sección con preprocesadores es de una versión anterior a la v2.7.0: sus scripts pueden escribir en toda la `@`, como hasta entonces. Una sin preprocesadores, en ninguna carpeta.
 - **Los índices** de un sitio o de un subdominio son solo los que lista su sección. Un sitio sin `""` recibe `index.html`. Un sitio que se quita del archivo se sigue sirviendo, con los valores por defecto, mientras esté su carpeta.
 - **Sin `U` o sin `PH`**, los que están en uso siguen hasta que Turbo se detiene. El siguiente arranque tiene los de fábrica.
 
@@ -459,9 +459,12 @@ Un proxy es una reescritura cuya respuesta pide Turbo a otro servidor, el **back
 
 En el panel están bajo **Add proxy**, aparte de las reescrituras, y su destino es solo la dirección: `http://127.0.0.1:3000`. En `turbo.config` y en `addRewrite`, que tienen los dos en la misma lista, `proxy>` delante del destino dice que es un proxy y no una redirección: `"/api/": "proxy>http://127.0.0.1:3000"`.
 
-**El endpoint** es el [origen](#reescrituras) de una reescritura: `/api/` toma `/api` y todo lo que hay dentro, con cualquier método, y `/`, el sitio entero. Un origen más largo gana, así que `/api/private/` → `/404.html` tapa una parte del backend, y una reescritura a una página del sitio la deja fuera de un proxy de `/`. Como eso es lo que la cierra, añadir o borrar cualquier reescritura en el endpoint de un proxy, o dentro de él, con las mayúsculas que sea, pide la contraseña actual ([§1.2]).
+**El endpoint** es el [origen](#reescrituras) de una reescritura: `/api/` toma `/api` y todo lo que hay dentro, con cualquier método menos `CONNECT` (400), y `/`, el sitio entero. Un origen más largo gana, así que `/api/private/` → `/404.html` tapa una parte del backend, y una reescritura a una página del sitio la deja fuera de un proxy de `/`. Como eso es lo que la cierra, añadir o borrar cualquier reescritura en el endpoint de un proxy, o dentro de él, con las mayúsculas que sea, pide la contraseña actual ([§1.2]).
 
-Lo que tapa una parte de un backend la tapa como sea que la escriba la petición, porque hay backends que toman formas distintas por la misma: una petición que recibiría un proxy, y que una de esas reescrituras tomaría si no contaran las mayúsculas, una `/` final, los puntos y espacios con que termina un nombre ni lo que sigue a un `;` en él, recibe 404.
+Lo que tapa una parte de un backend la tapa como sea que la escriba la petición, porque hay backends que toman formas distintas por la misma. Una petición que recibiría un proxy recibe 404 si una de esas reescrituras la tomaría cuando no contaran: las mayúsculas, los acentos, las letras que valen por otras (`ﬁ` por `fi`), una `/` final, los puntos y espacios con que termina un nombre, lo que sigue a un `;` en él, y el `::$DATA` de Windows.
+
+- Una redirección a otra forma de escribir su propio origen, como `/blog` → `https://{SITE}/blog/`, no tapa nada.
+- Turbo no sabe qué otros nombres da un backend a lo mismo, como los cortos de Windows (`PRIVAT~1`): lo que haya que cerrar, ciérrelo también allí.
 
 **El destino** empieza por `http://` o `https://` y tiene un host, sin usuario ni contraseña, y si hace falta un puerto:
 
@@ -488,7 +491,8 @@ Lo que tapa una parte de un backend la tapa como sea que la escriba la petición
 
 **Qué más recibe el backend:**
 
-- `X-Forwarded-For` con la IP del cliente, y `X-Forwarded-Proto` con `http` o `https`. Se quitan los que envíe un cliente, con `Forwarded`, `X-Real-IP` y toda cabecera con `_` en su nombre; los de otro proxy que esté delante, en la misma máquina, se conservan, con la dirección de ese proxy añadida.
+- `X-Forwarded-For` con la IP del cliente, y `X-Forwarded-Proto` con `http` o `https`. Se quitan los que envíe un cliente; los de otro proxy que esté delante, en la misma máquina, se conservan, con la dirección de ese proxy añadida.
+- Nunca llegan `Forwarded`, `X-Real-IP`, `X-Original-URL`, `X-Rewrite-URL` ni ninguna cabecera con `_` en su nombre.
 - Las demás cabeceras y el cuerpo, tal como llegan y mientras llegan, hasta `MBB`. Nunca salen las cookies de sesión del panel ni la cabecera `ok`.
 - HTTP/1.1 siempre, use lo que use el visitante.
 
@@ -829,6 +833,7 @@ En Linux como root, y en Windows como administrador, los scripts de cada sitio s
 - **En Linux,** `turbo.config`, `turbo.visits`, `turbo.certificates`, `turbo.panel` y cada `privkey*.pem` de la carpeta de sitios se cierran a los sitios cada 30 segundos, también los que se ponen a mano. Lo que es de otro no se puede cerrar: el log dice cuál, y la orden que lo hace.
 - **La carpeta de datos** (`STATE_DIRECTORY`) guarda las cuentas de los sitios, con sus números, nombres y contraseñas. Consérvela en un contenedor: sin ella, los sitios reciben cuentas nuevas (en Linux, nunca con el número de una `@`), sin los nombres ni las contraseñas que usted puso.
 - **En Windows, con `/` en `D`,** la `@` recibe un archivo vacío `turbo.keep`, que los scripts no pueden borrar: una `@` que no está vacía no se puede sustituir por un enlace.
+- **En Windows, lo que un script tiene abierto** y no suelta no se espera más de 2 segundos: su página responde 503 con `Retry-After: 2`. Para borrar un sitio, antes se termina lo que sus scripts tengan en marcha, si estorba.
 
 ---
 

@@ -298,9 +298,9 @@ A letter such as `ñ` counts as 2 bytes. If `TURBO_USER` or `TURBO_PASSWORD` is 
 
 #### Requests to a Backend
 
-- A backend is a host and a port, whatever the proxies and the sites that lead to it. A client may hold a quarter of `BR`, and an IPv6 /48 half.
+- A backend is a host and a port, however they are written, and whatever the proxies and the sites that lead to it. A client may hold a quarter of `BR`, and an IPv6 /48 half.
 - One more waits up to 2 seconds for its place, in order of arrival, and then gets 503 with `Retry-After: 2`. So does, at once, one that finds 1,024 waiting for the same backend, 256 of its client or 512 of its /48.
-- A WebSocket and an open answer (events, a long wait) hold their place until they end: raise `BR` if many visitors keep one open.
+- A WebSocket and an open answer (events, a long wait) hold their place until they end: raise `BR` if many visitors keep one open. They go on when their proxy is changed or deleted, until Turbo stops.
 
 #### The Sites Directory (`setM`)
 
@@ -366,7 +366,7 @@ Numbers may be written with or without quotes, and the settings of `!` also as `
 - **Turbo looks at the file every 30 seconds** and, if it changed, applies it whole: what it no longer has stops applying, and so do the changes that weren't saved. If it can't be read, it is tried again.
 - **An entry that can't be used** is dropped, with a warning in the log. A preprocessor or an expression is kept instead, and what it covers answers 500, so that no script is served as text and no header is missing.
 - **A setting out of range** takes its default. If `CIS`/`CII` or `RT`/`RHT` don't fit together, `CII` or `RHT` takes its default first, and then `CIS` its own, or `RHT` `0s`.
-- **Without `D`,** a section with preprocessors is of a version before v2.6: its scripts can write in the whole `@`, as until then. One without preprocessors, in no folder.
+- **Without `D`,** a section with preprocessors is of a version before v2.7.0: its scripts can write in the whole `@`, as until then. One without preprocessors, in no folder.
 - **The indexes** of a site or a subdomain are only those that its section lists. A site without `""` gets `index.html`. A site taken out of the file is still served, with the defaults, while its folder is there.
 - **Without `U` or `PH`**, the ones in use stay until Turbo stops. The next start has the default ones.
 
@@ -459,9 +459,12 @@ A proxy is a rewrite whose answer Turbo asks another server for, the **backend**
 
 In the panel they are under **Add proxy**, apart from the rewrites, and their target is only the address: `http://127.0.0.1:3000`. In `turbo.config` and in `addRewrite`, which have both in the same list, `proxy>` before the target says that it is a proxy and not a redirection: `"/api/": "proxy>http://127.0.0.1:3000"`.
 
-**The endpoint** is the [source](#rewrites) of a rewrite: `/api/` takes `/api` and everything inside, for every method, and `/`, the whole site. A longer source wins, so `/api/private/` → `/404.html` covers a part of the backend, and a rewrite to a page of the site leaves it out of a proxy of `/`. As that is what closes it, adding or deleting any rewrite in the endpoint of a proxy, or inside it, in any capitals, needs the current password ([§1.2]).
+**The endpoint** is the [source](#rewrites) of a rewrite: `/api/` takes `/api` and everything inside, for every method but `CONNECT` (400), and `/`, the whole site. A longer source wins, so `/api/private/` → `/404.html` covers a part of the backend, and a rewrite to a page of the site leaves it out of a proxy of `/`. As that is what closes it, adding or deleting any rewrite in the endpoint of a proxy, or inside it, in any capitals, needs the current password ([§1.2]).
 
-What covers a part of a backend covers it however the request writes it, as some backends take different spellings for the same: a request that a proxy would get, and that such a rewrite would take if capitals, a final `/`, the dots and spaces that end a name and what follows a `;` in it didn't count, gets 404.
+What covers a part of a backend covers it however the request writes it, as some backends take different spellings for the same. A request that a proxy would get gets 404 if such a rewrite would take it when these didn't count: capitals, accents, letters that stand for others (`ﬁ` for `fi`), a final `/`, the dots and spaces that end a name, what follows a `;` in it, and the `::$DATA` of Windows.
+
+- A redirection to another spelling of its own source, such as `/blog` → `https://{SITE}/blog/`, covers nothing.
+- Turbo doesn't know which other names a backend gives to the same thing, such as the short ones of Windows (`PRIVAT~1`): what has to be closed, close it there too.
 
 **The target** starts with `http://` or `https://` and has a host, without a user or a password, and maybe a port:
 
@@ -488,7 +491,8 @@ What covers a part of a backend covers it however the request writes it, as some
 
 **What else the backend gets:**
 
-- `X-Forwarded-For` with the IP of the client, and `X-Forwarded-Proto` with `http` or `https`. Those that a client sends are dropped, with `Forwarded`, `X-Real-IP` and every header with `_` in its name; those of another proxy in front, on the same machine, are kept, with the address of that proxy added.
+- `X-Forwarded-For` with the IP of the client, and `X-Forwarded-Proto` with `http` or `https`. Those that a client sends are dropped; those of another proxy in front, on the same machine, are kept, with the address of that proxy added.
+- `Forwarded`, `X-Real-IP`, `X-Original-URL`, `X-Rewrite-URL` and every header with `_` in its name never arrive.
 - The other headers and the body, as they come and while they come, up to `MBB`. The panel's session cookies and the header `ok` never go out.
 - HTTP/1.1 always, whatever the visitor uses.
 
@@ -829,6 +833,7 @@ On Linux as root, and on Windows as administrator, the scripts of each site run 
 - **On Linux,** `turbo.config`, `turbo.visits`, `turbo.certificates`, `turbo.panel` and every `privkey*.pem` of the sites folder are closed to the sites every 30 seconds, also those put there by hand. What belongs to someone else can't be closed: the log says which, and the order that does.
 - **The data folder** (`STATE_DIRECTORY`) keeps the accounts of the sites, with their numbers, names and passwords. Keep it in a container: without it, the sites get new accounts (on Linux, never with the number of an `@`), without the names and passwords that you gave.
 - **On Windows, with `/` in `D`,** the `@` gets an empty file `turbo.keep`, which the scripts can't delete: an `@` that isn't empty can't be replaced with a link.
+- **On Windows, what a script holds open** and doesn't let go of isn't waited for longer than 2 seconds: its page answers 503 with `Retry-After: 2`. To delete a site, what its scripts have running is ended first if it is in the way.
 
 ---
 

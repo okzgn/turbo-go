@@ -79,6 +79,8 @@ SystemCallFilter=capget capset prctl
 SystemCallErrorNumber=EPERM
 # SIGTERM only to Turbo, which lets the requests in progress end for up to 10 s; then SIGKILL to the rest
 KillMode=mixed
+# A script that the system ends because there is no memory left is only that script: without this, systemd stops it all
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=5
 

@@ -165,7 +165,7 @@ else
 	check "login with Admin (the previous version didn't save the password)" "$r" "yes"
 fi
 check "setCGP (new key)" "$(panel setCGP "a=8&b=$PASSWORD")" ".* 200"
-# A version before v2.7 drops it, and starts all the same
+# A version before v2.7.0 drops it, and starts all the same
 check "a proxy" "$(panel addRewrite "s=a.test&d=&a=/api/&b=proxy%3Ehttp://127.0.0.1:9&c=$PASSWORD")" "Proxy created 200"
 check "the proxy asks its backend (no one there)" "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: a.test' http://localhost/api/x)" "502"
 check "setC (save)" "$(panel setC "a=&b=$PASSWORD")" ".* 200"

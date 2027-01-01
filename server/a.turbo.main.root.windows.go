@@ -217,10 +217,12 @@ func splitProblem() string {
 		return "the service Secondary Logon (seclogon) is disabled, and without it an administrator can't start programs with other accounts"
 	}
 	if _, dir := startSitesDir(); onNetwork(dir) {
-		return "the sites directory is on the network, where the accounts of this machine have no access"
+		return sitesOnNetwork
 	}
 	return ""
 }
+
+const sitesOnNetwork = "the sites directory is on the network, where the accounts of this machine have no access"
 
 func secondaryLogonDisabled() bool {
 	var key syscall.Handle
@@ -235,14 +237,15 @@ func secondaryLogonDisabled() bool {
 	return err == nil && start == disabled
 }
 
-// onNetwork says whether a folder is in a disk of the network.
-func onNetwork(folder string) bool {
-	folder = filepath.FromSlash(folder)
-	if strings.HasPrefix(folder, `\\`) && !strings.HasPrefix(folder, `\\?\`) && !strings.HasPrefix(folder, `\\.\`) {
+// onNetwork says whether a whole path is, or may be, in a disk of the network: one without the letter of a disk is taken
+// for one ("\\server\share", also as "\\?\UNC\server\share").
+func onNetwork(path string) bool {
+	disk := filepath.VolumeName(strings.TrimPrefix(filepath.FromSlash(path), `\\?\`))
+	if len(disk) != 2 {
 		return true
 	}
 	const remote = 4
-	kind, _, _ := procGetDriveType.Call(uintptr(unsafe.Pointer(utf16Text(filepath.VolumeName(folder) + `\`)))) // #nosec G103 -- the name goes by address
+	kind, _, _ := procGetDriveType.Call(uintptr(unsafe.Pointer(utf16Text(disk + `\`)))) // #nosec G103 -- the name goes by address
 	return kind == remote
 }
 
@@ -308,6 +311,9 @@ func runRootProcess(stop chan os.Signal, started func()) int {
 		slog.Debug("The sites directory has no permissions to set", "reason", err) // The web process says it
 	} else if err != nil {
 		return doesntStart(err.Error())
+	}
+	if changed := server.programOfOthers(); changed != "" {
+		slog.Warn("Users that aren't administrators can put another program in the place of this one, which runs as administrator: it has to be in a folder that only administrators can change", "what they can change", changed, "a folder", filepath.FromSlash(putSlash(os.Getenv("ProgramFiles"))+"Turbo"))
 	}
 	variables := webVariables(session.user.name, home)
 	if named {

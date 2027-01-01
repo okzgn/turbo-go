@@ -108,6 +108,7 @@ const (
 	errorNoSuchUser     = 2221 // NERR_UserNotFound
 	errorNotOfNobody    = 1332 // ERROR_NONE_MAPPED
 	errorLogonFailure   = 1326
+	errorLockedOut      = 1909 // ERROR_ACCOUNT_LOCKED_OUT
 	webAccountComment   = "Turbo web process"
 	accountFlags        = 0x1 | 0x40 | 0x10000 // UF_SCRIPT, which has to be, UF_PASSWD_CANT_CHANGE and UF_DONT_EXPIRE_PASSWD
 	lowestAccountNumber = 1000                 // Below, those that Windows makes
@@ -214,6 +215,17 @@ func setAccountPassword(name string, password string) error {
 	info := struct{ password *uint16 }{utf16Text(password)} // USER_INFO_1003
 	// #nosec G103 -- NetUserSetInfo takes the structure by address
 	if code, _, _ := procNetUserSetInfo.Call(0, uintptr(unsafe.Pointer(utf16Text(name))), 1003, uintptr(unsafe.Pointer(&info)), 0); code != 0 {
+		return accountError(code)
+	}
+	return nil
+}
+
+// unlockAccount lets an account start sessions again. Windows locks one for some minutes after ten wrong passwords,
+// which anyone can try from the network.
+func unlockAccount(name string) error {
+	info := struct{ flags uint32 }{accountFlags} // USER_INFO_1008, without UF_LOCKOUT
+	// #nosec G103 -- NetUserSetInfo takes the structure by address
+	if code, _, _ := procNetUserSetInfo.Call(0, uintptr(unsafe.Pointer(utf16Text(name))), 1008, uintptr(unsafe.Pointer(&info)), 0); code != 0 {
 		return accountError(code)
 	}
 	return nil
@@ -471,6 +483,11 @@ func newAccountSession(user systemUser, password string) (*accountSession, error
 		}
 	}
 	token, err := startSession(user.name, password)
+	if errors.Is(err, syscall.Errno(errorLockedOut)) && !given { // Nobody guesses a random one: the lock protects nothing
+		if err = unlockAccount(user.name); err == nil {
+			token, err = startSession(user.name, password)
+		}
+	}
 	if errors.Is(err, syscall.Errno(errorLogonFailure)) && given {
 		return nil, errOtherPassword
 	}
@@ -814,7 +831,10 @@ func (server *rootServer) accountTask(account siteUser, site string, task string
 			return err
 		}
 		defer home.Close()
-		cleanHome(home, limit)
+		return unlessHeldUp(heldUpLimit, func() error {
+			cleanHome(home, limit)
+			return nil
+		})
 	}
 	return nil
 }

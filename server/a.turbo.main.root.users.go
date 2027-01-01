@@ -178,11 +178,11 @@ func (users *siteUsers) save() error {
 }
 
 // validSiteFolder says whether site can be the folder of a site or of a subdomain, "example.com/shop", in the sites
-// directory: the names that Turbo gives them, and nothing that means something else to the system.
+// directory: the names that Turbo gives them, and nothing that means something else to the system or is Turbo's own.
 func validSiteFolder(site string) bool {
 	domain, subdomain, isSubdomain := strings.Cut(site, "/")
 	valid := func(name string) bool {
-		if name == "" || len(name) > 220 || name[0] == '.' {
+		if name == "" || len(name) > 220 || name[0] == '.' || name[len(name)-1] == '.' {
 			return false
 		}
 		for i := range len(name) {
@@ -192,7 +192,7 @@ func validSiteFolder(site string) bool {
 		}
 		return true
 	}
-	return valid(domain) && (!isSubdomain || valid(subdomain))
+	return valid(domain) && !reservedSiteNames[domain] && (!isSubdomain || valid(subdomain) && !reservedSubdomainNames[subdomain])
 }
 
 // defaultName is the name of the user of a site until another one is given: of its site and of the data folder, so that
@@ -421,29 +421,42 @@ func (users *siteUsers) setGiven(public string, writable string) error {
 	return users.save()
 }
 
+// namesIn are the names of what an open folder has, as the system gives them.
+func namesIn(folder *os.Root) ([]string, error) {
+	listed, err := folder.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer listed.Close()
+	return listed.Readdirnames(-1)
+}
+
+// maxHomeDepth is how deep a home folder is cleaned: each level has a descriptor open.
+const maxHomeDepth = 1000
+
 // cleanHome deletes what a home folder has that wasn't changed since limit, but not the folder itself. No link in it
 // leads out.
-func cleanHome(inside *os.Root, limit time.Time) {
-	var folders []string // Those as old, the ones inside others after them
-	_ = fs.WalkDir(inside.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if path == "." || err != nil {
-			return nil
+func cleanHome(inside *os.Root, limit time.Time) { cleanFolder(inside, limit, 1) }
+
+func cleanFolder(folder *os.Root, limit time.Time, depth int) {
+	names, _ := namesIn(folder)
+	for _, name := range names {
+		info, err := folder.Lstat(name)
+		if err != nil {
+			continue
 		}
-		info, err := inside.Lstat(path)
-		if err != nil || !info.ModTime().Before(limit) {
-			return nil
+		old := info.ModTime().Before(limit)
+		if info.IsDir() && depth < maxHomeDepth {
+			if old && info.Mode().Perm()&0o700 != 0o700 {
+				_ = folder.Chmod(name, 0o700) // #nosec G302 -- a folder: only its owner enters
+			}
+			if inside, err := folder.OpenRoot(name); err == nil {
+				cleanFolder(inside, limit, depth+1)
+				_ = inside.Close()
+			}
 		}
-		if !info.IsDir() {
-			_ = inside.Remove(path)
-			return nil
+		if old {
+			_ = folder.Remove(name) // A folder, only if nothing is left in it
 		}
-		if info.Mode().Perm()&0o700 != 0o700 {
-			_ = inside.Chmod(path, 0o700) // #nosec G302 -- a folder: only its owner enters
-		}
-		folders = append(folders, path)
-		return nil
-	})
-	for i := len(folders) - 1; i >= 0; i-- {
-		_ = inside.Remove(folders[i]) // Only if nothing is left in it
 	}
 }

@@ -2660,9 +2660,7 @@ func (pc *persistConn) readLoopPeekFailLocked(peekErr error) {
 		if is408Message(buf) {
 			pc.closeLocked(errServerClosedIdle)
 			return
-		} else {
-			log.Printf("Unsolicited response received on idle HTTP channel starting with %q; err=%v", buf, peekErr)
-		}
+		} // turbo:P19: what a backend sends besides its answers isn't logged: with each request, it would fill the log
 	}
 	if peekErr == io.EOF {
 		// common case.

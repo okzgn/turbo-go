@@ -7,40 +7,12 @@
 - **`turbo.config`** has had the same format since v2.4. An older one is converted, and the first save from the panel keeps the original as `turbo.config.v1.bak`, which going back to v2.3 needs.
 - **Binaries:** v2.5.2 was the first release with binaries after v2.3.rc3; the versions between them are commits of `main`, and v2.5.4 and v2.5.5 are tags without binaries. The published ones are static and built with the latest patch of Go 1.27: check the download with `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
-## v2.7
+## v2.7.0
 
-Reverse proxies: any path of a site can be answered by another server or an internal port, which the visitor doesn't see.
+Two big changes. There was no v2.6: what it was going to have is here.
 
-### Upgrading
-
-- Replace the binary. `turbo.config` doesn't change, and nothing else does if you add no proxy.
-- Close the port of each backend to the network, or make it listen only on `127.0.0.1`.
-
-**API and `turbo.config`**
-
-- `addRewrite` takes `proxy>http://…`, and `proxy>=…` with an expression. They are in the same list, `=`: a client that reads it can find them ([API](API_SPECIFICATION.md#proxies)).
-- Adding or deleting a rewrite in the endpoint of a proxy, or inside it, needs the current password. `delRewrite` takes it in `b`.
-- `.` has two settings more, `BT` and `BR`.
-
-**To go back to v2.6**
-
-- Put back the binary. v2.6 drops the proxies, `BT` and `BR` with a warning in the log, and loses them when it saves: keep a copy of `turbo.config`. The paths that a proxy took are answered by the files of the site again.
-
-### New
-
-- Panel: **Add proxy**, in each site and subdomain, with an address or an expression (`addRewrite`).
-- What goes through is sent as it comes, without waiting for the rest, with WebSockets and events (`text/event-stream`).
-- The backend gets the `Host` that the visitor asked for if it is written by its IP, `localhost` or a name without dots, and its own if it is a domain.
-- Panel: **Silence of a proxy** (`BT`, one minute) and **Concurrent requests to a backend** (`BR`, 1024, of which a client may hold a quarter).
-- A proxy that leads back to Turbo answers 508 instead of going round.
-
-### In the repository
-
-- `server/a.turbo.main.proxy.go` is all of it that isn't of the rewrites. It adds no dependencies, and doesn't touch `customNetHttp`.
-
-## v2.6
-
-On Linux and Windows, the scripts of each site run with a system user of its own, which Turbo makes: they can't read other sites, `turbo.config` nor the keys of the certificates. For that, Turbo starts as root or as administrator. Without it, **scripts don't run** unless you allow it.
+- **A user for each site:** on Linux and Windows, the scripts of each site run with a system user of its own, which Turbo makes: they can't read other sites, `turbo.config` nor the keys of the certificates. For that, Turbo starts as root or as administrator. Without it, **scripts don't run** unless you allow it.
+- **Reverse proxies:** any path of a site can be answered by another server or an internal port, which the visitor doesn't see.
 
 ### Upgrading
 
@@ -57,7 +29,9 @@ On Linux and Windows, the scripts of each site run with a system user of its own
 **On Windows**
 
 - Replace the program, and start it from a console opened with "Run as administrator", in the sites folder or with `TURBO_DIR`; or [as a service](README.md#as-a-windows-service), without WinSW nor NSSM. To go on without administrator rights, set `TURBO_SCRIPTS_WITHOUT_ISOLATION=1`.
-- If Turbo doesn't take your sites folder, it writes the order that lets it (`icacls … /grant …`). It never takes the root of the disk of Windows, `C:\Program Files`, `C:\ProgramData` nor the whole folder of a user.
+- Keep the program where only administrators can change it, such as `C:\Program Files\Turbo`: it runs as administrator, and the log warns if someone else can put another one in its place.
+- If Turbo doesn't take your sites folder, it writes the order that lets it (`icacls … /grant …`). It never takes the root of the disk of Windows, `C:\Program Files`, `C:\ProgramData`, the whole folder of a user nor a folder of the network: in one of these, sites have no users.
+- The program of a preprocessor has to be in a disk of the machine: the user of a site has no access to the network folders.
 - The first time, look at whether the firewall lets the visitors in: it is another account that opens the ports.
 - With certificates of Certbot: as administrator, Turbo doesn't run it while users that aren't administrators can change `C:\Certbot`, where it reads its `cli.ini`. If that folder was there already, the certificate says how to close it.
 - The `@` of a site whose scripts can write all of it gets an empty file `turbo.keep`, which they can't delete.
@@ -77,14 +51,17 @@ On Linux and Windows, the scripts of each site run with a system user of its own
 
 **API and `turbo.config`**
 
-- `turbo.config` only gets `D` in the `!` of each site. In the queries, `!` has `D`, `U`, `UI` and `UK` too, and `.`, `ISO` and `DEF` ([API](API_SPECIFICATION.md#85-operational-detail-the-user-of-each-site-cfgu-cfgk-cfgd)).
+- `turbo.config` gets `D` in the `!` of each site. In the queries, `!` has `D`, `U`, `UI` and `UK` too, and `.`, `ISO` and `DEF` ([API](API_SPECIFICATION.md#85-operational-detail-the-user-of-each-site-cfgu-cfgk-cfgd)).
+- `.` has two settings more, `BT` and `BR`, those of the proxies.
+- `addRewrite` takes `proxy>http://…`, and `proxy>=…` with an expression. They are in the same list, `=`: a client that reads it can find them ([API](API_SPECIFICATION.md#proxies)).
+- Adding or deleting a rewrite in the endpoint of a proxy, or inside it, needs the current password. `delRewrite` takes it in `b`.
 - Turbo makes the challenges of Certbot in `turbo.certificates/.webroot`, no longer in the `@` of the site. On Windows as administrator, Certbot's folder is `C:\ProgramData\Turbo\certificates`, and it makes a new account of Let's Encrypt.
 - The workers dx are shared only by the sites with the same user: there may be more. The idle ones have a common limit, `CGP`.
 
 **To go back to v2.5.6**
 
-- Put back the binary and, on Linux, the unit and the permissions: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` and `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. On Windows, delete the service first, if you made it: v2.5.6 can't be one. The sites folder keeps the permissions of v2.6: the user that started it can go on with it, and another account that ran v2.5.6 has to be given it again (`icacls … /grant …`).
-- `turbo.config` works as it is, but v2.5.6 forgets the writable folders when it saves: keep a copy of it. Without it, coming back to v2.6 lets the scripts write again in the whole `@` of each site with preprocessors.
+- Put back the binary and, on Linux, the unit and the permissions: `sudo systemctl stop turbo`, `sudo chown -R turbo:turbo /home/server && sudo chmod 0750 /home/server` and `sudo install -d -o root -g root -m 0755 /home/server/turbo.dev`. On Windows, delete the service first, if you made it: v2.5.6 can't be one. The sites folder keeps the permissions of v2.7.0: the user that started it can go on with it, and another account that ran v2.5.6 has to be given it again (`icacls … /grant …`).
+- `turbo.config` works as it is, but v2.5.6 drops the proxies, `BT`, `BR` and the writable folders, with a warning in the log, and loses them when it saves: keep a copy of it. The paths that a proxy took are answered by the files of the site. Without the copy, coming back to v2.7.0 finds no proxies, and lets the scripts write again in the whole `@` of each site with preprocessors.
 - The accounts `tb-…` can stay, as nothing runs with them. Before going back, empty the passwords that you gave in **User password**: an account keeps its own.
 
 ### New
@@ -94,6 +71,11 @@ On Linux and Windows, the scripts of each site run with a system user of its own
 - On Linux as root, and on Windows as administrator, Turbo is two processes: a small one with privileges, which doesn't read what comes from the network, and the one that answers the requests, without them.
 - On Windows, Turbo can be a service by itself, with its messages in the Event Viewer.
 - Deleting a site ends all that its scripts had running, also what had left them behind (`setsid`).
+- Panel: **Add proxy**, in each site and subdomain, with an address or an expression (`addRewrite`). Close the port of each backend to the network, or make it listen only on `127.0.0.1`.
+- What goes through a proxy is sent as it comes, without waiting for the rest, with WebSockets and events (`text/event-stream`).
+- The backend gets the `Host` that the visitor asked for if it is written by its IP, `localhost` or a name without dots, and its own if it is a domain.
+- Panel: **Silence of a proxy** (`BT`, one minute) and **Concurrent requests to a backend** (`BR`, 1024, of which a client may hold a quarter).
+- A proxy that leads back to Turbo answers 508 instead of going round.
 
 ### Fixes
 
@@ -103,6 +85,8 @@ On Linux and Windows, the scripts of each site run with a system user of its own
 
 ### In the repository
 
+- The proxies are in `server/a.turbo.main.proxy.go`, but for what they share with the rewrites. They add no dependencies.
+- `customNetHttp` has three patches more ([PATCHES.md](customNetHttp/PATCHES.md)): P17, so that another process can run a CGI; P18, that of the fix of HTTP/1; and P19: what a backend sends without being asked isn't logged.
 - The tests of the users of the sites need root or an administrator ([TESTING.md](TESTING.md#running-the-tests)), and the continuous integration runs them.
 - `turbo_windows_amd64.syso` and `turbo_windows_arm64.syso` are the manifest that `go build` puts in the program. `internal/windowsmanifest` makes them.
 

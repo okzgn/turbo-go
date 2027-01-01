@@ -52,6 +52,7 @@ type siteAccess struct {
 	writable string   // The "D" that the permissions were set for
 	set      bool     // They were
 	setting  bool     // They are being, or wait for their turn
+	again    bool     // They have to be set though they seem right (resetSiteAccess)
 	problem  string   // Why they couldn't be. They are tried again with the next review, and not with each request
 	foreign  string   // On Linux, the number of who has the @, if it is someone else, and it stays as it is
 	through  string   // The site whose user runs the scripts of this one, as its @ is the same folder, or has this one's inside
@@ -65,8 +66,12 @@ var siteAccesses = struct {
 	changes int // Of the users, from the panel: noteAccount
 }{sites: map[string]*siteAccess{}}
 
-// accessTurns has a place for each site whose permissions may be set at once.
-var accessTurns = make(chan struct{}, 4)
+// accessTurns has a place for each site whose permissions may be set at once. One that takes longer than accessTurnTime,
+// a variable for the tests, leaves its place to another: on Windows, a script can hold up those of its own files.
+var (
+	accessTurns    = make(chan struct{}, 4)
+	accessTurnTime = time.Minute
+)
 
 // sitesHaveUsers says whether each site has its user: with a root process that can give them.
 func sitesHaveUsers() bool { return rootProcess != nil && isolation().notice == "" }
@@ -96,20 +101,20 @@ func readySite(site string, writable string) (account string, runSite string, re
 		return "", "", false
 	}
 	siteAccesses.Lock()
-	access := accessLocked(dir, site)
-	through := access.through
-	if through == "" {
-		defer siteAccesses.Unlock()
-		if access.set && access.writable == writable && access.right(public, info) {
-			return strconv.FormatUint(uint64(access.account.ID), 10), site, true
-		}
-		if access.problem == "" {
-			access.start(dir, site, writable)
-		}
-		return "", "", false
-	}
+	access := *accessLocked(dir, site)
 	siteAccesses.Unlock()
-	return readySite(through, writableOfSites()[through]) // Which isn't through another one
+	if through := access.through; through != "" {
+		return readySite(through, writableOfSites()[through]) // Which isn't through another one
+	}
+	if access.set && access.writable == writable && access.right(public, info) { // It may look at the disk: not with the mutex
+		return strconv.FormatUint(uint64(access.account.ID), 10), site, true
+	}
+	siteAccesses.Lock()
+	defer siteAccesses.Unlock()
+	if now := accessLocked(dir, site); *now == access && access.problem == "" {
+		now.start(dir, site, writable)
+	}
+	return "", "", false
 }
 
 // writableOfSites is the "D" of each active site, by its folder: "example.com", or "example.com/shop".
@@ -143,18 +148,22 @@ func (access *siteAccess) start(dir string, site string, writable string) {
 	if access.setting {
 		return
 	}
-	access.setting = true
-	changes := siteAccesses.changes
+	again, changes := access.again, siteAccesses.changes
+	access.setting, access.again = true, false
 	go func() {
 		accessTurns <- struct{}{}
-		defer func() { <-accessTurns }()
-		found, err := setSiteAccess(dir, site, writable)
+		leave := sync.OnceFunc(func() { <-accessTurns })
+		defer leave()
+		defer time.AfterFunc(accessTurnTime, leave).Stop()
+		found, err := setSiteAccess(dir, site, writable, again)
 		siteAccesses.Lock()
 		defer siteAccesses.Unlock()
 		before := access.problem
 		if err != nil {
-			found.set, found.problem = false, err.Error() // With its user, if it is known, for the panel
+			found.problem = err.Error() // With its user, if it is known, for the panel
 		}
+		found.again = access.again || again && err != nil // Asked for meanwhile, or not done: with the next look at the site
+		found.set = err == nil && !found.again
 		*access = found
 		if err == nil && siteAccesses.changes != changes { // The root process may have said the user that it had before
 			access.set = false
@@ -228,12 +237,14 @@ func reviewSites() {
 		if err != nil {
 			continue // An upload is replacing it, or the site has gone
 		}
-		given := writableGiven(public, writable)
 		siteAccesses.Lock()
-		access := accessLocked(dir, site)
-		if !access.setting && (access.through != "" || !access.set || access.writable != writable || !access.right(public, info) || access.foreign == "" && !given) {
-			access.start(dir, site, writable)
+		access := *accessLocked(dir, site)
+		siteAccesses.Unlock()
+		if access.setting || access.through == "" && access.set && access.writable == writable && access.right(public, info) && (access.foreign != "" || writableGiven(public, writable)) {
+			continue
 		}
+		siteAccesses.Lock()
+		accessLocked(dir, site).start(dir, site, writable)
 		siteAccesses.Unlock()
 	}
 	siteAccesses.Lock()
@@ -289,7 +300,7 @@ func resetSiteAccess(site string) {
 	siteAccesses.Lock()
 	defer siteAccesses.Unlock()
 	access := accessLocked(sitesDir.Get(), site)
-	access.set, access.problem = false, ""
+	access.set, access.again, access.problem = false, true, ""
 }
 
 // permissionsOfUpload sets those of the folder of an upload before it takes the place of the @ of a site. If they can't
@@ -308,12 +319,16 @@ func permissionsOfUpload(site string, folder string, writable string) {
 	}
 }
 
-// endSiteScripts ends what the scripts of a site that was deleted, and of its subdomains, have running.
-func endSiteScripts(site string) {
+// stopSiteScripts ends what the scripts of a site that is being deleted, and of its subdomains, have running, and
+// endSiteScripts, once it was, also leaves nothing of their users.
+func stopSiteScripts(site string) { endScripts("stop", site) }
+func endSiteScripts(site string)  { endScripts("end", site) }
+
+func endScripts(do string, site string) {
 	if !sitesHaveUsers() {
 		return
 	}
-	if _, err := rootProcess.ask(rootRequest{Do: "end", Site: site}); err != nil {
+	if _, err := rootProcess.ask(rootRequest{Do: do, Site: site}); err != nil {
 		slog.Warn("What the scripts of a deleted site have running can't be ended", "site", site, "error", err)
 	}
 }

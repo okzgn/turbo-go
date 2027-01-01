@@ -663,6 +663,7 @@ func TestSiteAccountTasks(t *testing.T) {
 		return
 	}
 	server, _ := testSiteUsers(t)
+	users := server.users
 	account, _, err := server.userOf("a.test")
 	if err != nil {
 		t.Fatal(err)
@@ -671,7 +672,7 @@ func TestSiteAccountTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home, long := server.users.home("a.test")+"/", time.Now().Add(-temporariesAge-time.Hour)
+	home, long := users.home("a.test")+"/", time.Now().Add(-temporariesAge-time.Hour)
 	outside := t.TempDir() + "/outside"
 	os.WriteFile(outside, nil, 0666)
 	makeOwned(home, int(account.ID), "old", "new", "old-folder/", "old-folder/old", "mixed/", "mixed/old", "mixed/new")
@@ -695,27 +696,34 @@ func TestSiteAccountTasks(t *testing.T) {
 	if _, err := os.Stat(outside); err != nil {
 		t.Errorf("a file outside: %v", err)
 	}
-	sleeping := map[uint32]*exec.Cmd{}
-	for _, number := range []uint32{account.ID, other.ID} {
-		command := exec.Command("sleep", "60")
+	running := map[uint32]*exec.Cmd{}
+	for number, script := range map[uint32]string{account.ID: "while :; do kill -9 -1; done 2>/dev/null", other.ID: "exec sleep 60"} { // That of a.test ends all that it can, all the time
+		command := exec.Command("sh", "-c", script)
 		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: number, Gid: number}}
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
 		}
-		sleeping[number] = command
+		running[number] = command
 	}
+	time.Sleep(200 * time.Millisecond)
 	if err := server.endSite("a.test"); err != nil {
 		t.Error(err)
 	}
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Errorf("the home folder of a deleted site has %v", entries)
 	}
-	if !endsSoon(sleeping[account.ID].Process.Pid) || !alive(sleeping[other.ID].Process.Pid) {
-		t.Errorf("what a.test runs goes on: %v; what b.test does: %v", alive(sleeping[account.ID].Process.Pid), alive(sleeping[other.ID].Process.Pid))
+	if !endsSoon(running[account.ID].Process.Pid) || !alive(running[other.ID].Process.Pid) {
+		t.Errorf("what a.test runs goes on: %v; what b.test does: %v", alive(running[account.ID].Process.Pid), alive(running[other.ID].Process.Pid))
 	}
-	for _, command := range sleeping {
+	for _, command := range running {
 		command.Process.Kill()
 		command.Wait()
+	}
+	number, free := strconv.Itoa(int(account.ID)), strconv.Itoa(int(users.last))
+	for _, arguments := range [][]string{nil, {"end", number}, {"end", "0", free}, {"end", number, "0"}, {"end", number, "/home"}, {"end", "1000", free}, {"clean", number, "/"}, {"empty", "0", "/"}, {"other", number, free}} {
+		if siteAccountTask(arguments) != 1 {
+			t.Errorf("root does %q", arguments)
+		}
 	}
 }
 

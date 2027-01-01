@@ -13,10 +13,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -123,6 +125,7 @@ func TestProxy_WhatTheBackendIsAskedFor(t *testing.T) {
 		"/api/a%2Fb":                "/api/a%2Fb",
 		"/api/a%2Fb|c^{d}":          "/api/a%2Fb%7Cc%5E%7Bd%7D", // What Go would escape itself, without decoding "%2F"
 		"/api/con/a:b.":             "/api/con/a:b.",            // What no file can be named on Windows
+		"/api/secret:copy":          "/api/secret:copy",
 		"/exact?a":                  "/exact?a",
 		"/marked/x":                 "/marked/x",
 		"/strip/users?x=1":          "/users?x=1",
@@ -156,6 +159,7 @@ func TestProxy_WhatTheBackendIsAskedFor(t *testing.T) {
 	for _, asked := range []string{
 		"/api/PRIVATE/x", "/api/Private", "/API/private/x", "/api/private;a/x", "/api/private./x", "/api/private%20/x", "/api/private.;v=1/x",
 		"/api/secret/", "/api/secret//", "/api/Secret", "/api/secret.", "/api/secret;a", "/api/..;/x", "/strip/..;/x", "/api/x/%2e%2e;a/y",
+		"/api/secret::$DATA", "/api/private::$INDEX_ALLOCATION/x", "/api/private:$I30:$INDEX_ALLOCATION/x", "/api/priv%C3%A1te/x",
 	} {
 		if got, _ := askProxied(t, base, asked, ""); got.URI != "" {
 			t.Errorf("%s reached the backend, as %q", asked, got.URI)
@@ -171,11 +175,73 @@ func TestProxy_WhatTheBackendIsAskedFor(t *testing.T) {
 	}
 }
 
+// A redirection to another spelling of its own source covers nothing: the backend answers where it sends.
+func TestProxy_ARedirectionToItself(t *testing.T) {
+	initForTest(t)
+	backend := proxyBackend(t, echoProxied)
+	addProxies(t, map[string]string{
+		"/":          "proxy>http://" + backend,
+		"/blog":      "http://{SITE}/blog/",
+		"/Contacto":  "https://localhost/contacto",
+		"/peru/":     "http://localhost/per\u00fa/",
+		"/Docs/":     "http://{SITE}/docs/{REWRITE_COMPLEMENT}",
+		"/app":       "http://{SITE}/app/?from=app",
+		"/app/":      "proxy>http://" + backend,
+		"/old":       "http://{SITE}/old/",
+		"/OLD/":      "/index.html", // The other covers it still
+		"/elsewhere": "http://other.test/elsewhere/",
+		"/port":      "http://{SITE}:9/port/",
+		"/page":      "http://{SITE}/other/",
+	})
+	base := startServer(t)
+	reached := []string{"/blog/", "/blog/x", "/per%C3%BA/", "/per%C3%BA/x?y=1", "/app/", "/app/x", "/elsewhere/x"}
+	if rewriteFolds("localhost", "") == nil { // Otherwise the redirection takes them, as on a disk that ignores capitals
+		reached = append(reached, "/contacto", "/docs/", "/docs/a/b", "/Blog/")
+	}
+	for _, asked := range reached {
+		if got, status := askProxied(t, base, asked, ""); status != 200 || got.URI != asked {
+			t.Errorf("%s: %d, the backend was asked for %q", asked, status, got.URI)
+		}
+	}
+	for _, asked := range []string{"/blog", "/Contacto", "/peru/", "/peru/x", "/Docs/a", "/app", "/old", "/elsewhere", "/port", "/page"} {
+		if got, status := askProxied(t, base, asked, ""); status != 302 {
+			t.Errorf("%s: %d %q; expected a redirection", asked, status, got.URI)
+		}
+	}
+	for _, asked := range []string{"/old;x/", "/old/;x/y", "/elsewhere/", "/port/", "/page/", "/page;a"} {
+		if got, _ := askProxied(t, base, asked, ""); got.URI != "" {
+			t.Errorf("%s reached the backend, as %q", asked, got.URI)
+		}
+	}
+}
+
+// Go sends what follows a CONNECT as it is, without saying where it ends: the backend would take it for more requests,
+// and those skip what Turbo looks at.
+func TestProxy_NeverAConnect(t *testing.T) {
+	initForTest(t)
+	var asked atomic.Int64
+	addProxies(t, map[string]string{"/api/": "proxy>http://" + proxyBackend(t, func(http.ResponseWriter, *http.Request) { asked.Add(1) })})
+	base := startServer(t)
+	hidden := "GET /api/hidden HTTP/1.1\r\nHost: localhost\r\n\r\n"
+	for _, request := range []string{
+		"CONNECT /api/x HTTP/1.1\r\nHost: localhost\r\n\r\n",
+		"CONNECT /api/x HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + strconv.Itoa(len(hidden)) + "\r\n\r\n" + hidden,
+		"CONNECT /api/x HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" + strconv.FormatInt(int64(len(hidden)), 16) + "\r\n" + hidden + "\r\n0\r\n\r\n",
+	} {
+		if response, _ := askRaw(t, base, request); response.StatusCode != 400 {
+			t.Errorf("%q: %d", request, response.StatusCode)
+		}
+	}
+	if asked.Load() != 0 {
+		t.Errorf("the backend got %d requests", asked.Load())
+	}
+}
+
 func TestProxy_HeadersOfTheRequest(t *testing.T) {
 	initForTest(t)
 	addProxies(t, map[string]string{"/api/": "proxy>http://" + proxyBackend(t, echoProxied)})
 	base, _ := startServerAs(t, func() net.IP { return net.IPv4(203, 0, 113, 9) })
-	got, _ := askProxied(t, base, "/api/x", "X-Forwarded-For: 1.2.3.4\r\nX-Forwarded-Host: evil.example\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Port: 1\r\nForwarded: for=1.2.3.4\r\nX-Real-IP: 1.2.3.4\r\nX_Forwarded_For: 1.2.3.4\r\nProxy: http://evil.example\r\n"+
+	got, _ := askProxied(t, base, "/api/x", "X-Forwarded-For: 1.2.3.4\r\nX-Forwarded-Host: evil.example\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Port: 1\r\nForwarded: for=1.2.3.4\r\nX-Real-IP: 1.2.3.4\r\nX-Original-URL: /admin\r\nX-Rewrite-URL: /admin\r\nX_Forwarded_For: 1.2.3.4\r\nProxy: http://evil.example\r\n"+
 		"Cookie: a=1; "+sessionCookieName+"=token; b=2\r\n"+sessionHeaderName+": token\r\nAuthorization: Basic eA==\r\nAccept-Encoding: br\r\nTE: trailers\r\nKeep-Alive: 5\r\nX-Hop: 1\r\nConnection: X-Hop\r\n")
 	want := http.Header{
 		"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"http"}, "X-Forwarded-Host": {"localhost"},
@@ -501,6 +567,40 @@ func TestProxy_WebSocket(t *testing.T) {
 	}
 }
 
+// What one side of a WebSocket sent last arrives, though the other has already ended its own.
+func TestProxy_WebSocketFarewell(t *testing.T) {
+	initForTest(t)
+	last := strings.Repeat("bye", 30_000)
+	addProxies(t, map[string]string{"/ws/": "proxy>http://" + proxyBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		connection, buffered, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		io.WriteString(connection, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		got, _ := io.ReadAll(buffered)
+		time.Sleep(50 * time.Millisecond)
+		if string(got) == last {
+			io.WriteString(connection, last)
+		}
+	})})
+	connection, err := net.Dial("tcp", strings.TrimPrefix(startServer(t), "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	connection.SetDeadline(time.Now().Add(clientTimeout()))
+	io.WriteString(connection, "GET /ws/x HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"+last)
+	connection.(*net.TCPConn).CloseWrite()
+	reader := bufio.NewReader(connection)
+	if response, err := http.ReadResponse(reader, nil); err != nil || response.StatusCode != 101 {
+		t.Fatal(response, err)
+	}
+	if got, err := io.ReadAll(reader); err != nil || string(got) != last {
+		t.Errorf("%d bytes of %d: %v", len(got), len(last), err)
+	}
+}
+
 // lateResponse says whether it was used once done with.
 type lateResponse struct {
 	header     customNetHttp.Header
@@ -562,9 +662,188 @@ func TestProxy_ABodyThatArrivesLate(t *testing.T) {
 	}
 }
 
+// refusing is a connection with a backend that takes the headers of a request and none of its body: writing it fails at
+// once, and the answer can only be read after that.
+type refusing struct {
+	net.Conn
+	answer *strings.Reader
+	failed chan struct{}
+	closed atomic.Bool
+	writes atomic.Int64
+}
+
+func (c *refusing) Write(p []byte) (int, error) {
+	switch c.writes.Add(1) {
+	case 1:
+		return len(p), nil
+	case 2:
+		close(c.failed)
+	}
+	return 0, syscall.EPIPE
+}
+
+func (c *refusing) Read(p []byte) (int, error) {
+	<-c.failed
+	time.Sleep(50 * time.Millisecond)
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	return c.answer.Read(p)
+}
+
+func (c *refusing) Close() error { c.closed.Store(true); return nil }
+
+// A backend may answer before it has the whole body, and close: the visitor gets that answer, and not a 502 for what
+// couldn't be written, and is told that the connection closes. Without an answer, the 502 doesn't wait.
+func TestProxy_ABodyThatIsRefused(t *testing.T) {
+	initForTest(t)
+	answer := "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 2\r\n\r\nno"
+	previous, transport := backends, &customNetHttp.Transport{DialContext: toBackend(func(context.Context, string, string) (net.Conn, error) {
+		return &refusing{answer: strings.NewReader(answer), failed: make(chan struct{})}, nil
+	})}
+	backends = func() *customNetHttp.Transport { return transport }
+	t.Cleanup(func() { backends = previous })
+	addProxies(t, map[string]string{"/api/": "proxy>http://127.0.0.1:1"})
+	base, piece := startServer(t), strings.Repeat("x", 20_000)
+	ask := func(want int, page string) {
+		t.Helper()
+		for _, body := range []string{"Content-Length: 20000\r\n\r\n" + piece, "Content-Length: 40000\r\n\r\n" + piece, "Transfer-Encoding: chunked\r\n\r\n4e20\r\n" + piece + "\r\n"} {
+			started := time.Now()
+			response, text := askRaw(t, base, "POST /api/x HTTP/1.1\r\nHost: localhost\r\n"+body)
+			if took := time.Since(started); response.StatusCode != want || !strings.Contains(text, page) || took > unwrittenWait {
+				t.Errorf("%.30q: %d %.60q after %s; expected %d", body, response.StatusCode, text, took, want)
+			}
+			if whole := strings.Contains(body, ": 20000"); !whole && !response.Close {
+				t.Errorf("%d without saying that the connection closes: %v", want, response.Header)
+			}
+		}
+	}
+	ask(401, "no")
+	answer = ""
+	ask(502, "502")
+}
+
+// A connection with a client whose body was read whole goes on.
+func TestProxy_AConnectionIsUsedAgain(t *testing.T) {
+	initForTest(t)
+	addProxies(t, map[string]string{"/api/": "proxy>http://" + proxyBackend(t, echoProxied)})
+	connection, err := net.Dial("tcp", strings.TrimPrefix(startServer(t), "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	connection.SetDeadline(time.Now().Add(clientTimeout()))
+	reader := bufio.NewReader(connection)
+	for i, body := range []string{"Content-Length: 4\r\n\r\nbody", "Transfer-Encoding: chunked\r\n\r\n4\r\nbody\r\n0\r\n\r\n", "Content-Length: 0\r\n\r\n"} {
+		io.WriteString(connection, "POST /api/x HTTP/1.1\r\nHost: localhost\r\n"+body)
+		response, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		if _, err := io.Copy(io.Discard, response.Body); err != nil || response.StatusCode != 200 || response.Close {
+			t.Fatal(i, response.StatusCode, response.Header, err)
+		}
+	}
+}
+
+// A request that gives up doesn't leave a connection being opened with a backend that doesn't answer.
+func TestProxy_AVisitorWhoLeavesWhileConnecting(t *testing.T) {
+	initForTest(t)
+	opening, ended := make(chan struct{}, 1), make(chan struct{}, 1)
+	previous, transport := backends, &customNetHttp.Transport{DialContext: toBackend(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		opening <- struct{}{}
+		<-ctx.Done()
+		ended <- struct{}{}
+		return nil, ctx.Err()
+	})}
+	backends = func() *customNetHttp.Transport { return transport }
+	t.Cleanup(func() { backends = previous })
+	addProxies(t, map[string]string{"/api/": "proxy>http://127.0.0.1:1"})
+	connection, err := net.Dial("tcp", strings.TrimPrefix(startServer(t), "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(connection, "GET /api/x HTTP/1.1\r\nHost: localhost\r\n\r\n")
+	<-opening
+	connection.Close()
+	select {
+	case <-ended:
+	case <-time.After(clientTimeout()):
+		t.Error("it is still being opened")
+	}
+}
+
+func TestBackendName(t *testing.T) {
+	for written, want := range map[string]string{
+		"http://App.Test": "app.test:80", "https://app.test/x": "app.test:443", "http://app.test:80": "app.test:80",
+		"https://app.test:8443": "app.test:8443", "http://[::1]": "[::1]:80", "http://[::1]:80": "[::1]:80",
+	} {
+		address, err := url.ParseRequestURI(written)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := backendName(address); got != want {
+			t.Errorf("%s: %s; expected %s", written, got, want)
+		}
+	}
+}
+
+// What a backend sends besides its answers isn't one, and doesn't fill the log. A status that isn't one is an error.
+func TestProxy_ABackendThatBreaksTheProtocol(t *testing.T) {
+	initForTest(t)
+	log := captureLog(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer connection.Close()
+				request, err := http.ReadRequest(bufio.NewReader(connection))
+				if err != nil {
+					return
+				}
+				if strings.HasSuffix(request.URL.Path, "/099") {
+					io.WriteString(connection, "HTTP/1.1 099 Odd\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+				time.Sleep(50 * time.Millisecond) // Once the connection is idle
+				io.WriteString(connection, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nmore")
+				io.Copy(io.Discard, connection)
+			}()
+		}
+	}()
+	addProxies(t, map[string]string{"/api/": "proxy>http://" + listener.Addr().String()})
+	base := startServer(t)
+	for range 3 {
+		if response := visit(t, base, "/api/x"); response.StatusCode != 200 {
+			t.Errorf("status %d", response.StatusCode)
+		} else if body, err := io.ReadAll(response.Body); string(body) != "ok" || err != nil {
+			t.Errorf("%q %v", body, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if response := visit(t, base, "/api/099"); response.StatusCode != 502 {
+		t.Errorf("a status that isn't one: %d", response.StatusCode)
+	}
+	if strings.Contains(log.String(), "nsolicited") {
+		t.Errorf("the log has what the backend sent:\n%s", log)
+	}
+}
+
 func TestProxy_WhenItCannotAnswer(t *testing.T) {
 	initForTest(t)
 	log := captureLog(t)
+	onceAMinuteMutex.Lock() // It isn't of one directory: with -count, it would be known
+	delete(onceAMinuteLogged, "proxy loop")
+	onceAMinuteMutex.Unlock()
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -592,8 +871,12 @@ func TestProxy_WhenItCannotAnswer(t *testing.T) {
 	withGlobalLock(func() {
 		subdomainContentCheckers["."](true, map[string]interface{}{"X-Site": "yes"}, false, "localhost", "")
 	})
-	backendSilence.Store(int64(300 * time.Millisecond))
 	for path, want := range map[string]int{"/stopped/x": 502, "/tls/x": 502, "/hung/x": 504, "/loop/x": 508, "/panel/x": 508} {
+		silence := time.Minute // On a slow machine, TLS takes longer than what the hung one is waited for
+		if want == 504 {
+			silence = 300 * time.Millisecond
+		}
+		backendSilence.Store(int64(silence))
 		response, body := askRaw(t, base, "GET "+path+" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
 		if response.StatusCode != want || response.Header.Get("X-Site") != "yes" || strings.Contains(body, "127.0.0.1") {
 			t.Errorf("%s: %d %v %q; expected %d, with the headers of the site and without the address of the backend", path, response.StatusCode, response.Header, body, want)
@@ -604,6 +887,7 @@ func TestProxy_WhenItCannotAnswer(t *testing.T) {
 			t.Errorf("the log doesn't say %q:\n%s", reason, log)
 		}
 	}
+	backendSilence.Store(int64(300 * time.Millisecond))
 	if part, err := io.ReadAll(visit(t, base, "/hung/halfway").Body); err == nil {
 		t.Errorf("an answer that stops halfway arrived as if it were complete: %q", part)
 	}
@@ -615,21 +899,27 @@ func TestProxy_WhenItCannotAnswer(t *testing.T) {
 			t.Errorf("a body over MBB: %d", response.StatusCode)
 		}
 	}
-	// A body cut, malformed or slower than RT is the client's fault, as for a script, and the log doesn't blame the backend
-	setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.RT = 300 * time.Millisecond })
-	slow, errorsBefore := startServer(t), strings.Count(log.String(), "source=/echo/")
-	for _, head := range []string{"Content-Length: 100\r\n\r\nhalf", "Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\nzz\r\n"} {
-		if response, _ := askRaw(t, slow, "POST /echo/x HTTP/1.1\r\nHost: localhost\r\n"+head); response.StatusCode != 400 {
-			t.Errorf("%q: %d", head, response.StatusCode)
+	// A body cut, malformed or slower than BT or RT is the client's fault, as for a script, and the log doesn't blame the
+	// backend
+	errorsBefore := strings.Count(log.String(), "source=/echo/")
+	halves := func(server string) {
+		for _, head := range []string{"Content-Length: 100\r\n\r\nhalf", "Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n", "Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\nzz\r\n"} {
+			if response, _ := askRaw(t, server, "POST /echo/x HTTP/1.1\r\nHost: localhost\r\n"+head); response.StatusCode != 400 || !response.Close {
+				t.Errorf("%q: %d %v", head, response.StatusCode, response.Header)
+			}
 		}
 	}
+	halves(base)
+	backendSilence.Store(int64(time.Minute))
+	setTimeLimits(func(limits *customNetHttp.Timeouts) { limits.RT = 300 * time.Millisecond })
+	halves(startServer(t))
 	if strings.Count(log.String(), "source=/echo/") != errorsBefore || !strings.Contains(log.String(), "site=localhost source=/stopped/") {
 		t.Errorf("the log blames the backend, or doesn't name the site:\n%s", log)
 	}
 	// One whose certificate is trusted, whatever the site's
 	pool := x509.NewCertPool()
 	pool.AddCert(secure.Certificate())
-	previous, transport := backends, &customNetHttp.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}
+	previous, transport := backends, newBackends(&tls.Config{RootCAs: pool})
 	backends = func() *customNetHttp.Transport { return transport }
 	t.Cleanup(func() { backends = previous; transport.CloseIdleConnections() })
 	if got, status := askProxied(t, base, "/tls/x", ""); status != 200 || got.URI != "/tls/x" {
@@ -675,7 +965,10 @@ func TestProxy_AFullBackend(t *testing.T) {
 
 func TestProxy_OverHTTP2(t *testing.T) {
 	initForTest(t)
-	addProxies(t, map[string]string{"/api/": "proxy>http://" + proxyBackend(t, echoProxied), "/ws/": "proxy>http://" + proxyBackend(t, proxyWebSocket)})
+	addProxies(t, map[string]string{"/api/": "proxy>http://" + proxyBackend(t, echoProxied), "/no/": "proxy>http://" + proxyBackend(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NewResponseController(w).EnableFullDuplex()
+		w.WriteHeader(401)
+	})})
 	config := selfSignedLocalhost(t)
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", config)
 	if err != nil {
@@ -702,6 +995,23 @@ func TestProxy_OverHTTP2(t *testing.T) {
 	}
 	if got.URI != "/api/x?y=1" || got.Host != "localhost" || got.Method != "PUT" || got.Body != body || got.Header.Get("Cookie") != "a=1" || got.Header.Get("X-Forwarded-Proto") != "https" {
 		t.Errorf("%s %s of %s, with %d bytes and %v", got.Method, got.URI, got.Host, len(got.Body), got.Header)
+	}
+	// An answer that comes before the end of the body ends its stream, and not the connection with the others
+	arriving, sending := io.Pipe()
+	defer sending.Close()
+	reused := false
+	for path, piece := range map[string]io.Reader{"/no/x": arriving, "/api/y": nil} {
+		trace := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) { reused = got.Reused }})
+		request, _ := http.NewRequestWithContext(trace, "POST", "https://"+listener.Addr().String()+path, piece)
+		request.Host = "localhost"
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(path, err)
+		}
+		response.Body.Close()
+		if want := map[string]int{"/no/x": 401, "/api/y": 200}[path]; response.StatusCode != want || !reused {
+			t.Errorf("%s: %d, on the same connection: %v; expected %d", path, response.StatusCode, reused, want)
+		}
 	}
 }
 

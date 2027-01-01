@@ -232,7 +232,10 @@ func TestPermissionsOfSites(t *testing.T) {
 			}
 		}
 	}
-	make("a.test/@/index.html", "a.test/@/uploads/deep/file", "a.test/@/lib/x.php", "a.test/shop/@/index.html", "a.test/own/@/index.html", "b.test/@/index.html", "a.test/privkey.pem", "turbo.dev/panel.html", "php/php-cgi.exe", "turbo.panel/key")
+	make("a.test/@/index.html", "a.test/@/uploads/deep/file", "a.test/@/lib/x.php", "a.test/shop/@/index.html", "a.test/own/@/index.html", "b.test/@/index.html", "a.test/privkey.pem", "turbo.dev/panel.html", "php/php-cgi.exe", "turbo.panel/key", "programs/bin/turbo.exe", "programs/bin/other.exe", "programs2/file")
+	onDisk := programOnDisk
+	programOnDisk = func() string { return dir + "programs/Bin/turbo.exe" }
+	t.Cleanup(func() { programOnDisk = onDisk })
 	before := accessList{protected: true, entries: []accessEntry{allow(ownID(), accessAll, allBelow), allow(everyoneID, accessAll, allBelow), allow(systemID, accessAll, allBelow)}}
 	setAccess(t, filepath.FromSlash(strings.TrimSuffix(dir, "/")), before) // As the root of a disk lets everyone in
 	if problem := server.useDir(dir); problem != "" {
@@ -256,7 +259,8 @@ func TestPermissionsOfSites(t *testing.T) {
 		{"", 0x20, []securityID{web, a, own, b, other}}, {"", list, []securityID{web}}, {"", write, []securityID{web}}, {"", remove, nil},
 		{"turbo.config", read, []securityID{web}}, {"turbo.config", write, []securityID{web}}, {"turbo.config", accessWriteList, nil}, {"turbo.visits", read, []securityID{web}},
 		{"turbo.panel/key", read, []securityID{web}}, {"turbo.dev", write, nil}, {"turbo.dev/panel.html", read, []securityID{web}}, {"turbo.dev/panel.html", write, nil}, {"turbo.dev/panel.html", remove, nil},
-		{"php/php-cgi.exe", read, []securityID{web}},
+		{"php/php-cgi.exe", read, []securityID{web}}, {"programs", read, []securityID{web}}, {"programs", write, nil}, {"programs", remove, nil}, {"programs/bin", write, nil}, {"programs/bin", remove, nil},
+		{"programs/bin/turbo.exe", read, []securityID{web}}, {"programs/bin/turbo.exe", write, nil}, {"programs/bin/turbo.exe", remove, nil}, {"programs/bin/other.exe", write, nil}, {"programs2/file", write, []securityID{web}},
 		{"a.test", list, []securityID{web, a}}, {"a.test", write, []securityID{web}}, {"a.test/privkey.pem", read, []securityID{web}},
 		{"a.test/@", read, []securityID{web, a}}, {"a.test/@", write, []securityID{web}}, {"a.test/@", accessDeleteBelow, nil}, {"a.test/@", accessWriteList, nil},
 		{"a.test/@/index.html", read, []securityID{web, a}}, {"a.test/@/index.html", write, []securityID{web}}, {"a.test/@/new", write, []securityID{web}}, {"a.test/@/lib/x.php", read, []securityID{web, a}},
@@ -304,6 +308,30 @@ func TestPermissionsOfSites(t *testing.T) {
 		t.Errorf("a review closes the program of a preprocessor\n%s", show(now.entries))
 	}
 
+	// What is Turbo's own stays closed to the web process, whatever it asks for, and to who an administrator lets read it
+	for _, site := range []string{"turbo.dev", "programs", "programs/bin"} {
+		os.Mkdir(dir+site+"/@", 0700)
+		server.users.list.Users[site], server.users.made[site] = siteUser{Name: "tb-own", ID: 4010}, true
+		if _, err := server.give(rootRequest{Site: site, Folder: dir + site + "/@"}); err == nil {
+			t.Errorf("%s is given", site)
+		}
+	}
+	programs := accessOf(t, filepath.FromSlash(dir+"programs/bin"))
+	setAccess(t, filepath.FromSlash(dir+"programs/bin"), accessList{protected: true, entries: inOrder(append(programs.entries, allow(usersID, accessRead, allBelow)))})
+	server.folderMutex.Lock()
+	server.folder.list = accessList{} // As if it had never been looked at
+	setAccess(t, filepath.FromSlash(strings.TrimSuffix(dir, "/")), before)
+	if err := server.reviewFolder(); err != nil {
+		t.Error(err)
+	}
+	server.folderMutex.Unlock()
+	for _, path := range []string{"turbo.dev/panel.html", "programs/bin/turbo.exe", "programs/bin/other.exe", "programs/bin", "programs"} {
+		now := accessOf(t, filepath.FromSlash(dir+path))
+		if now.can(web, 0x2) || now.can(web, accessDelete) || !now.can(web, accessRead) || now.can(a, accessRead) != strings.HasPrefix(path, "programs/") || now.can(a, 0x2) {
+			t.Errorf("%s has\n%s", path, show(now.entries))
+		}
+	}
+
 	// A site moved there from another folder of the disk keeps the permissions that it had there until a review, and one
 	// that inherits nothing until its user is given it
 	elsewhere := filepath.FromSlash(filepath.Dir(filepath.Clean(dir)) + "/elsewhere")
@@ -345,11 +373,19 @@ func TestPermissionsOfSites(t *testing.T) {
 		}
 	}
 
-	if err := server.take(dir + "a.test/@"); err != nil {
-		t.Error(err)
+	if err := os.Rename(dir+"a.test/@", dir+"a.test/@.previous-1"); err != nil {
+		t.Fatal(err)
 	}
-	if now := accessOf(t, filepath.FromSlash(dir+"a.test/@")); !now.can(web, accessDeleteBelow|remove) {
+	if answer := server.do(rootRequest{Do: "take", Folder: dir + "a.test/@.previous-1"}, nil); answer.Error != "" {
+		t.Error(answer.Error)
+	}
+	if now := accessOf(t, filepath.FromSlash(dir+"a.test/@.previous-1")); !now.can(web, accessDeleteBelow|remove) {
 		t.Errorf("the web process can't delete an @ that was taken for it\n%s", show(now.entries))
+	}
+	for _, path := range []string{"programs/bin/turbo.exe", "programs", "turbo.dev", "turbo.dev/panel.html", "turbo.config", "b.test", "b.test/@"} {
+		if answer := server.do(rootRequest{Do: "take", Folder: dir + path}, nil); answer.Error == "" {
+			t.Errorf("%s is taken", path)
+		}
 	}
 	for _, path := range []string{dir, dir + "..", dir + "../data", "C:/Windows", dir + "a.test/../../data"} {
 		if err := server.take(path); err == nil {
@@ -548,6 +584,9 @@ func TestDirAllowed(t *testing.T) {
 			t.Errorf("%s: taken, it has\n%s", test.what, show(after.entries))
 		}
 	}
+	if problem := server.useDir("//server/share/sites"); !strings.Contains(problem, "network") {
+		t.Errorf("a folder of another machine: %q", problem)
+	}
 	programs, profile := filepath.ToSlash(os.Getenv("ProgramFiles")), filepath.ToSlash(os.Getenv("USERPROFILE"))
 	for folder, never := range map[string]bool{"C:/Windows": true, "c:/windows/system32/": true, "C:/": true, programs: true, programs + "/Turbo": false, "C:/ProgramData": true, "C:/ProgramData/Turbo": true, "C:/ProgramData/Turbo/sites/": false, "C:/ProgramData/Turbo/web": true,
 		profile: true, filepath.ToSlash(filepath.Dir(profile)): true, profile + "/sites": false, "D:/sites": false, "C:/WindowsSites": false,
@@ -556,7 +595,8 @@ func TestDirAllowed(t *testing.T) {
 			t.Errorf("%s: %q; expected it to be refused: %v", folder, why, never)
 		}
 	}
-	for folder, network := range map[string]bool{`\\server\share\x`: true, "//server/share": true, `\\?\C:\x`: false, "C:/x": false, base: false} {
+	for folder, network := range map[string]bool{`\\server\share\x`: true, "//server/share": true, `\\?\C:\x`: false, "C:/x": false, base: false,
+		`\\?\UNC\server\share\x`: true, `\\.\UNC\server\share`: true, `\\?\GLOBALROOT\Device\Mup\server\share`: true} {
 		if onNetwork(folder) != network {
 			t.Errorf("%s: expected it to be of the network: %v", folder, network)
 		}
@@ -669,9 +709,10 @@ func runProgram(t *testing.T, web *rootConnection, site string, program customNe
 func TestProgramsOfSites(t *testing.T) {
 	server, dir := testRootServer(t, map[string]uint32{"a.test": 4001})
 	server.asOwnUser(t)
-	web, linked := testRootPair(t)
-	linked.web, linked.users = server.web, server.users
-	linked.rootServerSystem.data, linked.startDir, linked.webProcess, linked.program = server.data, server.startDir, server.webProcess, server.program
+	web, linked := testRootPair(t, func(linked *rootServer) {
+		linked.web, linked.users = server.web, server.users
+		linked.rootServerSystem.data, linked.startDir, linked.webProcess, linked.program = server.data, server.startDir, server.webProcess, server.program
+	})
 	if problem := web.useDir(dir); problem != "" {
 		t.Fatal(problem)
 	}
@@ -692,9 +733,11 @@ func TestProgramsOfSites(t *testing.T) {
 			}
 		}
 	}
+	web.mutex.Lock()
 	if len(web.programs) != 0 {
 		t.Errorf("%d programs are still waited for", len(web.programs))
 	}
+	web.mutex.Unlock()
 
 	// Killed, it ends with what it started
 	mark := filepath.ToSlash(t.TempDir()) + "/mark"
@@ -725,6 +768,12 @@ func TestProgramsOfSites(t *testing.T) {
 	for _, missing := range []string{dir + "missing.exe", dir + "turbo.config"} {
 		if started, err := web.run("a.test", customNetHttp.TurboProgram{Path: missing, Args: []string{"x"}}); err == nil {
 			t.Errorf("%s runs: %v", missing, started)
+		}
+	}
+	for _, program := range []customNetHttp.TurboProgram{{Path: `\\server\share\x.exe`, Dir: dir}, {Path: filepath.FromSlash(toolPath("cgiecho")), Dir: "//server/share"}} {
+		program.Args = []string{"x"}
+		if started, err := web.run("a.test", program); err == nil || !strings.Contains(err.Error(), "network") {
+			t.Errorf("%s in %s, of another machine: %v %v", program.Path, program.Dir, started, err)
 		}
 	}
 }
@@ -1058,6 +1107,43 @@ func TestProgramThatOthersCanChange(t *testing.T) {
 	if why := server.changedByOthers(folder + `\missing.exe`); why == "" {
 		t.Error("one that isn't there")
 	}
+	// This same program: what matters is whether another one can be put in its place, by its own path or by a folder
+	onDisk := programOnDisk
+	t.Cleanup(func() { programOnDisk = onDisk })
+	os.MkdirAll(folder+`\made\bin`, 0700)
+	program = folder + `\made\bin\turbo.exe`
+	os.WriteFile(program, nil, 0600)
+	programOnDisk = func() string { return filepath.ToSlash(program) }
+	closed := accessList{protected: true, entries: []accessEntry{own, allow(usersID, accessRead, allBelow)}}
+	app := securityIDOf(15, 3, 1024)
+	for what, test := range map[string]struct {
+		path    string
+		other   accessEntry
+		changed string // What programOfOthers says, and changedByOthers for a program that isn't this one
+		added   string
+	}{
+		"nothing":                          {folder, own, "", ""},
+		"a folder made by hand, as in C:":  {folder + `\made`, allow(authenticatedID, accessModify, allBelow), folder + `\made`, folder + `\made`},
+		"a folder that can be renamed":     {folder + `\made\bin`, allow(server.web.id, accessDelete, 0), folder + `\made\bin`, folder + `\made\bin`},
+		"what a folder has can be deleted": {folder, allow(everyoneID, accessDeleteBelow, 0), folder, folder},
+		"the program can be written":       {program, allow(testAccount(4001), 0x2, 0), program, program},
+		"something can be added":           {folder + `\made\bin`, allow(usersID, accessAdd, 0), "", folder + `\made\bin`},
+		"something, but not next to it":    {folder + `\made`, allow(usersID, accessAdd, 0), "", ""},
+		"an app":                           {folder + `\made`, allow(app, accessAll, 0), "", ""},
+		"only what is made in it":          {folder + `\made`, allow(usersID, accessAll, allBelow|onlyBelow), "", ""},
+	} {
+		for _, path := range []string{folder, folder + `\made`, folder + `\made\bin`, program} {
+			setAccess(t, path, closed)
+		}
+		setAccess(t, test.path, accessList{protected: true, entries: append([]accessEntry{test.other}, closed.entries...)})
+		// Above the folder of the test there may be anything
+		if path := server.programOfOthers(); path != test.changed && (test.changed != "" || strings.HasPrefix(path, folder)) {
+			t.Errorf("%s: %q; expected %q", what, path, test.changed)
+		}
+		if why := server.changedByOthers(program); test.added != "" && !strings.HasSuffix(why, " "+test.added) || test.added == "" && strings.Contains(why, folder) {
+			t.Errorf("%s: %q; expected %q", what, why, test.added)
+		}
+	}
 	if program, err := exec.LookPath("cmd"); err == nil {
 		if why := server.changedByOthers(program); why != "" {
 			t.Errorf("%s: %s", program, why)
@@ -1070,8 +1156,7 @@ func TestCertbotThroughRoot(t *testing.T) {
 	dir := initForTest(t)
 	useFakeCertbot(t, "ok")
 	server, _ := testRootServer(t, map[string]uint32{"localhost": 4001})
-	web, linked := testRootPair(t)
-	linked.web, linked.users = server.web, server.users
+	web, _ := testRootPair(t, func(linked *rootServer) { linked.web, linked.users = server.web, server.users })
 	previousRoot, previousFolder, previousProgram := rootProcess, certificatesOfRoot, certbotProgram
 	t.Cleanup(func() {
 		rootProcess, certificatesOfRoot, certbotOfRoot, certbotProgram = previousRoot, previousFolder, nil, previousProgram

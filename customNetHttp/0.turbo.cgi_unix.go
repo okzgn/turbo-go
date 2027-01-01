@@ -39,13 +39,34 @@ type turboCGIGroup struct {
 	reaped bool // Never killed again: its ID may be another group's
 }
 
+// turboTerminal is whether Turbo was started from a terminal.
+var turboTerminal = sync.OnceValue(func() bool {
+	terminal, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	_ = terminal.Close()
+	return true
+})
+
+// TurboApart has the program that starts with attributes lead a process group of its own. If Turbo was started from a
+// terminal, also a session: in that of Turbo, the program could write orders in the terminal as if they were typed
+// (TIOCSTI), for the shell that is waiting there.
+func TurboApart(attributes *syscall.SysProcAttr) {
+	if turboTerminal() {
+		attributes.Setsid = true
+	} else {
+		attributes.Setpgid = true
+	}
+}
+
 // turboCGIPrepare gives cmd a process group of its own, which cmd.Cancel kills whole.
 func turboCGIPrepare(cmd *exec.Cmd) *turboCGIGroup {
 	group := &turboCGIGroup{}
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr.Setpgid = true
+	TurboApart(cmd.SysProcAttr)
 	cmd.Cancel = func() error {
 		return group.signal(cmd.Process.Pid)
 	}

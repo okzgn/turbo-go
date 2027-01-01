@@ -94,7 +94,7 @@ type lookalikeLookup struct {
 // opened.
 func (lookup *lookalikeLookup) compare() {
 	lookup.answered = true
-	content, err := os.OpenRoot(lookup.root)
+	content, err := openContent(lookup.root)
 	if err != nil {
 		return
 	}
@@ -154,7 +154,7 @@ func listedApart(content *os.Root, asked string, source string) bool {
 
 // folderLists reports whether a folder has an entry called exactly name; false if it can't be read.
 func folderLists(content *os.Root, folder string, name string) bool {
-	opened, err := content.Open(folder)
+	opened, err := notHeldUp(func() (*os.File, error) { return content.Open(folder) })
 	if err != nil {
 		return false
 	}
@@ -221,15 +221,19 @@ func rewriteLookalikes(path string, matched string, domain string, subdomain str
 }
 
 // lookalikeRewrites are the rewrites of a site by lookalikeKey, in byte order, but for the keys whose only rewrite is
-// written as them. longest is the length of the longest key of all.
+// written as them. longest is the length of the longest key of all. With a proxy among them, covering has them all by
+// looseKey.
 type lookalikeRewrites struct {
-	byKey   map[string][]string
-	longest int
+	byKey    map[string][]string
+	longest  int
+	covering map[string][]string
 }
 
 func newLookalikeRewrites(rewrites map[string]string) *lookalikeRewrites {
 	alike := &lookalikeRewrites{byKey: make(map[string][]string)}
-	for source := range rewrites {
+	proxied := false
+	for source, target := range rewrites {
+		proxied = proxied || isProxy(target)
 		key := lookalikeKey(source)
 		alike.longest = max(alike.longest, len(key))
 		if key != source {
@@ -242,6 +246,16 @@ func newLookalikeRewrites(rewrites map[string]string) *lookalikeRewrites {
 		}
 		slices.Sort(sources)
 		alike.byKey[key] = sources
+	}
+	if proxied {
+		alike.covering = make(map[string][]string, len(rewrites))
+		for source := range rewrites {
+			key, _ := looseKey(source)
+			alike.covering[key] = append(alike.covering[key], source)
+		}
+		for _, sources := range alike.covering { // Always the same, as keptViewCheck needs
+			slices.Sort(sources)
+		}
 	}
 	return alike
 }

@@ -1,8 +1,32 @@
+/*
+Turbo - An HTTP web server with a visual management interface.
+Copyright (C) 2026 OKZGN
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please visit one of the following:
+- https://okzgn.com/#contact
+- https://okzgn.github.io/#contact
+*/
+
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -43,12 +67,17 @@ var (
 )
 
 // backends is the client of every relayed request: one pool of connections, made with the first.
-var backends = sync.OnceValue(func() *customNetHttp.Transport {
+var backends = sync.OnceValue(func() *customNetHttp.Transport { return newBackends(nil) })
+
+// newBackends makes one. trusted says how the certificates of the backends are checked: nil, by the authorities that the
+// system trusts.
+func newBackends(trusted *tls.Config) *customNetHttp.Transport {
 	protocols := new(customNetHttp.Protocols)
 	protocols.SetHTTP1(true)
+	dialer := &net.Dialer{Timeout: 10 * time.Second} // What TLS takes too
 	return &customNetHttp.Transport{
-		DialContext:            (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout:    10 * time.Second,
+		DialContext:            toBackend(dialer.DialContext),
+		DialTLSContext:         toBackend((&tls.Dialer{NetDialer: dialer, Config: trusted}).DialContext),
 		DisableCompression:     true,
 		Protocols:              protocols,
 		MaxIdleConns:           256,
@@ -56,7 +85,79 @@ var backends = sync.OnceValue(func() *customNetHttp.Transport {
 		IdleConnTimeout:        4 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10,
 	}
-})
+}
+
+type dialFunc = func(ctx context.Context, network string, address string) (net.Conn, error)
+
+// waitedFor is, in the context of a connection being opened, one that ends if its request gives up (askBackend).
+type waitedFor struct{}
+
+func toBackend(dial dialFunc) dialFunc {
+	return func(ctx context.Context, network string, address string) (net.Conn, error) {
+		if waited, ok := ctx.Value(waitedFor{}).(context.Context); ok {
+			limited, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(waited, cancel)()
+			ctx = limited
+		}
+		connection, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		closed := make(chan struct{})
+		return &backendConnection{Conn: connection, closed: closed, close: sync.OnceFunc(func() { close(closed) })}, nil
+	}
+}
+
+// backendConnection is a connection with a backend, which may answer and close before it has the whole body, as when it
+// refuses it (401, 413). To the Transport, a write that fails is the end of the request, also with that answer still to
+// be read: it is told once the Transport has closed the connection, as it has read the answer or there is none.
+type backendConnection struct {
+	net.Conn
+	closed chan struct{}
+	close  func()
+}
+
+// unwrittenWait bounds what a failed write waits, if the connection goes on all the same.
+const unwrittenWait = 2 * time.Second
+
+func (c *backendConnection) Write(p []byte) (int, error) {
+	size, err := c.Conn.Write(p)
+	if err != nil {
+		select {
+		case <-c.closed:
+		case <-time.After(unwrittenWait):
+		}
+	}
+	return size, err
+}
+
+func (c *backendConnection) Close() error {
+	c.close()
+	return c.Conn.Close()
+}
+
+func (c *backendConnection) CloseWrite() error { return closeWrite(c.Conn) }
+
+// closeWrite ends one direction of a connection: the other side gets all that it was sent, and its end.
+func closeWrite(connection any) error {
+	if half, ok := connection.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
+// askBackend is RoundTrip. The Transport goes on opening a connection for a request that gave up, for the next one: BR
+// doesn't count it, and those of a machine that is off would pile up.
+func askBackend(request *customNetHttp.Request) (response *customNetHttp.Response, err error) {
+	waited, giveUp := context.WithCancel(context.Background())
+	defer func() {
+		if err != nil {
+			giveUp()
+		}
+	}()
+	return backends().RoundTrip(request.WithContext(context.WithValue(request.Context(), waitedFor{}, waited)))
+}
 
 // openStreams ends the WebSockets and the event streams when Turbo stops: they have no end of their own.
 var openStreams, endOpenStreams = context.WithCancelCause(context.Background())
@@ -198,27 +299,64 @@ func proxyTakes(domain string, subdomain string, source string) bool {
 	return false
 }
 
-// coveredSpelledOtherwise reports whether path, which the proxy of matched takes, would be of another rewrite, which
-// covers a part of its endpoint, if it didn't count what some backends ignore: capitals, a final "/", the dots and
-// spaces that end a name, and what follows a ";" in it. Such a request is neither for that rewrite nor for the backend.
-// It also reports a ".." followed by ";", which a server that drops what follows takes for "..". Callers hold the
-// global lock.
-func coveredSpelledOtherwise(path string, matched string, domain string, subdomain string) bool {
+// looseKey is what is left of a decoded path, or of the source of a rewrite, without what some backends ignore in it:
+// what lookalikeKey leaves out, a final "/", the dots and spaces that end a name, what follows a ";" in it and, on NTFS,
+// the name of its content ("x::$DATA"). above says whether a name is then "..".
+func looseKey(path string) (key string, above bool) {
 	names := strings.Split(path, "/")
 	for i, name := range names {
 		name, _, _ = strings.Cut(name, ";")
-		if strings.TrimRight(name, " ") == ".." {
-			return true
+		if file, stream, _ := strings.Cut(name, ":"); strings.Contains(stream, ":$") {
+			name = file
 		}
+		above = above || strings.TrimRight(name, " ") == ".."
 		names[i] = strings.TrimRight(name, ". ")
 	}
-	loose := pathpkg.Clean("/" + strings.Join(names, "/")) // Without its final "/", which rewrite adds too
-	_, source := rewrite(loose, domain, subdomain)
-	if alike := rewriteLookalikes(loose, source, domain, subdomain); len(alike) > 0 {
-		source = alike[0].source
+	return strings.TrimSuffix(lookalikeKey(pathpkg.Clean("/"+strings.Join(names, "/"))), "/"), above
+}
+
+// coveredSpelledOtherwise reports whether path, which the proxy of matched takes, would be of another rewrite, which
+// covers a part of its endpoint, if what looseKey leaves out didn't count. Such a request is neither for that rewrite
+// nor for the backend. It also reports a ".." followed by ";", which a server that drops what follows takes for "..".
+// Callers hold the global lock.
+func coveredSpelledOtherwise(path string, matched string, request *customNetHttp.Request, site siteMatch) bool {
+	key, above := looseKey(path)
+	if above {
+		return true
 	}
-	// One that takes less of the path than the proxy doesn't cover any of it
-	return source != "" && source != matched && len(strings.TrimSuffix(lookalikeKey(source), "/")) >= len(strings.TrimSuffix(lookalikeKey(matched), "/"))
+	endpoint, _ := looseKey(matched)
+	alike := lookalikeRewritesOf(site.siteDomain, site.siteSubdomain)
+	for whole := true; len(key) > len(endpoint); whole = false { // One that takes no more than the proxy covers no part of it
+		if len(key) <= alike.longest {
+			for _, source := range alike.covering[key] {
+				if (whole || strings.HasSuffix(source, "/")) && !respells(source, key, request, site) {
+					return true
+				}
+			}
+		}
+		key = key[:strings.LastIndexByte(key, '/')]
+	}
+	return false
+}
+
+// respells reports whether the rewrite of source, whose looseKey is key, only sends to another spelling of it in the
+// same site, as from "/blog" to "/blog/": it covers nothing. Callers hold the global lock.
+func respells(source string, key string, request *customNetHttp.Request, site siteMatch) bool {
+	target := sitesMap[site.siteDomain][site.siteSubdomain][source]
+	if !strings.HasPrefix(target, "H") && !strings.HasPrefix(target, "S") {
+		return false
+	}
+	target, hostKept := shortcutWordsChecked(request, target, site, source, source)
+	address, err := url.Parse("http://" + target[1:])
+	if err != nil || !hostKept {
+		return false
+	}
+	name, port := requestHostName(address.Host), address.Port()
+	if name != requestHostName(request.Host) && name != joinedSite(site.siteSubdomain, site.siteDomain) || port != "" && !strings.HasSuffix(request.Host, ":"+port) {
+		return false // It sends to another server
+	}
+	led, _ := looseKey(address.Path)
+	return led == key
 }
 
 // serveProxy answers with what the backend of the plan gives.
@@ -291,12 +429,13 @@ func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 		return 413, nil
 	}
 	client := clientOf(request.RemoteAddr)
+	backend := backendName(address)
 	most := backendRequests.Load()
 	clientMost, networkMost := cgiSlotShares(most)
 	clientLine, networkLine := cgiSlotShares(backendLine)
-	keys := []slotKey{{address.Host, most, backendLine}, {address.Host + "|" + client.key, clientMost, clientLine}}
+	keys := []slotKey{{backend, most, backendLine}, {backend + "|" + client.key, clientMost, clientLine}}
 	if network := cgiOutputNetworkKey(client.ip); network != "" {
-		keys = append(keys, slotKey{address.Host + "|" + network, networkMost, networkLine})
+		keys = append(keys, slotKey{backend + "|" + network, networkMost, networkLine})
 	}
 	if !proxySlots.take(keys) {
 		writeWithin(responseWriter, cgiSlotWait+2*time.Second) // For the 503
@@ -320,21 +459,25 @@ func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 	upgrade := webSocketAsked(request)
 	outgoing := (&customNetHttp.Request{Method: request.Method, URL: address, Host: backendHost(address, request.Host), Header: request.Header, ContentLength: request.ContentLength}).WithContext(ctx)
 	var body *watchedBody
+	// Once a body is answered, Turbo doesn't wait for the rest: over HTTP/1.1 the connection ends with it, and a client
+	// that isn't told so sends its next request there.
+	lastAnswer := func() bool { return body != nil && !body.ended.Load() && request.ProtoMajor == 1 }
 	if request.ContentLength != 0 && request.Body != nil && request.Body != customNetHttp.NoBody {
-		control := customNetHttp.NewResponseController(responseWriter)
-		_ = control.EnableFullDuplex() // The backend may answer before it has the whole body
-		body = &watchedBody{ReadCloser: customNetHttp.MaxBytesReader(unwrapped(responseWriter), request.Body, bodyMax), watch: watch}
+		_ = customNetHttp.NewResponseController(responseWriter).EnableFullDuplex() // The backend may answer before it has the whole body
+		body = &watchedBody{Reader: customNetHttp.MaxBytesReader(unwrapped(responseWriter), request.Body, bodyMax), watch: watch}
 		outgoing.Body = body
 		defer func() {
-			if !body.ended.Load() { // The Transport may still wait for it: its read ends now, and the connection with it (P7)
-				_ = control.SetReadDeadline(time.Now())
+			if lastAnswer() { // For the error page, if one is owed
+				responseWriter.Header().Set("Connection", "close")
 			}
-			_ = body.Close()
+			body.end()
+			_ = request.Body.Close()
 		}()
+		defer context.AfterFunc(ctx, body.end)() // The Transport doesn't give up while it waits for the body
 	}
 	backendHeaders(request, client.ip, upgrade)
 
-	response, err := backends().RoundTrip(outgoing)
+	response, err := askBackend(outgoing)
 	if err != nil {
 		var tooLarge *customNetHttp.MaxBytesError
 		switch {
@@ -359,6 +502,9 @@ func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 		}
 		return relayWebSocket(ctx, cancel, responseWriter, response, watch)
 	}
+	if response.StatusCode < 200 { // The Transport takes "099", and WriteHeader would panic
+		return 502, errors.New("the backend answered with a status that isn't one")
+	}
 	withoutConnectionHeaders(response.Header)
 	for name, values := range response.Header {
 		if name == "Content-Security-Policy" && len(header[name]) > 0 { // panelCSP, on the panel's own host: both apply
@@ -370,7 +516,7 @@ func forward(responseWriter customNetHttp.ResponseWriter, request *customNetHttp
 		header[contentTypeHeader] = nil // Not guessed by the server
 	}
 	before()
-	cgiResponseWriter{ResponseWriter: responseWriter, vary: vary}.WriteHeader(response.StatusCode)
+	cgiResponseWriter{ResponseWriter: responseWriter, vary: vary, last: lastAnswer()}.WriteHeader(response.StatusCode)
 	if strings.HasPrefix(response.Header.Get(contentTypeHeader), "text/event-stream") {
 		defer context.AfterFunc(openStreams, func() { cancel(errTurboStopping) })()
 	}
@@ -406,7 +552,16 @@ func (a *activity) touch() {
 	}
 }
 
-// release has touch leave the response alone from now on.
+// endBody ends the read of the body of the request, and with it the connection, over HTTP/1.1 (P7).
+func (a *activity) endBody() {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	if a.responseWriter != nil {
+		_ = customNetHttp.NewResponseController(a.responseWriter).SetReadDeadline(time.Now())
+	}
+}
+
+// release has the others leave the response alone from now on.
 func (a *activity) release() {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
@@ -414,20 +569,29 @@ func (a *activity) release() {
 }
 
 type watchedBody struct {
-	io.ReadCloser
+	io.Reader
 	watch  *activity
 	ended  atomic.Bool
-	failed atomic.Bool // It was cut, malformed or slower than RT
+	failed atomic.Bool // It was cut, malformed, or slower than RT or BT
 	closed atomic.Bool
 }
 
+// end has the read of a body that hasn't ended wait for no more.
+func (b *watchedBody) end() {
+	if !b.ended.Load() {
+		b.watch.endBody()
+	}
+}
+
+// Close is of the Transport, when it has sent the body or the backend fails: what a read gives then says nothing of the
+// client. The body itself is closed by forward, as closing it may wait for the client.
 func (b *watchedBody) Close() error {
-	b.closed.Store(true) // By the Transport, when the backend fails: what a read gives then says nothing of the client
-	return b.ReadCloser.Close()
+	b.closed.Store(true)
+	return nil
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p)
+	n, err := b.Reader.Read(p)
 	if n > 0 {
 		b.watch.touch()
 	}
@@ -471,8 +635,8 @@ func relay(responseWriter customNetHttp.ResponseWriter, body io.Reader, flushed 
 
 // relayWebSocket joins both connections until either ends, nothing passes for the time of watch, or Turbo stops.
 func relayWebSocket(ctx context.Context, cancel context.CancelCauseFunc, responseWriter customNetHttp.ResponseWriter, response *customNetHttp.Response, watch *activity) (int, error) {
-	backend, joined := response.Body.(io.ReadWriteCloser)
-	if !joined {
+	backend, writable := response.Body.(io.ReadWriteCloser)
+	if !writable {
 		return 502, errors.New("the backend changed the protocol of a connection that can't be written")
 	}
 	header := responseWriter.Header()
@@ -488,32 +652,40 @@ func relayWebSocket(ctx context.Context, cancel context.CancelCauseFunc, respons
 	defer connection.Close()
 	defer context.AfterFunc(openStreams, func() { cancel(errTurboStopping) })()
 	defer context.AfterFunc(ctx, func() { _ = connection.Close(); _ = backend.Close() })()
-	ended := make(chan struct{}, 2)
+	// Closed with something unread, a connection is reset, and its other side may lose the last that it was sent: once one
+	// of them ends, what comes from the other is still read for a moment.
+	closing := sync.OnceFunc(func() { time.AfterFunc(webSocketFarewell, func() { cancel(nil) }) })
+	var joined sync.WaitGroup
 	join := func(to io.Writer, from io.Reader) {
 		piece := filePieces.Get().(*filePiece)
 		defer filePieces.Put(piece)
-		for {
+		for written := true; ; {
 			size, readErr := from.Read(piece[:])
-			if size > 0 {
+			if size > 0 && written {
 				watch.touch()
 				if _, err := to.Write(piece[:size]); err != nil {
-					break
+					written = false
+					closing()
 				}
 			}
 			if readErr != nil {
 				break
 			}
 		}
-		ended <- struct{}{}
+		_ = closeWrite(to)
+		closing()
 	}
-	go join(backend, buffered) // What the client sent after its request may be read already
-	go join(connection, backend)
-	<-ended
-	_ = connection.Close()
+	early, _ := buffered.Peek(buffered.Reader.Buffered()) // What the client sent after its request may be read already
+	// The rest isn't read through buffered: the end of the client's side would end the context, and with it the other
+	joined.Go(func() { join(backend, io.MultiReader(bytes.NewReader(early), connection)) })
+	joined.Go(func() { join(connection, backend) })
+	joined.Wait()
 	_ = backend.Close()
-	<-ended
 	return 0, nil
 }
+
+// webSocketFarewell is what the end of one side of a WebSocket waits for that of the other.
+const webSocketFarewell = 500 * time.Millisecond
 
 // webSocketAsked reports whether the request asks for a WebSocket, the only change of protocol that is relayed: with
 // that of h2c, a client could send the backend requests that Turbo doesn't see. As RFC 6455 has it, it is a GET of
@@ -545,6 +717,10 @@ func withoutConnectionHeaders(header customNetHttp.Header) {
 	}
 }
 
+// headersOfAProxy are those that a backend may believe as they are of who is in front of it: with the last two, some take
+// another path for the one asked for, which may be covered.
+var headersOfAProxy = []string{"Forwarded", "X-Real-Ip", "X-Original-Url", "X-Rewrite-Url"}
+
 // backendHeaders leaves in the request the headers that the backend gets.
 func backendHeaders(request *customNetHttp.Request, client string, upgrade bool) {
 	header := request.Header
@@ -568,7 +744,7 @@ func backendHeaders(request *customNetHttp.Request, client string, upgrade bool)
 		}
 	}
 	for name := range header {
-		if strings.IndexByte(name, '_') != -1 || strings.HasPrefix(name, "X-Forwarded-") || name == "Forwarded" || name == "X-Real-Ip" {
+		if strings.IndexByte(name, '_') != -1 || strings.HasPrefix(name, "X-Forwarded-") || slices.Contains(headersOfAProxy, name) {
 			delete(header, name)
 		}
 	}
@@ -583,6 +759,15 @@ func backendHeaders(request *customNetHttp.Request, client string, upgrade bool)
 		header["Connection"] = []string{"Upgrade"}
 		header["Upgrade"] = []string{"websocket"}
 	}
+}
+
+// backendName is the same for all the ways of writing the address of a backend, which share its BR.
+func backendName(address *url.URL) string {
+	port := address.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[address.Scheme]
+	}
+	return net.JoinHostPort(strings.ToLower(address.Hostname()), port)
 }
 
 // backendHost is the Host that the backend gets: the visitor's, or its own if it is named by a domain.

@@ -64,7 +64,7 @@ func (request *rootRequest) validCertbot() bool {
 			return false
 		}
 	}
-	return len(request.Names) <= maxCertificateNames && validSiteFolder(request.Folder) && !strings.Contains(request.Folder, "/") &&
+	return len(request.Names) <= maxCertificateNames && (request.Folder == panelCertDirName || validSiteFolder(request.Folder) && !strings.Contains(request.Folder, "/")) &&
 		(request.Adapter == "" || validCertbotAdapter.MatchString(request.Adapter)) && (len(request.Names) == 0 || request.Email != "" && certbotEmailProblem(request.Email) == "")
 }
 
@@ -189,26 +189,68 @@ func makeFolderFor(folder string, owners []securityID) error {
 	}
 }
 
+// To write in a file, or make a file or a folder in a folder: FILE_WRITE_DATA and FILE_APPEND_DATA.
+const accessAdd = 0x2 | 0x4
+
 // changedByOthers says who could change a program that this process is going to run, or "": anyone, the web process or
-// the user of a site.
+// the user of a site, who could also leave a library next to it.
 func (server *rootServer) changedByOthers(program string) string {
 	real, err := filepath.EvalSymlinks(program)
 	if err != nil {
 		return "the system doesn't say where " + program + " is"
 	}
-	for _, path := range []string{program, filepath.Dir(program), real, filepath.Dir(real)} {
-		list, err := fileAccess(path)
-		if err != nil {
+	for _, path := range []string{program, real} {
+		if path, err := server.replacedByOthers(path, accessAdd); err != nil {
 			return "the permissions of " + path + " can't be read"
-		}
-		const changes = 0x2 | 0x4 | accessDeleteBelow | accessDelete | accessWriteList | accessWriteOwner // To write it, or put something in it
-		if list.open || slices.ContainsFunc(list.entries, func(entry accessEntry) bool {
-			return entry.flags&onlyBelow == 0 && (entry.forMany() || entry.who == server.web.id || server.ofSites(entry.who)) && entry.kind == entryAllow && specificAccess(entry.mask)&changes != 0
-		}) {
+		} else if path != "" {
 			return "users that aren't administrators can change " + path
 		}
 	}
 	return ""
+}
+
+// programOfOthers is what lets others put another program in the place of this one, or "". What they add next to it
+// does nothing: it has its manifest inside, and looks for no library there.
+func (server *rootServer) programOfOthers() string {
+	started, _ := os.Executable()
+	for _, path := range []string{started, filepath.FromSlash(programOnDisk())} {
+		if path, err := server.replacedByOthers(path, 0); err == nil && path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+// replacedByOthers is what lets others put another program in the place of one, or "": the file, or one of the folders
+// that it is in, which they could rename, or do next to it what inFolder says. In C:\, every user can change a folder
+// made by hand.
+func (server *rootServer) replacedByOthers(program string, inFolder uint32) (string, error) {
+	const changes = accessDelete | accessWriteList | accessWriteOwner
+	for path, access := program, uint32(accessAdd|changes); ; {
+		list, err := fileAccess(path)
+		if err != nil || server.letsOthers(list, access) {
+			return path, err
+		}
+		above := filepath.Dir(path)
+		if above == path {
+			return "", nil
+		}
+		access = accessDeleteBelow | changes
+		if path == program {
+			access |= inFolder
+		}
+		if path = above; path == filepath.Dir(path) { // The root of a disk, which nobody can rename
+			access &^= accessDelete
+		}
+	}
+}
+
+// letsOthers says whether a list gives some of the rights of access to who isn't an administrator: anyone, the web
+// process or the user of a site. An entry of an app gives its user nothing.
+func (server *rootServer) letsOthers(list accessList, access uint32) bool {
+	return list.open || slices.ContainsFunc(list.entries, func(entry accessEntry) bool {
+		return entry.flags&onlyBelow == 0 && (entry.forMany() && !entry.who.ofApp() || entry.who == server.web.id || server.ofSites(entry.who)) && entry.kind == entryAllow && specificAccess(entry.mask)&access != 0
+	})
 }
 
 // askForCertbot is certbotOfRoot: it has the administrator process run Certbot, and stops it when ctx ends.

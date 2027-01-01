@@ -71,7 +71,7 @@ And on a real Linux:
 ## Publishing a Release
 
 ```bash
-git tag v2.6 && bash release.sh v2.6
+git tag v2.7.0 && bash release.sh v2.7.0
 ```
 
 [`release.sh`](./release.sh) builds the binaries of each system in `dist/<version>`, with their `SHA256SUMS`. It needs a clean tree, the tag on `HEAD`, `govulncheck` and the Go of `go.mod` first in the `PATH` (`PATH="$(go env GOROOT)/bin:$PATH"`), and deletes `dist/<version>` if a check fails.

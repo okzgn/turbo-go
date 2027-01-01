@@ -71,6 +71,7 @@ const (
 //	run       Site, and the program (programRequest): rootServer.run
 //	kill      Run, the ID of the request that started a program. Without an answer, as the next one
 //	release   Run: TurboProcess.Release
+//	stop      Site: rootServer.stopSite
 //	end       Site: rootServer.endSite
 //
 // Those of one system only are said in its systemRequest.
@@ -200,9 +201,13 @@ func (server *rootServer) do(request rootRequest, files []*os.File) (answer root
 	case "give":
 		answer, err = server.give(request)
 	case "take":
-		err = server.take(request.Folder)
+		if err = errNotWorkFolder; workFolder(request.Folder) {
+			err = server.take(request.Folder)
+		}
 	case "run":
 		answer.started, err = server.run(request, files)
+	case "stop":
+		err = server.stopSite(request.Site)
 	case "end":
 		err = server.endSite(request.Site)
 	default:
@@ -245,7 +250,7 @@ func parseRootRequest(message []byte) (rootRequest, error) {
 	switch request.Do {
 	case "dir":
 		valid = filepath.IsAbs(request.Dir)
-	case "user", "rename", "password", "run", "end": // Their other fields are checked by who uses them
+	case "user", "rename", "password", "run", "stop", "end": // Their other fields are checked by who uses them
 		valid = validSiteFolder(request.Site)
 	case "give":
 		valid = validSiteFolder(request.Site) && filepath.IsAbs(request.Folder) && !slices.ContainsFunc(request.Writable, func(folder string) bool { return !validWritableFolder(folder) })

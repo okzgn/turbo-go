@@ -6,13 +6,16 @@ import (
 	"io/fs"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -70,14 +73,18 @@ func TestUsualPermissions(t *testing.T) {
 	os.WriteFile(folder+"/secret", nil, 0600)
 	os.Chmod(folder+"/closed/inside", 0777|fs.ModeSetgid)
 	os.Chmod(folder+"/closed", 0)
+	os.Mkdir(folder+"/caf\xe9", 0700) // Not UTF-8
+	os.WriteFile(folder+"/caf\xe9/men\xfa", nil, 0600)
 	os.Symlink(outside, folder+"/link")
 	inside, err := os.OpenRoot(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inside.Close()
-	usualPermissions(inside)
-	for name, expected := range map[string]fs.FileMode{"/closed": 0755 | fs.ModeDir, "/closed/inside": 0755 | fs.ModeDir, "/closed/inside/file": 0644, "/program": 0755, "/secret": 0644} {
+	if err := usualPermissions(inside); err != nil {
+		t.Error(err)
+	}
+	for name, expected := range map[string]fs.FileMode{"/closed": 0755 | fs.ModeDir, "/closed/inside": 0755 | fs.ModeDir, "/closed/inside/file": 0644, "/program": 0755, "/secret": 0644, "/caf\xe9": 0755 | fs.ModeDir, "/caf\xe9/men\xfa": 0644} {
 		if info, err := os.Lstat(folder + name); err != nil || info.Mode() != expected {
 			t.Errorf("%s: %v %v; expected %v", name, info.Mode(), err, expected)
 		}
@@ -141,7 +148,7 @@ func TestSecretsPutByHand(t *testing.T) {
 		siteAccesses.sites = map[string]*siteAccess{}
 		siteAccesses.Unlock()
 	})
-	secrets := []string{"turbo.config", "localhost/privkey.pem", "localhost/privkey.pem.old", "old/privkey.pem", "old/shop/privkey.pem"}
+	secrets := []string{"turbo.config", "privkey.pem", "localhost/privkey.pem", "localhost/privkey.pem.old", "localhost/privkey2.pem", "old/privkey.pem", "old/shop/privkey-old.pem"}
 	os.MkdirAll(dir+"old/shop", 0755)
 	for _, name := range append(slices.Clone(secrets), "localhost/fullchain.pem") {
 		os.WriteFile(dir+name, nil, 0644)
@@ -156,29 +163,42 @@ func TestSecretsPutByHand(t *testing.T) {
 	}
 }
 
-// What is taken back from the user of a site can't be written by everyone, which that user is one of.
-func TestTakenBackClosedToOthers(t *testing.T) {
-	folder := t.TempDir()
-	os.MkdirAll(folder+"/open", 0755)
-	os.WriteFile(folder+"/open/file", nil, 0644)
-	os.WriteFile(folder+"/kept", nil, 0664)
-	os.Chmod(folder+"/open/file", 0777)
-	os.Chmod(folder+"/open", 0777|fs.ModeSetgid)
-	os.Chmod(folder+"/kept", 0664)
+// A script can leave folders inside others as deep as it wants: the time that they take is that of what they are, and
+// what no path reaches isn't followed, neither to delete it.
+func TestFoldersTooDeep(t *testing.T) {
+	folder := t.TempDir() + "/site"
+	os.Mkdir(folder, 0755)
+	deepest, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, levels := strings.Repeat("d", 15), 0
+	for ; levels < 3000; levels++ {
+		deepest.Mkdir(name, 0700)
+		next, err := deepest.OpenRoot(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deepest.Close()
+		deepest = next
+	}
+	deepest.Close()
+	t.Cleanup(func() { exec.Command("rm", "-rf", folder).Run() })
 	inside, err := os.OpenRoot(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer inside.Close()
-	for name, expected := range map[string]fs.FileMode{"open": fs.ModeDir | fs.ModeSetgid | 0775, "open/file": 0775, "kept": 0664} {
-		info, err := inside.Lstat(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeToOthers(inside, name, info)
-		if info, err := inside.Lstat(name); err != nil || info.Mode() != expected {
-			t.Errorf("%s: %v %v; expected %v", name, info.Mode(), err, expected)
-		}
+	seen, started := 0, time.Now()
+	walk := &folderWalk{see: func(*os.Root, string, string, fs.FileInfo) bool { seen++; return true }}
+	walk.inside(inside, "")
+	if seen != syscall.PathMax/(len(name)+1)+1 || walk.failure != errTooDeep || time.Since(started) > time.Second {
+		t.Errorf("%d folders of %d seen in %s: %v", seen, levels, time.Since(started), walk.failure)
+	}
+	pretendRootProcess(t, func(rootRequest) rootMessage { return rootMessage{} })
+	started = time.Now()
+	if err := removeTree(folder); err == nil || !strings.HasSuffix(err.Error(), "sudo rm -rf "+folder) || time.Since(started) > time.Second {
+		t.Errorf("deleted in %s: %v", time.Since(started), err)
 	}
 }
 
@@ -293,6 +313,45 @@ func TestNumbersOfFolders(t *testing.T) {
 	}
 	if numbers := numbersOfFolders(""); len(numbers) != 0 {
 		t.Errorf("without a sites directory: %v", numbers)
+	}
+}
+
+// The numbers of the accounts and the groups of the system are taken, that of no one isn't.
+func TestNumberTaken(t *testing.T) {
+	for number, taken := range map[uint32]bool{0: true, ownNumber(): true, highestSiteNumber - 1: false} {
+		if numberTaken("passwd", number) != taken {
+			t.Errorf("the account %d: expected taken %v", number, taken)
+		}
+	}
+	if !numberTaken("group", 0) || numberTaken("group", highestSiteNumber-1) {
+		t.Error("the groups")
+	}
+}
+
+// The panel says why a preprocessor that is in a folder closed to Turbo can't be used.
+func TestPreprocessorThatTurboCantReach(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reaches everything")
+	}
+	initForTest(t)
+	base := startServer(t)
+	token := login(t, base)
+	folder := t.TempDir() + "/closed"
+	os.Mkdir(folder, 0700)
+	os.WriteFile(folder+"/program", nil, 0755)
+	add := func(program string) string {
+		t.Helper()
+		_, body, _ := post(base, "/admin:inside:addPreprocessor?"+url.Values{"s": {"localhost"}, "d": {""}, "a": {"x"}, "b": {program}, "c": {"Admin"}}.Encode(), token)
+		return body
+	}
+	os.Chmod(folder, 0)
+	t.Cleanup(func() { os.Chmod(folder, 0700) })
+	if got := add(folder + "/program"); !strings.Contains(got, "Preprocessor not found. The user that Turbo runs as can't look at it") {
+		t.Errorf("in a closed folder: %q", got)
+	}
+	os.Chmod(folder, 0700)
+	if got := add(folder + "/missing"); !strings.Contains(got, "Preprocessor not found") || strings.Contains(got, "can't look at it") {
+		t.Errorf("one that isn't there: %q", got)
 	}
 }
 

@@ -27,7 +27,9 @@ package server
 // The accounts of the users of the sites (a.turbo.main.root.users.go), on Linux.
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -53,6 +55,13 @@ type siteUsersSystem struct {
 	first, last uint32
 	onlyNumbers string        // Why the users don't have an account in the system; "" if they have it
 	sites       func() string // The sites directory, once there is one
+
+	// What freeNumber found before, guarded by accounts: the numbers that accounts of the system have, and the
+	// numbersOfFolders of a directory, with until when they are of use
+	ofSystem     map[uint32]bool
+	folders      map[uint32]bool
+	foldersOf    string
+	foldersUntil time.Time
 }
 
 func (account siteUser) systemUser() systemUser {
@@ -102,6 +111,7 @@ func openSiteUsers(web systemUser) (*siteUsers, error) {
 	}
 	users := &siteUsers{data: data, inside: inside, lock: lock, web: web, made: map[string]bool{}}
 	users.first, users.last = accountNumbers()
+	users.ofSystem = map[uint32]bool{}
 	if err == nil {
 		err = users.read()
 	}
@@ -172,30 +182,49 @@ func (users *siteUsers) newAccount(_ string, name string) (siteUser, error) {
 
 // freeNumber is the first number that no user of the list and no account of the system has. Callers hold accounts.
 func (users *siteUsers) freeNumber() (uint32, error) {
-	taken := map[uint32]bool{}
-	if users.sites != nil {
-		taken = numbersOfFolders(users.sites())
-	}
-	taken[users.web.uid], taken[users.web.gid] = true, true
+	taken := map[uint32]bool{users.web.uid: true, users.web.gid: true}
 	users.mutex.Lock()
 	for _, account := range users.list.Users {
 		taken[account.ID] = true
 	}
 	users.mutex.Unlock()
+	if users.sites != nil { // Not looked at for each site when many of them get their users
+		if dir := users.sites(); dir != users.foldersOf || time.Now().After(users.foldersUntil) {
+			users.folders, users.foldersOf, users.foldersUntil = numbersOfFolders(dir), dir, time.Now().Add(10*time.Second)
+		}
+	}
 	for number := users.first; number <= users.last; number++ {
-		text := strconv.FormatUint(uint64(number), 10)
-		if taken[number] {
+		if taken[number] || users.folders[number] || users.ofSystem[number] {
 			continue
 		}
-		if _, err := user.LookupId(text); err == nil {
-			continue
+		if !numberTaken("passwd", number) && !numberTaken("group", number) {
+			return number, nil
 		}
-		if _, err := user.LookupGroupId(text); err == nil {
-			continue
-		}
-		return number, nil
+		users.ofSystem[number] = true
 	}
 	return 0, errors.New("there is no free number for the user of the site")
+}
+
+// numberTaken says whether an account ("passwd") or a group ("group") of the system has a number. Those that aren't in
+// the files of /etc, as the ones of LDAP, are only known by getent.
+func numberTaken(database string, number uint32) bool {
+	text := strconv.FormatUint(uint64(number), 10)
+	_, err := user.LookupId(text)
+	if database == "group" {
+		_, err = user.LookupGroupId(text)
+	}
+	if err == nil {
+		return true
+	}
+	tool, err := systemTool("getent")
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // Of a server that may not answer
+	defer cancel()
+	command := exec.CommandContext(ctx, tool, database, text) // #nosec G204 -- a program of the system, with a number
+	command.Env = []string{"LC_ALL=C"}
+	return command.Run() == nil
 }
 
 // numbersOfFolders are those of the owner and the group of each @ of the sites directory dir, of its domains and of
@@ -269,7 +298,7 @@ func (users *siteUsers) makeAccount(site string, entry *siteUser) error {
 		return err
 	}
 	// Just made, or of the number that the user had before the list was lost
-	changeOwner(folder, entry.systemUser(), func(uint32) bool { return true }, nil, nil, nil)
+	changeOwner(folder, entry.systemUser(), func(uint32) bool { return true }, nil, nil)
 	return folder.Lchown(".", int(entry.ID), int(entry.ID))
 }
 
@@ -336,11 +365,7 @@ func (users *siteUsers) turbos() func(uint32) bool {
 	return func(number uint32) bool {
 		is, found := known[number]
 		if !found {
-			is = number >= users.first && number <= users.last
-			if is {
-				_, err := user.LookupId(strconv.FormatUint(uint64(number), 10))
-				is = err != nil
-			}
+			is = number >= users.first && number <= users.last && !numberTaken("passwd", number)
 			known[number] = is
 		}
 		return is
@@ -365,33 +390,48 @@ func runSystemTool(input string, name string, arguments ...string) error {
 // ---------------------------------------------------------------- With the account of a site
 
 // siteAccountTask does something that only concerns the user of a site, with its own account, so that it can't reach
-// anything else: the root process starts this program with it. It returns its exit code.
+// anything else: the root process starts this program for it (accountTask). It returns its exit code.
 func siteAccountTask(arguments []string) int {
-	own := os.Geteuid()
-	if len(arguments) != 3 || arguments[1] != strconv.Itoa(own) || own != os.Getuid() || !siteNumber(uint32(own)) { // #nosec G115 -- the number of a user
-		slog.Error("The argument " + siteAccountArgument + " is only for Turbo itself")
+	numberIn := func(argument string) int {
+		if number, err := strconv.ParseUint(argument, 10, 32); err == nil && siteNumber(uint32(number)) {
+			return int(number)
+		}
+		return 0
+	}
+	if own := os.Geteuid(); len(arguments) == 3 && own == os.Getuid() {
+		task, number, with := arguments[0], numberIn(arguments[1]), arguments[2]
+		switch free := numberIn(with); {
+		case task == "end" && own == 0 && number != 0 && free != 0:
+			return endAll(number, free)
+		case (task == "clean" || task == "empty") && own != 0 && own == number:
+			limit := time.Now().Add(-temporariesAge)
+			if task == "empty" {
+				limit = time.Now().Add(time.Hour)
+			}
+			if inside, err := os.OpenRoot(with); err == nil { // Its home folder. With the account of the site: no more than it can do
+				cleanHome(inside, limit)
+				_ = inside.Close()
+			}
+			return 0
+		}
+	}
+	slog.Error("The argument " + siteAccountArgument + " is only for Turbo itself")
+	return 1
+}
+
+// endAll ends everything that the user with a number runs, also what left its group, and not this process. A program can
+// end those whose real or saved number is its real or effective one: this one has that of the user only as the effective
+// one, and the others are free, so that nothing of what it ends can end it.
+func endAll(number int, free int) int {
+	if err := syscall.Setresuid(free, number, free); err != nil {
+		fmt.Fprintln(os.Stderr, "what the user runs can't be ended:", err)
 		return 1
 	}
-	task, home := arguments[0], arguments[2]
-	switch task {
-	case "end": // Everything that the user runs, also what left its group. Not this process.
-		for range 3 {
-			if err := syscall.Kill(-1, syscall.SIGKILL); err != nil { // Nothing is left
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+	for range 3 {
+		if err := syscall.Kill(-1, syscall.SIGKILL); err != nil { // Nothing is left
+			break
 		}
-	case "clean", "empty":
-		limit := time.Now().Add(-temporariesAge)
-		if task == "empty" {
-			limit = time.Now().Add(time.Hour)
-		}
-		if inside, err := os.OpenRoot(home); err == nil { // With the account of the site: no more than it can do
-			cleanHome(inside, limit)
-			_ = inside.Close()
-		}
-	default:
-		return 1
+		time.Sleep(10 * time.Millisecond)
 	}
 	return 0
 }

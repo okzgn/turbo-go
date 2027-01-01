@@ -165,6 +165,10 @@ func (sid securityID) ofAccount() bool {
 	return false
 }
 
+// ofApp says whether it is that of an app of the store, or of something that apps can do: they also need their user to
+// have the right.
+func (sid securityID) ofApp() bool { return sid.valid() && sid.authority() == 15 }
+
 // withNumber is the account of the same machine that has another number.
 func (sid securityID) withNumber(number uint32) securityID {
 	if len(sid) < 12 {
@@ -451,6 +455,9 @@ func setHandleAccess(handle syscall.Handle, list accessList) error {
 	descriptor := list.security()
 	// #nosec G103 -- SetKernelObjectSecurity takes the descriptor by address
 	if ok, _, err := procSetKernelObjectSecurity.Call(uintptr(handle), what, uintptr(unsafe.Pointer(&descriptor[0]))); ok == 0 {
+		if errors.Is(err, syscall.ERROR_OPERATION_ABORTED) { // unlessHeldUp
+			return errors.New("a program has it open and doesn't let go of it")
+		}
 		return err
 	}
 	return nil
@@ -461,6 +468,7 @@ func setHandleAccess(handle syscall.Handle, list accessList) error {
 const (
 	fileOpenReparsePoint  = 0x00200000 // FILE_OPEN_REPARSE_POINT: a link itself, and not what it leads to
 	fileOpenForBackup     = 0x00004000 // FILE_OPEN_FOR_BACKUP_INTENT: with the privileges of an administrator, whatever its permissions are
+	fileWithoutWaiting    = 0x00000100 // FILE_COMPLETE_IF_OPLOCKED: who has it open may ask to be waited for, and never end
 	fileSynchronous       = 0x00000020 // FILE_SYNCHRONOUS_IO_NONALERT
 	objectIgnoreCase      = 0x40       // OBJ_CASE_INSENSITIVE
 	objectWithoutLinks    = 0x1000     // OBJ_DONT_REPARSE: a link on the way is an error
@@ -519,7 +527,7 @@ func ntOpenInside(folder syscall.Handle, path string, access uint32, disposition
 	open := func() uint32 {
 		// #nosec G103 -- NtCreateFile takes its arguments by address
 		result, _, _ := procNtCreateFile.Call(uintptr(unsafe.Pointer(&handle)), uintptr(access|accessSynchronize|fileReadAttributes), uintptr(unsafe.Pointer(&object)), uintptr(unsafe.Pointer(&status)),
-			0, 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|4 /* FILE_SHARE_DELETE */, disposition, fileOpenReparsePoint|fileOpenForBackup|fileSynchronous, 0, 0)
+			0, 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|4 /* FILE_SHARE_DELETE */, disposition, fileOpenReparsePoint|fileOpenForBackup|fileWithoutWaiting|fileSynchronous, 0, 0)
 		return uint32(result)
 	}
 	result := open()
@@ -569,15 +577,24 @@ func lookAtHandle(handle syscall.Handle) (openedFile, error) {
 
 // openFolderPath opens a folder by its path, following the links that it has.
 func openFolderPath(path string, access uint32) (syscall.Handle, error) {
+	return openFolderWith(path, access, 0)
+}
+
+// openFolderItself is openFolderPath for a folder that isn't a link: one is an error.
+func openFolderItself(path string, access uint32) (syscall.Handle, error) {
+	return openFolderWith(path, access, syscall.FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+func openFolderWith(path string, access uint32, flags uint32) (syscall.Handle, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return syscall.InvalidHandle, err
 	}
-	handle, err := syscall.CreateFile(name, access|fileReadAttributes, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|4, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	handle, err := syscall.CreateFile(name, access|fileReadAttributes, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|4, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_BACKUP_SEMANTICS|flags, 0)
 	if err != nil {
 		return syscall.InvalidHandle, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
-	if opened, err := lookAtHandle(handle); err != nil || !opened.folder {
+	if opened, err := lookAtHandle(handle); err != nil || !opened.folder || opened.link {
 		_ = syscall.CloseHandle(handle)
 		return syscall.InvalidHandle, &fs.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
 	}
@@ -615,8 +632,9 @@ type accessWalk struct {
 	shallow bool
 	// own are other entries that something of the folder is to have, by its path from it, with "/".
 	own func(path string, folder bool) []accessEntry
-	// whole is the list of something that doesn't take that of its folder, above, and whether it has one.
-	whole func(path string, folder bool, above accessList) (accessList, bool)
+	// whole is the list of something that doesn't take that of its folder, above, instead of the one that it has, now, and
+	// whether it has one.
+	whole func(path string, folder bool, above accessList, now accessList) (accessList, bool)
 	// owner is who something belongs to from now on, by its path and by who it belongs to; "" leaves it.
 	owner func(path string, now securityID) securityID
 
@@ -664,7 +682,7 @@ func (walk *accessWalk) one(folder syscall.Handle, above accessList, prefix stri
 	var wanted accessList
 	isWhole, isFolder := false, opened.folder && !opened.link
 	if walk.whole != nil {
-		wanted, isWhole = walk.whole(path, isFolder, above)
+		wanted, isWhole = walk.whole(path, isFolder, above, now)
 	}
 	if !isWhole {
 		var own []accessEntry

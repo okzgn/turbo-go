@@ -65,8 +65,8 @@ const passwordAdvice = ". The account can be used on this machine with it, as ru
 
 func sameName(a string, b string) bool { return strings.EqualFold(a, b) }
 
-// setSiteAccess has a site with its user and its permissions.
-func setSiteAccess(dir string, site string, writable string) (access siteAccess, err error) {
+// setSiteAccess has a site with its user and its permissions, which are always set here.
+func setSiteAccess(dir string, site string, writable string, _ bool) (access siteAccess, err error) {
 	public := dir + site + "/" + publicDirName
 	if through := sharedPublicFolder(dir, site); through != "" {
 		slog.Warn("The @ of two sites is the same folder, or one is inside the other: they have the same user", "site", site, "the user is that of", through)
@@ -180,13 +180,14 @@ func sitesDirWithoutUsers(dir string) string {
 // removeTree is os.RemoveAll for a folder that may have something that the user of a site closed to the others.
 func removeTree(folder string) error {
 	folder = strings.TrimSuffix(folder, "/")
-	err := os.RemoveAll(folder)
+	remove := func() error { return unlessScriptsHoldUp(heldUpLimit, func() error { return os.RemoveAll(folder) }) }
+	err := remove()
 	if err == nil || !sitesHaveUsers() {
 		return err
 	}
 	for try := 1; ; try++ {
 		_, takeErr := rootProcess.ask(rootRequest{Do: "take", Folder: folder})
-		if err = os.RemoveAll(folder); err == nil {
+		if err = remove(); err == nil {
 			return nil
 		}
 		if try == 3 || takeErr != nil {

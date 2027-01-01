@@ -7,6 +7,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -18,6 +19,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -25,17 +27,71 @@ import (
 	"turbo/customNetHttp"
 )
 
-// testRootPair is a web process and a root process that talk to each other, both in the test's.
-func testRootPair(t *testing.T) (*rootConnection, *rootServer) {
+// testRootPair is a web process and a root process that talk to each other, both in the test's. ready has the root
+// process as the test needs it, before it answers.
+func testRootPair(t *testing.T, ready ...func(server *rootServer)) (*rootConnection, *rootServer) {
 	t.Helper()
 	ofRoot, ofWeb := testChannels(t)
 	t.Cleanup(func() { ofRoot.Close(); ofWeb.Close() })
 	server := &rootServer{channel: ofRoot, runs: map[uint64]*rootRun{}}
+	for _, set := range ready {
+		set(server)
+	}
 	go server.serve()
 	web := newRootConnection(ofWeb)
 	web.stops.sendTo(make(chan os.Signal, 5)) // Without it, the end of the connection would end the tests, with a 0
 	go web.read()
 	return web, server
+}
+
+// pretendRootProcess has the sites have users, with a root process that only answers what answer says. Until the test
+// ends, the permissions that the sites have are forgotten.
+func pretendRootProcess(t *testing.T, answer func(request rootRequest) rootMessage) {
+	t.Helper()
+	ofRoot, ofWeb := testChannels(t)
+	web, done := newRootConnection(ofWeb), make(chan struct{})
+	web.stops.sendTo(make(chan os.Signal, 5))
+	go web.read()
+	var answering sync.Mutex
+	go func() {
+		defer close(done)
+		for {
+			message, files, err := ofRoot.receive()
+			var request rootRequest
+			if closeAll(files...); err != nil || json.Unmarshal(message, &request) != nil {
+				return
+			}
+			go func() {
+				given := answer(request)
+				given.ID = request.ID
+				encoded, _ := json.Marshal(given)
+				answering.Lock()
+				defer answering.Unlock()
+				_ = ofRoot.send(encoded, nil)
+			}()
+		}
+	}()
+	rootBefore, stateBefore := rootProcess, isolationInUse.Load()
+	rootProcess = web
+	isolationInUse.Store(&isolationState{scripts: true})
+	t.Cleanup(func() {
+		eventually(3*time.Second, func() bool { // What is still asking for something
+			siteAccesses.Lock()
+			defer siteAccesses.Unlock()
+			for _, access := range siteAccesses.sites {
+				if access.setting {
+					return false
+				}
+			}
+			siteAccesses.sites = map[string]*siteAccess{}
+			return true
+		})
+		rootProcess = rootBefore
+		isolationInUse.Store(stateBefore)
+		_ = ofRoot.Close()
+		_ = ofWeb.Close()
+		<-done
+	})
 }
 
 // wholeFolder is the beginning of a whole path.
@@ -48,13 +104,14 @@ func TestRootRequests(t *testing.T) {
 		`{"id":1,"do":"end","site":"a.test","address":":22"}`: false, `{"id":1,"do":"end","site":"a.test"}{"id":2,"do":"end","site":"a.test"}`: false,
 		`{"id":-1,"do":"end","site":"a.test"}`: false, `[]`: false, `{"id":1,"do":"shell","site":"a.test"}`: false,
 		`{"id":1,"do":"dir","dir":"{srv}/"}`: true, `{"id":1,"do":"dir","dir":"srv"}`: false, `{"id":1,"do":"dir"}`: false,
-		`{"id":1,"do":"user","site":"a.test"}`: true, `{"id":1,"do":"user","site":"#.a.test/shop"}`: true, `{"id":1,"do":"end","site":"localhost"}`: true,
+		`{"id":1,"do":"user","site":"a.test"}`: true, `{"id":1,"do":"user","site":"#.a.test/shop"}`: true, `{"id":1,"do":"end","site":"localhost"}`: true, `{"id":1,"do":"stop","site":"a.test/shop"}`: true, `{"id":1,"do":"stop"}`: false,
 		`{"id":1,"do":"user","site":"a.test","number":0}`: false, `{"id":1,"do":"run","site":""}`: false, `{"id":1,"do":"run","site":"a.test/"}`: false,
 		`{"id":1,"do":"run","site":"a/b/c"}`: false, `{"id":1,"do":"run","site":"../etc"}`: false, `{"id":1,"do":"run","site":"a.test/.."}`: false,
 		`{"id":1,"do":"run","site":"a.test/@"}`: false, `{"id":1,"do":"run","site":"A.test"}`: false, `{"id":1,"do":"run","site":"a\\nroot:x:0"}`: false, `{"id":1,"do":"run","site":"a:b"}`: false,
 		`{"id":1,"do":"give","site":"a.test","folder":"{srv}/a.test/@","writable":["uploads","/"]}`: true, `{"id":1,"do":"give","site":"a.test","folder":"{srv}/a.test/@"}`: true,
 		`{"id":1,"do":"give","site":"a.test","folder":"{srv}/a.test/@","writable":["../b.test/@"]}`: false, `{"id":1,"do":"give","site":"a.test","folder":"{srv}/a.test/@","writable":["/etc"]}`: false,
 		`{"id":1,"do":"give","site":"a.test","folder":"a.test/@"}`: false, `{"id":1,"do":"take","folder":"{srv}/a.test"}`: true, `{"id":1,"do":"take"}`: false,
+		`{"id":1,"do":"user","site":"turbo.dev"}`: false, `{"id":1,"do":"run","site":"turbo.panel/x"}`: false, `{"id":1,"do":"end","site":"a.test/privkey.pem"}`: false, `{"id":1,"do":"user","site":"a.test."}`: false, `{"id":1,"do":"user","site":"a.test/shop."}`: false,
 		`{"id":1,"do":"kill","run":4}`: true, `{"id":1,"do":"release","run":4}`: true, `{"id":1,"do":"kill"}`: false, `{"id":1,"do":"kill","run":-4}`: false,
 	} {
 		message = strings.ReplaceAll(message, "{srv}", wholeFolder)
@@ -78,7 +135,7 @@ func FuzzRootRequest(f *testing.F) {
 		for _, folder := range request.Writable {
 			wrong = wrong || request.Do == "give" && (strings.Contains("/"+folder+"/", "/../") || len(folder) > 1 && folder[0] == '/')
 		}
-		if known := " open dir user rename password give take run kill release end whose certbot certbot-stop "; wrong || !strings.Contains(known, " "+request.Do+" ") {
+		if known := " open dir user rename password give take run kill release stop end whose certbot certbot-stop "; wrong || !strings.Contains(known, " "+request.Do+" ") {
 			t.Errorf("%q is taken as %+v", message, request)
 		}
 	})
@@ -201,8 +258,7 @@ func TestWebProcessArgumentByHand(t *testing.T) {
 
 // A root process without users for the sites says why, and does nothing for them.
 func TestRootProcessWithoutUsers(t *testing.T) {
-	web, server := testRootPair(t)
-	server.withoutUsers = "the reason"
+	web, _ := testRootPair(t, func(server *rootServer) { server.withoutUsers = "the reason" })
 	if problem := web.useDir(t.TempDir()); !strings.Contains(problem, "the reason") {
 		t.Errorf("the sites directory: %q", problem)
 	}
@@ -215,6 +271,8 @@ func TestRootProcessWithoutUsers(t *testing.T) {
 	if process, err := web.run("a.test", customNetHttp.TurboProgram{Path: "/bin/true", Args: []string{"true"}}); err == nil || process != nil {
 		t.Errorf("a program runs: %v %v", process, err)
 	}
+	web.mutex.Lock()
+	defer web.mutex.Unlock()
 	if len(web.programs) != 0 || len(web.waiting) != 0 {
 		t.Errorf("%d programs and %d answers are still waited for", len(web.programs), len(web.waiting))
 	}

@@ -237,8 +237,14 @@ func (mode *dxMode) take(key dxPoolKey, begin scriptStarter, ctx context.Context
 		return nil, false, errDXStartDeferred
 	}
 	// A start that its request gave up on counts until it ends: the workers of a program slow to start would go beyond
-	// the slots (CGP) otherwise.
-	if int64(pool.busy) >= cgiProcessLimit() {
+	// the slots (CGP) otherwise. Those of every user count.
+	busy := 0
+	for other, pool := range mode.pools {
+		if other.program == key.program {
+			busy += pool.busy
+		}
+	}
+	if int64(busy) >= cgiProcessLimit() {
 		mode.mutex.Unlock()
 		return nil, false, errDXStartsFull
 	}

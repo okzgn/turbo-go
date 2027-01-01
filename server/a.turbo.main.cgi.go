@@ -1176,11 +1176,12 @@ var cgiTempVariables = []string{"TMPDIR", "TEMP", "TMP"}
 // Content-Length that isn't one or is given twice, which would leave a client or a proxy unable to tell where the
 // response ends. It also drops the values with control characters. vary is added to the CGI's Vary: set before the CGI
 // runs, it would win over it, as the site's headers do. hostPages says that the CGI host writes the answer, whose error
-// pages (500 and 504) are Turbo's.
+// pages (500 and 504) are Turbo's; last, that the connection ends with the answer.
 type cgiResponseWriter struct {
 	customNetHttp.ResponseWriter
 	vary      []string
 	hostPages bool
+	last      bool
 }
 
 // cgiHopByHopHeaders are the headers about the connection, which a CGI can't set.
@@ -1218,6 +1219,9 @@ func (w cgiResponseWriter) WriteHeader(code int) {
 		}
 	}
 	addVary(header, w.vary)
+	if w.last {
+		header.Set("Connection", "close")
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 

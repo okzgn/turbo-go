@@ -85,8 +85,8 @@ func publicPermissions(writable string) fs.FileMode {
 	return 0o750
 }
 
-// setSiteAccess has a site with its user and its permissions.
-func setSiteAccess(dir string, site string, writable string) (access siteAccess, err error) {
+// setSiteAccess has a site with its user and its permissions, which it sets again, though they seem right, if again.
+func setSiteAccess(dir string, site string, writable string, again bool) (access siteAccess, err error) {
 	public := dir + site + "/" + publicDirName
 	if through := sharedPublicFolder(dir, site); through != "" {
 		slog.Warn("The @ of two sites is the same folder, or one is inside the other: they have the same user", "site", site, "the user is that of", through)
@@ -110,7 +110,7 @@ func setSiteAccess(dir string, site string, writable string) (access siteAccess,
 	if folder := closedAbove(public, access.account.systemUser()); folder != "" && !strings.HasPrefix(dir, putSlash(folder)) { // Those above dir, keepSitesClosed says
 		slog.Warn("The user of a site can't go through a folder that leads to its @: its scripts will fail. To let it: sudo chmod o+x "+folder, "site", site, "user", answer.User)
 	}
-	if access.right(public, info) && answer.Known && answer.Given == writable && writableGiven(public, writable) {
+	if !again && access.right(public, info) && answer.Known && answer.Given == writable && writableGiven(public, writable) {
 		return access, nil
 	}
 	return access, access.setPermissions(site, public, false)
@@ -150,7 +150,7 @@ func (access *siteAccess) setPermissions(site string, folder string, upload bool
 		}
 	}
 	for range maxAccessRounds {
-		usualPermissions(inside)
+		_ = usualPermissions(inside)
 		answer, err := rootProcess.ask(rootRequest{Do: "give", Site: site, Folder: folder, Writable: writable})
 		if err != nil {
 			return err
@@ -177,26 +177,24 @@ func (access *siteAccess) setPermissions(site string, folder string, upload bool
 }
 
 // usualPermissions gives what is Turbo's in a folder the permissions with which everyone who can enter the @ reads it,
-// and only its owner changes it.
-func usualPermissions(inside *os.Root) {
+// and only its owner changes it. It returns errTooDeep if it can't see it all.
+func usualPermissions(inside *os.Root) error {
 	own := ownNumber()
-	_ = fs.WalkDir(inside.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if path == "." || err != nil || !entry.IsDir() && !entry.Type().IsRegular() {
-			return nil
-		}
-		info, err := inside.Lstat(path)
-		if status, ok := sysStat(info); err != nil || !ok || status.Uid != own {
-			return nil
+	walk := &folderWalk{see: func(folder *os.Root, name string, _ string, info fs.FileInfo) bool {
+		if status, ok := sysStat(info); !ok || status.Uid != own || !info.IsDir() && !info.Mode().IsRegular() {
+			return true
 		}
 		wanted := fs.FileMode(0o644)
 		if info.IsDir() || info.Mode()&0o100 != 0 {
 			wanted = 0o755
 		}
 		if info.Mode()&^fs.ModeDir != wanted {
-			_ = inside.Chmod(path, wanted) // Before a folder is listed: without permission to read it, it couldn't be
+			_ = folder.Chmod(name, wanted) // Before a folder is listed: without permission to read it, it couldn't be
 		}
-		return nil
-	})
+		return true
+	}}
+	walk.inside(inside, "")
+	return walk.failure
 }
 
 // writableGiven says whether the folders of a "D" that are there are no longer Turbo's: one may have been made by hand.
@@ -244,8 +242,11 @@ func removeTree(folder string) error {
 		_ = os.Chmod(folder, 0o700) // #nosec G302 -- a folder: only its owner enters
 		_, takeErr := rootProcess.ask(rootRequest{Do: "take", Folder: folder})
 		if inside, err := os.OpenRoot(folder); err == nil {
-			usualPermissions(inside)
+			err = usualPermissions(inside)
 			_ = inside.Close()
+			if errors.Is(err, errTooDeep) { // Only a script makes them, to leave Turbo busy
+				return errors.New(err.Error() + ". To delete it: sudo rm -rf " + folder)
+			}
 		}
 		err := os.RemoveAll(folder)
 		if err == nil {
@@ -342,6 +343,8 @@ func closeSecrets(dir string) {
 		switch name := entry.Name(); {
 		case name == certificatesDirName || name == panelCertDirName:
 			closeOwn(dir+name, 0o700)
+		case privateKey(entry):
+			closeOwn(dir+name, 0o600)
 		case !entry.IsDir() && strings.HasPrefix(name, "turbo."):
 			permissions := fs.FileMode(0o600)
 			if info, err := entry.Info(); err == nil {
@@ -354,12 +357,18 @@ func closeSecrets(dir string) {
 	}
 }
 
+// privateKey says whether a file is a private key by its name: also one that someone keeps with another number, as
+// Certbot does (privkey1.pem), or with something after it (privkey.pem.old).
+func privateKey(entry fs.DirEntry) bool {
+	return strings.HasPrefix(entry.Name(), strings.TrimSuffix(keyFileName, ".pem")) && entry.Type().IsRegular()
+}
+
 // closeKeys closes the private keys of a folder, and of the folders in it down to depth.
 func closeKeys(folder string, depth int) {
 	entries, _ := os.ReadDir(folder)
 	for _, entry := range entries {
 		switch name := entry.Name(); {
-		case strings.HasPrefix(name, keyFileName) && entry.Type().IsRegular():
+		case privateKey(entry):
 			closeOwn(folder+"/"+name, 0o600)
 		case depth > 0 && entry.IsDir() && !siteFolderEntry(name):
 			closeKeys(folder+"/"+name, depth-1)

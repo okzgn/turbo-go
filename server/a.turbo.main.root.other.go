@@ -51,6 +51,8 @@ func isolationProblem() (reason string, account string) {
 	return reason, "the user that started Turbo"
 }
 
+func sitesHaveUsers() bool { return false }
+
 func siteScripts(string, string) (start scriptStarter, account string, ready bool) {
 	return nil, "", true
 }
@@ -69,7 +71,8 @@ func resetSiteAccess(string) {}
 
 func permissionsOfUpload(string, string, string) {}
 
-func endSiteScripts(string) {}
+func stopSiteScripts(string) {}
+func endSiteScripts(string)  {}
 
 func removeTree(folder string) error { return os.RemoveAll(folder) }
 

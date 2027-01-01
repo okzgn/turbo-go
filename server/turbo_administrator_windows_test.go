@@ -876,6 +876,13 @@ func TestAdministratorAccounts(t *testing.T) {
 		expect("a.test/shop", other+"-2", "a.test/shop")
 		expect("alone.test/shop", ofAlone, "alone.test/shop")
 	}
+	locked := false // As anyone can have an account, with wrong passwords, if the system does it
+	for try := 0; try < 20 && !locked; try++ {
+		locked = errors.Is(logon(ofAlone, "not-the-password", 3), syscall.Errno(errorLockedOut))
+	}
+	t.Log("locked by wrong passwords:", locked)
+	server.reopenUsers(t)
+	expect("alone.test/shop", ofAlone, "alone.test/shop")
 	if err := renameAccount(ofAlone, "tb-r"+suffix); err != nil {
 		t.Fatal(err)
 	}

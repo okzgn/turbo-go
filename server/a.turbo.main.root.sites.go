@@ -81,6 +81,15 @@ func publicFolderRequested(dir string, site string, folder string) bool {
 
 var errNotPublicFolder = errors.New("it isn't the @ of the site, or an upload of it")
 
+// workFolder reports whether path is of what Turbo leaves next to the folders of a site while it works, and then deletes
+// (cleanInterruptedWork): all that "take" opens. On Windows, the sites directory may have this program.
+func workFolder(path string) bool {
+	name := path[strings.LastIndexByte(filepath.ToSlash(path), '/')+1:]
+	return strings.HasPrefix(name, publicDirName+uploadFolderMark) || strings.HasPrefix(name, publicDirName+previousFolderMark) || strings.HasPrefix(name, deletedFolderMark)
+}
+
+var errNotWorkFolder = errors.New("it isn't something that Turbo deletes")
+
 // leftAlone counts what an operation left as it was, as it couldn't be changed or is someone else's, with one of
 // them.
 type leftAlone struct {
@@ -233,20 +242,35 @@ func (server *rootServer) endRuns() {
 	}
 }
 
-// endSite ends what a deleted site, with its subdomains, has running, and leaves their users without a password and with
-// their home folders empty. A subdomain without a user of its own leaves the workers: they are those of its site too.
+// stopSite ends what a site that is going to be deleted, with its subdomains, has running: on Windows, its folder can't
+// be moved meanwhile. A subdomain without a user of its own leaves the workers: they are those of its site too.
+func (server *rootServer) stopSite(site string) error {
+	if err := server.usable(); err != nil {
+		return err
+	}
+	return server.stopUsers(server.usersUnder(site))
+}
+
+// endSite is stopSite for a site that was deleted: it also leaves its users without a password and with their home
+// folders empty.
 func (server *rootServer) endSite(site string) error {
 	if err := server.usable(); err != nil {
 		return err
 	}
+	return server.endUsers(server.usersUnder(site))
+}
+
+// usersUnder are the users of a site and of its subdomains, by the site of each, and which programs of others are
+// theirs too.
+func (server *rootServer) usersUnder(site string) (users map[string]siteUser, also func(*rootRun) bool) {
 	ofSite := func(other string) bool { return other == site || strings.HasPrefix(other, site+"/") }
-	users := map[string]siteUser{}
+	users = map[string]siteUser{}
 	for other, account := range server.users.all() {
 		if ofSite(other) {
 			users[other] = account
 		}
 	}
-	return server.endUsers(users, func(started *rootRun) bool { return ofSite(started.site) && !started.worker })
+	return users, func(started *rootRun) bool { return ofSite(started.site) && !started.worker }
 }
 
 // renameUser is siteUsers.rename in the sites directory. The user that a subdomain no longer has, as it uses that of
@@ -269,14 +293,28 @@ func (server *rootServer) renameUser(site string, name string) error {
 
 // endUsers takes away the passwords of some users, ends what they have running, and the programs that also says, and
 // empties their home folders. The keys of users are their sites.
-func (server *rootServer) endUsers(users map[string]siteUser, also func(*rootRun) bool) error {
-	numbers := map[uint32]bool{}
-	var failure error
-	for site, account := range users {
-		numbers[account.ID] = true
+func (server *rootServer) endUsers(users map[string]siteUser, also func(*rootRun) bool) (failure error) {
+	for site := range users {
 		if err := server.users.takePassword(site); err != nil {
 			failure = err
 		}
+	}
+	if err := server.stopUsers(users, also); err != nil {
+		failure = err
+	}
+	for site, account := range users {
+		if err := server.accountTask(account, site, "empty"); err != nil {
+			failure = err
+		}
+	}
+	return failure
+}
+
+// stopUsers ends what some users have running, and the programs that also says.
+func (server *rootServer) stopUsers(users map[string]siteUser, also func(*rootRun) bool) (failure error) {
+	numbers := map[uint32]bool{}
+	for _, account := range users {
+		numbers[account.ID] = true
 	}
 	server.runsMutex.Lock()
 	var ending []*rootRun
@@ -295,11 +333,9 @@ func (server *rootServer) endUsers(users map[string]siteUser, also func(*rootRun
 			return errors.New("some of its programs don't end")
 		}
 	}
-	for other, account := range users {
-		for _, task := range []string{"end", "empty"} {
-			if err := server.accountTask(account, other, task); err != nil {
-				failure = err
-			}
+	for site, account := range users {
+		if err := server.accountTask(account, site, "end"); err != nil {
+			failure = err
 		}
 	}
 	return failure

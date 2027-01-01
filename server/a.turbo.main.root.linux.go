@@ -44,6 +44,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"turbo/customNetHttp"
 )
 
 const (
@@ -246,8 +248,8 @@ func onlyRootWrites(path string) bool {
 	return err == nil && ok && status.Uid == 0 && info.Mode().Perm()&0o022 == 0
 }
 
-// startWebProcess starts this program again with an account, without other groups. It is in a process group of its own:
-// the Ctrl+C of a terminal reaches only the root process, which passes it on once.
+// startWebProcess starts this program again with an account, without other groups, and apart from the terminal, if there
+// is one: its Ctrl+C reaches only the root process, which passes it on once.
 func startWebProcess(account systemUser, environment []string) (*exec.Cmd, rootChannel, error) {
 	ends, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -261,7 +263,8 @@ func startWebProcess(account systemUser, environment []string) (*exec.Cmd, rootC
 	}
 	// Through ownProgram: the same program, also if its file was replaced or is in a folder that the account can't enter
 	web := &exec.Cmd{Path: ownProgram, Args: []string{os.Args[0], webProcessArgument}, Env: environment, Stdout: os.Stdout, Stderr: os.Stderr, ExtraFiles: []*os.File{theirs}}
-	web.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: account.uid, Gid: account.gid}}
+	web.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: account.uid, Gid: account.gid}}
+	customNetHttp.TurboApart(web.SysProcAttr)
 	if err := web.Start(); err != nil {
 		_ = connection.Close()
 		return nil, nil, err
@@ -564,34 +567,35 @@ func webAccount(dir string) (systemUser, error) {
 // It follows no links, doesn't leave the folder, and leaves out the files that also have a name elsewhere. turbo.dev
 // stays with root, as it changes the panel. It returns how many things couldn't be given.
 func giveFolder(inside *os.Root, account systemUser) (left int, failure error) {
-	give := func(path string, info fs.FileInfo, err error) {
-		if status, ok := sysStat(info); err == nil && ok && status.Uid == 0 {
-			if status.Nlink > 1 && !info.IsDir() {
-				err = errors.New(path + " has several hard links")
-			} else {
-				err = inside.Lchown(path, int(account.uid), int(account.gid))
-			}
+	give := func(folder *os.Root, name string, path string, info fs.FileInfo) {
+		status, ok := sysStat(info)
+		if !ok || status.Uid != 0 {
+			return
+		}
+		err := errors.New(path + " has several hard links")
+		if status.Nlink == 1 || info.IsDir() {
+			err = folder.Lchown(name, int(account.uid), int(account.gid))
 		}
 		if err != nil {
 			left, failure = left+1, err
 		}
 	}
-	_ = fs.WalkDir(inside.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		switch {
-		case path == ".":
-			return err
-		case path == devGUIDirName || path == "lost+found":
-			return fs.SkipDir
-		case err != nil: // A folder that can't be listed, seen before
-			left, failure = left+1, err
-			return nil
+	walk := &folderWalk{see: func(folder *os.Root, name string, path string, info fs.FileInfo) bool {
+		if path == devGUIDirName || path == "lost+found" {
+			return false
 		}
-		info, err := entry.Info()
-		give(path, info, err)
-		return nil
-	})
-	info, err := inside.Stat(".")
-	give(".", info, err)
+		give(folder, name, path, info)
+		return true
+	}}
+	walk.inside(inside, "")
+	if walk.failure != nil {
+		left, failure = left+walk.unseen, walk.failure
+	}
+	if info, err := inside.Stat("."); err != nil {
+		left, failure = left+1, err
+	} else {
+		give(inside, ".", ".", info)
+	}
 	return left, failure
 }
 
@@ -646,22 +650,13 @@ func lookupAccount(name string) (account systemUser, found bool, err error) {
 	return systemUser{name: name, uid: uint32(uid), gid: uint32(gid)}, true, nil
 }
 
-// numberedAccount is a number that no account has, the last one of a range that systems give to no one. Where numbers
-// end at 65535, as in some containers, of another range.
+// numberedAccount is a number that no account has, the last one of those of accountNumbers.
 func numberedAccount() (systemUser, error) {
-	first, last := uint64(65536), uint64(99999)
-	if mapped, err := os.ReadFile("/proc/self/uid_map"); err == nil && lastMappedID(string(mapped)) < last {
-		first, last = 50000, 59999
-	}
+	first, last := accountNumbers()
 	for number := last; number >= first; number-- {
-		text := strconv.FormatUint(number, 10)
-		if _, err := user.LookupId(text); err == nil {
-			continue
+		if !numberTaken("passwd", number) && !numberTaken("group", number) {
+			return systemUser{name: strconv.FormatUint(uint64(number), 10), uid: number, gid: number}, nil
 		}
-		if _, err := user.LookupGroupId(text); err == nil {
-			continue
-		}
-		return systemUser{name: text, uid: uint32(number), gid: uint32(number)}, nil // #nosec G115 -- at most 99999
 	}
 	return systemUser{}, errors.New("there is no free number for the user of the web process")
 }

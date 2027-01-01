@@ -94,6 +94,9 @@ func (server *rootServer) dirProblem(dir string) string {
 	if server.users == nil {
 		return "The sites can't have users: " + server.withoutUsers
 	}
+	if onNetwork(dir) { // Opening it would show an account of an administrator to another machine
+		return "The sites can't have users: " + sitesOnNetwork
+	}
 	err := server.takeDir(dir)
 	switch {
 	case errors.Is(err, errWithoutLists):
@@ -122,7 +125,7 @@ func (server *rootServer) takeDir(dir string) error {
 		folder.list, err = handleAccess(handle)
 	}
 	if err == nil {
-		err = server.dirAllowed(folder, sameDir(dir, server.startDir))
+		err = server.dirAllowed(folder, sameDir(folder.path, server.startDir))
 	}
 	if err != nil {
 		_ = syscall.CloseHandle(handle)
@@ -271,40 +274,71 @@ func writableEntries(id securityID) []accessEntry {
 	return []accessEntry{allow(id, accessModify&^accessDelete, 0), allow(id, accessModify, allBelow|onlyBelow)}
 }
 
-// readOnlyList is that of what Turbo has in the sites directory and its account can't change: this program, and the
-// folder with which someone changes the panel.
-func readOnlyList(above accessList, web securityID, folder bool) accessList {
+// programOnDisk is the path of this program as the disk has it, with "/". A variable for the tests.
+var programOnDisk = sync.OnceValue(func() string {
+	program, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if file, err := os.Open(program); err == nil { // #nosec G304 -- this same program
+		defer file.Close()
+		if path, err := finalPath(syscall.Handle(file.Fd())); err == nil {
+			return path
+		}
+	}
+	return filepath.ToSlash(program)
+})
+
+// ofTurbo says whether something of the sites directory is Turbo's own, that the web process's account can only read:
+// the folder with which someone changes the panel, this program, and the folders that it is in, which Windows lets
+// rename while it runs.
+func (sites *sitesFolder) ofTurbo(path string, folder bool) bool {
+	whole, program := sites.path+path, programOnDisk()
+	if !folder {
+		return sameName(whole, program)
+	}
+	return sameName(path, devGUIDirName) || len(program) > len(whole) && program[len(whole)] == '/' && sameName(program[:len(whole)], whole)
+}
+
+// readOnlyList is the list of what is Turbo's own (ofTurbo), which now has another: who has it by name stays, as in
+// closedList, and so does who can only read it, as with readOrder.
+func (server *rootServer) readOnlyList(above accessList, now accessList, folder bool) accessList {
 	list := accessList{protected: true}
 	for _, entry := range above.below(folder) {
-		if entry.flags &^= inherited; entry.who == web {
-			continue
+		if entry.flags &^= inherited; entry.who != server.web.id {
+			list.entries = append(list.entries, entry)
 		}
-		list.entries = append(list.entries, entry)
+	}
+	for _, entry := range now.ofItsOwn() {
+		byName, reads := entry.who.ofAccount() && !server.ofSites(entry.who), entry.kind == entryAllow && entry.mask&^accessRead == 0
+		if entry.who != server.web.id && (byName || reads) && !slices.Contains(list.entries, entry) {
+			list.entries = append(list.entries, entry)
+		}
 	}
 	flags := byte(0)
 	if folder {
 		flags = allBelow
 	}
-	list.entries = inOrder(append(list.entries, allow(web, accessRead, flags)))
+	list.entries = inOrder(append(list.entries, allow(server.web.id, accessRead, flags)))
 	return list
 }
 
 // sitesWalk gives what the sites directory has the permissions that it inherits, without those of each site: what has
 // entries of its own keeps them.
 func (server *rootServer) sitesWalk(sites *sitesFolder) *accessWalk {
-	program, _ := os.Executable()
-	program = filepath.ToSlash(program)
-	return &accessWalk{keep: true, whole: func(path string, folder bool, above accessList) (accessList, bool) {
-		if folder && sameName(path, devGUIDirName) || !folder && sameName(sites.path+path, program) {
-			return readOnlyList(above, server.web.id, folder), true
+	return &accessWalk{keep: true, whole: func(path string, folder bool, above accessList, now accessList) (accessList, bool) {
+		if !sites.ofTurbo(path, folder) {
+			return accessList{}, false
 		}
-		return accessList{}, false
+		return server.readOnlyList(above, now, folder), true
 	}}
 }
 
 // reviewFolder looks at the permissions of the sites directory and of what is directly in it, which someone may have
 // moved from elsewhere, and sets those that aren't right. Callers hold folderMutex.
-func (server *rootServer) reviewFolder() error {
+func (server *rootServer) reviewFolder() error { return unlessHeldUp(heldUpLimit, server.setFolder) }
+
+func (server *rootServer) setFolder() error {
 	folder := server.folder
 	now, err := handleAccess(folder.handle)
 	if err != nil {
@@ -385,6 +419,10 @@ func (server *rootServer) openOnTheWay(folder *sitesFolder, folders []string, us
 	}
 	for i, name := range folders {
 		path := strings.Join(folders[:i+1], "/")
+		if folder.ofTurbo(path, true) {
+			closeAll()
+			return opened, nil, errors.New("the folder " + path + " has this program, or the panel: a site can't be in it")
+		}
 		handle, err := openInside(opened.handle, name, accessReadControl|accessWriteList|accessWriteOwner|fileListFolder)
 		if err != nil {
 			closeAll()
@@ -516,8 +554,7 @@ func (server *rootServer) keepNotEmpty(public syscall.Handle, above accessList, 
 	}
 }
 
-// give sets the permissions of an @, or of the upload that is to replace it. Until the rest is right, nobody but Turbo
-// can enter it: that the @ has those of its user says that the rest does.
+// give sets the permissions of an @, or of the upload that is to replace it.
 func (server *rootServer) give(request rootRequest) (answer rootMessage, err error) {
 	account, _, err := server.userOf(request.Site)
 	if err != nil {
@@ -526,7 +563,16 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 	if !publicFolderRequested(server.dir.Get(), request.Site, request.Folder) {
 		return answer, errNotPublicFolder
 	}
-	user := server.users.idOf(account)
+	err = unlessHeldUp(heldUpLimit, func() (err error) {
+		answer, err = server.givePublic(request, server.users.idOf(account))
+		return err
+	})
+	return answer, err
+}
+
+// givePublic is give, for the user of the site. Until the rest is right, nobody but Turbo can enter the @: that it has
+// the permissions of its user says that the rest does.
+func (server *rootServer) givePublic(request rootRequest, user securityID) (answer rootMessage, err error) {
 	folder, path, err := server.insideDir(request.Folder)
 	if err != nil {
 		return answer, err
@@ -597,7 +643,7 @@ func (server *rootServer) publicWalk(user securityID, writable []string) *access
 	}
 	ofSites := map[securityID]bool{}
 	return &accessWalk{
-		whole: func(path string, folder bool, above accessList) (accessList, bool) {
+		whole: func(path string, folder bool, above accessList, _ accessList) (accessList, bool) {
 			if !whole || !sameName(path, keptFileName) {
 				return accessList{}, false
 			}
@@ -652,8 +698,10 @@ func (server *rootServer) take(path string) error {
 		}
 		return []accessEntry{allow(server.web.id, accessModify|accessDeleteBelow, 0)} // Also what can't be looked at, or has several hard links
 	}
-	walk.one(parent, above, "", name)
-	return nil
+	return unlessHeldUp(heldUpLimit, func() error {
+		walk.one(parent, above, "", name)
+		return nil
+	})
 }
 
 // ---------------------------------------------------------------- Programs
@@ -724,6 +772,9 @@ func (server *rootServer) startWith(_ siteUser, owner string, program customNetH
 	path := program.Path
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(program.Dir, path)
+	}
+	if onNetwork(path) || program.Dir != "" && onNetwork(program.Dir) { // Looking for it would show an account of an administrator to another machine
+		return nil, errors.New("the user of the site, " + session.user.name + ", has no access to the network, where " + path + " or its folder is")
 	}
 	if path, err = exec.LookPath(path); err != nil { // As exec: also without its extension
 		return nil, err
@@ -1169,12 +1220,10 @@ func readyDataFolder(data string) error {
 	if err := syscall.CreateDirectory(name, attributes); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	if info, err := os.Lstat(data); err != nil {
-		return err
-	} else if !info.IsDir() {
+	handle, err := openFolderItself(filepath.FromSlash(data), accessReadControl|accessWriteList)
+	if errors.Is(err, syscall.ENOTDIR) {
 		return errors.New("it is a link, or not a folder")
 	}
-	handle, err := openFolderPath(filepath.FromSlash(data), accessReadControl|accessWriteList)
 	if err != nil {
 		return withoutPath(err)
 	}
@@ -1230,12 +1279,13 @@ func readyFolder(path string, own ...accessEntry) error {
 	if !now.protected && !now.open && slices.Equal(now.entries, wanted.entries) {
 		return nil
 	}
-	if err := setHandleAccess(folder, wanted); err != nil {
-		return err
-	}
-	walk := &accessWalk{}
-	walk.inside(folder, wanted, "")
-	return nil
+	return unlessHeldUp(heldUpLimit, func() error {
+		if err := setHandleAccess(folder, wanted); err != nil {
+			return err
+		}
+		(&accessWalk{}).inside(folder, wanted, "")
+		return nil
+	})
 }
 
 // readyHome is readyFolder for the home folder of an account.

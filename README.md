@@ -54,9 +54,9 @@ Started with `sudo`, Turbo keeps a small process as root, and answers the reques
 
 For another system, add `GOOS` (`linux`, `windows`, `darwin`) and `GOARCH` (`amd64`, `arm64`) to the build.
 
-On Windows, open a console with "Run as administrator", go to the folder of the sites and start `turbo.exe` from there. The ports need no rights, but the firewall needs an inbound rule for them. If you open it from the Explorer, Turbo uses the folder of the program if it has a `turbo.config`, and `C:\ProgramData\Turbo\sites` if not. For an `.exe` with an icon, make a `.syso` file from `turbo.windows.manifest` and `turbo.icon.png` with [`rsrc`](https://github.com/akavel/rsrc) and put it in the place of `turbo_windows_<GOARCH>.syso`, which only has the manifest, before building.
+On Windows, open a console with "Run as administrator", go to the folder of the sites and start `turbo.exe` from there. Keep the program where only administrators can change it, such as `C:\Program Files\Turbo`: the log warns if others can. The ports need no rights, but the firewall needs an inbound rule for them. If you open it from the Explorer, Turbo uses the folder of the program if it has a `turbo.config`, and `C:\ProgramData\Turbo\sites` if not. For an `.exe` with an icon, make a `.syso` file from `turbo.windows.manifest` and `turbo.icon.png` with [`rsrc`](https://github.com/akavel/rsrc) and put it in the place of `turbo_windows_<GOARCH>.syso`, which only has the manifest, before building.
 
-The first line that Turbo writes says its version, its commit and its Go: `level=INFO msg=Starting server="OKZGN Turbo" version=v2.6 commit=<hash> go=go1.27.5`. A binary built from the source says `version=development`.
+The first line that Turbo writes says its version, its commit and its Go: `level=INFO msg=Starting server="OKZGN Turbo" version=v2.7.0 commit=<hash> go=go1.27.5`. A binary built from the source says `version=development`.
 
 ### As a systemd Service (Linux)
 [`deploy/turbo.service`](./deploy/turbo.service) is a reference unit, with its installation explained in its comments. Turbo starts as root with only six capabilities, answers the requests as the unprivileged user `turbo`, which it makes, and has a private `/tmp`, no access to other homes or devices, and its messages in the journal (`journalctl -u turbo`).
@@ -144,7 +144,7 @@ On Linux as root, and on Windows as administrator, Turbo gives each site a syste
 - **To use the account out of Turbo** (`su`, `runas`), give it a password in **User password**. On Linux it can then sign in over SSH too, if the server takes passwords: `DenyUsers tb-*` in `sshd_config` prevents it.
 - **Files copied by hand** on Linux: `sudo chown -R turbo:turbo <sites directory>`, or the user that owns it. Turbo sets the permissions of each site again within 30 s or, if a script is asked for before, at once: that one gets 503.
 - **The programs of the scripts** (`php-cgi`, `dx-lua`) must be in folders that every user can go through. If one isn't, the panel or the log says which, and the order that solves it.
-- **Without privileges,** on macOS, or on a disk without permissions (FAT, some network folders), sites have no users: the scripts answer 500, and the log and the panel say why. `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` runs them with the user that started Turbo, which can change `turbo.config` and every site: only for a machine of yours alone. On macOS as root they never run.
+- **Without privileges,** on macOS, or on a disk without permissions (FAT, some network folders; on Windows, all of them), sites have no users: the scripts answer 500, and the log and the panel say why. `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` runs them with the user that started Turbo, which can change `turbo.config` and every site: only for a machine of yours alone. On macOS as root they never run.
 - **It doesn't limit** the network, the memory, the processor or the disk that a script uses, and `/tmp` is shared: what a script leaves there open to all, the others can read.
 
 ## Scripts

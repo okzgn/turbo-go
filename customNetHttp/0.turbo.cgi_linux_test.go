@@ -5,12 +5,15 @@ package customNetHttp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // processState is the state of pid in /proc ("Z" for a zombie), or "" if it is gone.
@@ -63,5 +66,40 @@ func TestS14_LeaderKeptUntilGroupCannotBeKilled(t *testing.T) {
 	}
 	if err := process.group.signal(pid); !errors.Is(err, os.ErrProcessDone) {
 		t.Errorf("killing a released group: %v; expected nothing sent", err)
+	}
+}
+
+// What Turbo starts can't reach the terminal from which Turbo was started.
+func TestTurboApartFromTheTerminal(t *testing.T) {
+	const helper = "TURBO_TERMINAL_HELPER"
+	if os.Getenv(helper) != "" { // As Turbo: whether it has a terminal, and what a program that it starts finds
+		found, err := TurboCombinedOutput(exec.CommandContext(context.Background(), "/bin/sh", "-c", "(: </dev/tty) 2>/dev/null && echo reached || echo apart"))
+		fmt.Printf("%v %s%v", turboTerminal(), found, err)
+		os.Exit(0)
+	}
+	terminal, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Skip("there are no terminals here:", err)
+	}
+	defer terminal.Close()
+	var unlocked, number int32
+	for request, value := range map[uintptr]*int32{syscall.TIOCSPTLCK: &unlocked, syscall.TIOCGPTN: &number} {
+		if _, _, code := syscall.Syscall(syscall.SYS_IOCTL, terminal.Fd(), request, uintptr(unsafe.Pointer(value))); code != 0 {
+			t.Fatal(code)
+		}
+	}
+	screen, err := os.OpenFile("/dev/pts/"+strconv.Itoa(int(number)), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer screen.Close()
+	for _, from := range []bool{true, false} {
+		command := exec.Command(os.Args[0], "-test.run=^TestTurboApartFromTheTerminal$")
+		command.Env = append(os.Environ(), helper+"=1")
+		command.Stdin = screen
+		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: from}
+		if output, err := command.CombinedOutput(); err != nil || string(output) != fmt.Sprintf("%v apart\n<nil>", from) {
+			t.Errorf("started from a terminal %v: %q %v", from, output, err)
+		}
 	}
 }

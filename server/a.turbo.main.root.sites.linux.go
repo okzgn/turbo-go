@@ -90,40 +90,75 @@ func keepsOwners(dir string, number uint32) bool {
 
 // ---------------------------------------------------------------- Owners
 
+// errTooDeep is why part of a folder isn't seen: no program opens a path that long, and each level has a descriptor open.
+var errTooDeep = errors.New("it has folders inside others too deep")
+
+// folderWalk goes through what a folder has, which a script may be changing meanwhile. Each folder is opened from the
+// one above, without following links: going to each thing by its path takes longer the deeper it is, and fs.WalkDir
+// leaves out the folders whose names aren't UTF-8.
+type folderWalk struct {
+	// see is told each thing by the open folder that has it, its name there and its path from the first one, a folder
+	// before what it has inside. It says whether that is to be seen too.
+	see     func(folder *os.Root, name string, path string, info fs.FileInfo) bool
+	unseen  int   // Folders that couldn't be seen
+	failure error // Why, one of them: errTooDeep, if any is
+}
+
+// inside goes through a folder, whose path from the first one is path, "" or ended in "/".
+func (walk *folderWalk) inside(folder *os.Root, path string) {
+	names, err := namesIn(folder)
+	walk.failed(err)
+	for _, name := range names {
+		info, err := folder.Lstat(name)
+		if err != nil || !walk.see(folder, name, path+name, info) || !info.IsDir() {
+			continue
+		}
+		if len(path)+len(name) >= syscall.PathMax {
+			walk.failed(errTooDeep)
+			continue
+		}
+		inside, err := openWithoutLinks(folder, name)
+		walk.failed(err)
+		if err == nil {
+			walk.inside(inside, path+name+"/")
+			_ = inside.Close()
+		}
+	}
+}
+
+func (walk *folderWalk) failed(err error) {
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if walk.unseen++; walk.failure != errTooDeep {
+		walk.failure = err
+	}
+}
+
 // changeOwner gives to an account what a folder has of those whose numbers whose accepts, but not the folder itself nor
-// what skip says, with what it has. It doesn't leave the folder nor follow links, and goes on if something disappears:
-// who has a folder in it may be changing it meanwhile. A folder is given before it is listed: once it isn't of who had
-// it, nothing else can appear in it. With left, a file that also has a name elsewhere isn't given: it may be a copy
-// that someone keeps. then, if not nil, is told what was given.
-func changeOwner(inside *os.Root, to systemUser, whose func(uint32) bool, skip func(path string) bool, left *leftAlone, then func(path string, info fs.FileInfo)) (changed int) {
-	_ = fs.WalkDir(inside.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if path == "." || err != nil {
-			return nil
-		}
+// what skip says, with what it has. It goes on if something disappears. A folder is given before it is listed: once it
+// isn't of who had it, nothing else can appear in it. With left, a file that also has a name elsewhere isn't given: it
+// may be a copy that someone keeps.
+func changeOwner(inside *os.Root, to systemUser, whose func(uint32) bool, skip func(path string) bool, left *leftAlone) (changed int) {
+	walk := &folderWalk{see: func(folder *os.Root, name string, path string, info fs.FileInfo) bool {
 		if skip != nil && skip(path) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+			return false
 		}
-		info, err := inside.Lstat(path)
 		status, ok := sysStat(info)
 		switch {
-		case err != nil || !ok || status.Uid == to.uid && status.Gid == to.gid:
+		case !ok || status.Uid == to.uid && status.Gid == to.gid:
 		case !whose(status.Uid):
 			left.add(path)
 		case left != nil && status.Nlink > 1 && !info.IsDir():
 			left.add(path + " (it has several hard links)")
-		case inside.Lchown(path, int(to.uid), int(to.gid)) == nil:
+		case folder.Lchown(name, int(to.uid), int(to.gid)) == nil:
 			changed++
-			if then != nil {
-				then(path, info)
-			}
 		default:
 			left.add(path)
 		}
-		return nil
-	})
+		return true
+	}}
+	walk.inside(inside, "")
 	return changed
 }
 
@@ -171,26 +206,6 @@ func (server *rootServer) openFolder(folder string) (*os.Root, error) {
 	return inside, nil
 }
 
-// takeBack gives the web process's account what a folder has of the users of the sites, but for what is in the folders
-// of writable.
-func (server *rootServer) takeBack(inside *os.Root, writable []string) (changed int) {
-	return changeOwner(inside, server.web, server.users.turbos(), func(path string) bool { return inFolders(path, writable) }, nil,
-		func(path string, info fs.FileInfo) { closeToOthers(inside, path, info) })
-}
-
-// closeToOthers takes from what is taken back what lets everyone write it: a script, which is now one of everyone, may
-// have set it so to keep writing there.
-func closeToOthers(inside *os.Root, path string, info fs.FileInfo) {
-	if info.Mode()&fs.ModeSymlink != 0 || info.Mode().Perm()&0o002 == 0 {
-		return
-	}
-	mode := info.Mode().Perm() &^ 0o002 // A file doesn't get back what changes who runs it, which Lchown took away
-	if info.IsDir() {
-		mode |= info.Mode() & (fs.ModeSetgid | fs.ModeSticky)
-	}
-	_ = inside.Chmod(path, mode)
-}
-
 // give sets the owners of an @, or of the upload that is to replace it: its group is the user of the site, who can
 // enter it, and the folders of writable are that user's. The group of the @ goes last: that it is right says that the
 // rest is.
@@ -211,12 +226,12 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 		return answer, err
 	}
 	defer inside.Close()
-	answer.Changed = server.takeBack(inside, request.Writable)
 	turbos, left := server.users.turbos(), &leftAlone{}
+	answer.Changed = changeOwner(inside, server.web, turbos, func(path string) bool { return inFolders(path, request.Writable) }, nil)
 	whose := func(number uint32) bool { return number == server.web.uid || turbos(number) }
 	for _, folder := range request.Writable {
 		if folder == "/" {
-			changeOwner(inside, account.systemUser(), whose, nil, left, nil)
+			changeOwner(inside, account.systemUser(), whose, nil, left)
 			continue
 		}
 		if slices.ContainsFunc(request.Writable, func(other string) bool { return other != folder && inFolders(folder, []string{other}) }) {
@@ -232,7 +247,7 @@ func (server *rootServer) give(request rootRequest) (answer rootMessage, err err
 		info, err := own.Stat(".")
 		if status, ok := sysStat(info); err == nil && ok && whose(status.Uid) {
 			err = own.Lchown(".", int(account.ID), int(account.ID))
-			changeOwner(own, account.systemUser(), whose, nil, left, nil)
+			changeOwner(own, account.systemUser(), whose, nil, left)
 		}
 		if err != nil {
 			left.add(folder + " (" + err.Error() + ")")
@@ -261,7 +276,7 @@ func (server *rootServer) take(folder string) error {
 		return err
 	}
 	defer inside.Close()
-	server.takeBack(inside, nil)
+	changeOwner(inside, server.web, server.users.turbos(), nil, nil)
 	return nil
 }
 
@@ -342,14 +357,26 @@ func (server *rootServer) startWith(account siteUser, _ string, program customNe
 	return customNetHttp.TurboStartProgram(program)
 }
 
-// accountTask runs siteAccountTask with the account of a site.
+// accountTask runs siteAccountTask with the account of a site. The one that ends what the site runs starts as root, and
+// gets a number that no one has: with that of the site, what it has to end could end it first.
 func (server *rootServer) accountTask(account siteUser, site string, task string) error {
+	number, with := account.ID, server.users.home(site)
+	if task == "end" {
+		server.users.accounts.Lock() // No user gets the number meanwhile; and another of these, with the same one, would end this one
+		defer server.users.accounts.Unlock()
+		free, err := server.users.freeNumber()
+		if err != nil {
+			return err
+		}
+		number, with = 0, strconv.FormatUint(uint64(free), 10)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, ownProgram, siteAccountArgument, task, strconv.FormatUint(uint64(account.ID), 10), server.users.home(site)) // #nosec G204 -- this same program
+	command := exec.CommandContext(ctx, ownProgram, siteAccountArgument, task, strconv.FormatUint(uint64(account.ID), 10), with) // #nosec G204 -- this same program
 	command.Args[0] = os.Args[0]
 	command.Env, command.Dir = []string{}, "/"
-	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: account.ID, Gid: account.ID}}
+	command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: number, Gid: account.ID}}
+	customNetHttp.TurboApart(command.SysProcAttr)
 	output, err := command.CombinedOutput()
 	if errors.Is(err, fs.ErrPermission) {
 		program, _ := os.Executable()

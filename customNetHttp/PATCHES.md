@@ -74,6 +74,7 @@ Most of their tests are in `server/turbo_patches_test.go`. "The template" is the
 | **P16** | A CGI whose body can't be read whole is killed before its input is closed, so that it doesn't take a part for all of it. | `a.server.cgi.host.go` |
 | **P17** | A CGI is started by the same function as the workers of `dx` (`TurboStartProgram`), the only one that runs scripts, or by the one that `Start` gives, as another process with the user of a site. | `a.server.cgi.host.go` |
 | **P18** | An answer given before the whole body is read also reaches a client that asked to close the connection (`Connection: close`, or HTTP/1.0). | `server.go`: `(*conn).serve` |
+| **P19** | What the backend of a proxy sends besides its answers isn't logged: Go writes a line, with what came, each time. | `transport.go`: `(*persistConn).readLoopPeekFailLocked` |
 
 ### Details that aren't obvious
 
@@ -87,7 +88,7 @@ Most of their tests are in `server/turbo_patches_test.go`. "The template" is the
 
 ### P12: the processes of a CGI
 
-Each CGI runs in a group of its own: a process group on Unix, a Job Object on Windows.
+Each CGI runs in a group of its own: a process group on Unix, which is also a session if Turbo was started from a terminal, and a Job Object on Windows.
 
 - When its time is over or its client leaves, the whole group is killed. A response that had started is cut, so that it doesn't look complete.
 - An error in its headers also kills the group: the 500 doesn't wait for the CGI.

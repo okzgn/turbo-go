@@ -2166,6 +2166,8 @@ var certbotProgram = "certbot"
 // Certbot started (a hook).
 func certbotCommand(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, certbotProgram, args...) // #nosec G204 -- fixed program; arguments checked by who asks for it (hostOk, parsePanelAccess, certbotEmailProblem, validCertbotAdapter)
+	// Others may change the folder where the administrator process started, and what Certbot loads from there
+	cmd.Dir = certificatesOfRoot
 	cmd.WaitDelay = certbotWaitDelay
 	cmd.Env = certbotEnvironment()
 	return cmd
@@ -2378,8 +2380,32 @@ func issueCertificate(timeoutCtx context.Context, job certbotJob) (chainPath str
 	return chainPath, keyPath, ""
 }
 
+// How long a script may hold up what Turbo does with something of its site (unlessHeldUp): to move it, as the global lock
+// may be held, and for the rest. Variables for the tests.
+var heldUpMoving, heldUpLimit = 300 * time.Millisecond, 2 * time.Second
+
+// unlessScriptsHoldUp is unlessHeldUp for what the web process does with the files of the sites. Without users for them,
+// their scripts can do all that Turbo does, and those files may be in a network folder, which takes its time.
+func unlessScriptsHoldUp(limit time.Duration, work func() error) error {
+	if !sitesHaveUsers() {
+		return work()
+	}
+	return unlessHeldUp(limit, work)
+}
+
+// notHeldUp returns what open, which opens or lists something of a site, does; an error, if a script holds it up.
+func notHeldUp[Opened any](open func() (Opened, error)) (opened Opened, err error) {
+	err = unlessScriptsHoldUp(heldUpLimit, func() (err error) {
+		opened, err = open()
+		return err
+	})
+	return opened, err
+}
+
 // Variable for the tests
-var renameFile = os.Rename
+var renameFile = func(from string, to string) error {
+	return unlessScriptsHoldUp(heldUpMoving, func() error { return os.Rename(from, to) })
+}
 
 // moveFile moves a file, or copies it whole (0600) and removes the original where a rename can't: the site's folder may
 // be in another volume than Certbot's. The error is the copy's, as that of the rename may be only this.

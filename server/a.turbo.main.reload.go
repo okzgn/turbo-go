@@ -196,7 +196,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		refreshLogFiles(baseDir)
 	}
 
-	dirEntries, err := os.ReadDir(baseDir)
+	dirEntries, err := readFolder(baseDir)
 	if err != nil {
 		return &sitesDirError{dir: baseDir, err: err}
 	}
@@ -783,7 +783,7 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, known map[diskSite]
 		if !rootReadable && !known[diskSite{wildcardName, ""}] {
 			continue
 		}
-		subdirEntries, err := os.ReadDir(baseDir + entryName)
+		subdirEntries, err := readFolder(baseDir + entryName)
 		if err != nil {
 			continue
 		}
@@ -817,7 +817,9 @@ func scanDiskSites(baseDir string, dirEntries []os.DirEntry, known map[diskSite]
 // publicFolderReadable reports whether the public folder (@) of folder can be listed, reading a single entry: it runs
 // for every site every 30 s.
 func publicFolderReadable(folder string) bool {
-	public, err := os.Open(folder + "/" + publicDirName) // #nosec G304 -- the public folder of a site folder of the sites directory
+	public, err := notHeldUp(func() (*os.File, error) {
+		return os.Open(folder + "/" + publicDirName) // #nosec G304 -- the public folder of a site folder of the sites directory
+	})
 	if err != nil {
 		return false
 	}

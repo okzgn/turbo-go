@@ -446,6 +446,52 @@ func TestDXBodiesAndMethodsAsACGI(t *testing.T) {
 	}
 }
 
+// The starts of a program that nobody waits for any more count together for every system user: each site has its own.
+func TestDXStartsOfEveryUserAreBounded(t *testing.T) {
+	slow := dxVariant(t, "slowgreet-users")
+	setupDX(t, slow)
+	mode, slots := preprocessorModes["dx"].(*dxMode), cgiProcesses.Load()
+	cgiProcesses.Store(2)
+	t.Cleanup(func() { cgiProcesses.Store(slots) })
+	take := func(user string, program string, wait time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		key := dxPoolKey{user: user, program: program}
+		worker, _, err := mode.take(key, nil, ctx)
+		if err == nil {
+			mode.give(key, worker)
+		}
+		return err
+	}
+	for _, test := range []struct {
+		user, program string
+		wait          time.Duration
+		expected      error
+	}{
+		{"one", slow, 50 * time.Millisecond, context.DeadlineExceeded},
+		{"other", slow, 50 * time.Millisecond, context.DeadlineExceeded},
+		{"another", slow, 50 * time.Millisecond, errDXStartsFull},
+		{"another", toolPath("dxecho"), 10 * time.Second, nil},
+	} {
+		if err := take(test.user, test.program, test.wait); err != test.expected {
+			t.Errorf("a worker of %s for %s: %v; expected %v", filepath.Base(test.program), test.user, err, test.expected)
+		}
+	}
+	if !eventually(8*time.Second, func() bool { // The starts end, so that nothing of them reaches another test
+		mode.mutex.Lock()
+		defer mode.mutex.Unlock()
+		for _, pool := range mode.pools {
+			if pool.busy > 0 {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatal("the workers that started never greeted")
+	}
+	mode.idle(func(string) bool { return false })
+}
+
 // A worker never serves the scripts of two system users, though they use the same program: it could keep something of
 // the first. Those of a program that no preprocessor names go for every user.
 func TestDXWorkersOfTwoUsersAreApart(t *testing.T) {

@@ -1724,8 +1724,8 @@ type siteDeletion struct {
 // served as text.
 //
 // Windows doesn't move a folder while something of it is open. So nothing of the site is served from the start
-// (siteLeaving), and what was open is waited for without the locks (retryWhileHeld). If that isn't enough, nothing is
-// deleted and the site is served again.
+// (siteLeaving), its scripts are ended, and what else was open is waited for without the locks (retryWhileHeld). If that
+// isn't enough, nothing is deleted and the site is served again.
 func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) (deleted bool, message string, moved string) {
 	deletion := &siteDeletion{diskSite: diskSite{domain, subdomain}}
 	defer withGlobalLock(func() {
@@ -1740,6 +1740,7 @@ func (action *panelAction) deleteSiteFromPanel(domain string, subdomain string) 
 	if deletion.held == nil {
 		return deleted, message, moved
 	}
+	stopSiteScripts(strings.TrimSuffix(siteFolder(domain, subdomain), "/"))
 	action.retryWhileHeld(func(bool) (bool, time.Duration) {
 		deleted, message, moved = action.tryDeletion(deletion)
 		return deletion.held != nil, deletion.took
@@ -2235,7 +2236,8 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 		}
 	}
 	var writable string
-	withReadLock(func() { writable = settingsOf(joinedSite(subdomain, domain)).writable })
+	writableNow := func() string { return settingsOf(joinedSite(subdomain, domain)).writable }
+	withReadLock(func() { writable = writableNow() })
 	permissionsOfUpload(strings.TrimSuffix(siteFolder(domain, subdomain), "/"), stagingDir, writable)
 	if info, statErr := os.Stat(stagingDir); statErr == nil { // Those of the user of the site, where it has one
 		publicMode = info.Mode().Perm()
@@ -2244,7 +2246,7 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	beforeUploadSwap()
 	contentDir := siteDir + publicDirName
 	previousDir := contentDir + previousFolderMark + newSessionToken()[:16]
-	siteGone, leaving, dirChanged, sessionEnded, held := false, false, false, false, false
+	siteGone, leaving, dirChanged, sessionEnded, held, otherWritable := false, false, false, false, false, false
 	var waitsFor fs.FileInfo // The @ that is held
 	var took time.Duration   // How long the disk took to say so
 	var aside string
@@ -2278,6 +2280,7 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 				return
 			}
 			publicSwaps.Add(1) // Once it ends: a look of checkSites made meanwhile says nothing
+			otherWritable = writableNow() != writable
 		})
 	}
 	// On Windows, @ can't be moved while something of it is open. No request starts while the lock is held, so the
@@ -2316,6 +2319,9 @@ func (action *panelAction) hardUpload(domain string, subdomain string, baseDir s
 	if err != nil { // On Windows, for one, a file of @ that is open
 		slog.Error("hardUpload: can't replace the public directory", "directory", contentDir, "error", err)
 		return 400, "The public directory could not be replaced (open files?); nothing was changed"
+	}
+	if otherWritable { // Its "D" was changed meanwhile, and the permissions of the upload are for the one before
+		resetSiteAccess(strings.TrimSuffix(siteFolder(domain, subdomain), "/"))
 	}
 	if err = removeTree(previousDir); err != nil {
 		slog.Warn("hardUpload: can't delete the previous content", "directory", previousDir, "error", err)
@@ -2358,11 +2364,12 @@ func (action *panelAction) retryWhileHeld(try func(last bool) (held bool, took t
 type publicDirHeld struct{ error }
 
 // heldOpen reports whether err is how Windows refuses to move a folder while something of it is open: a file, or the
-// folder itself, by a process that works in it. Missing permissions give the same error. The other systems move it.
+// folder itself, by a process that works in it. Missing permissions give the same error, and what was held up another
+// one (unlessHeldUp). The other systems move it.
 func heldOpen(err error) bool {
-	const accessDenied, sharingViolation = syscall.Errno(5), syscall.Errno(32) // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+	const accessDenied, sharingViolation, aborted = syscall.Errno(5), syscall.Errno(32), syscall.Errno(995) // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_OPERATION_ABORTED
 	var code syscall.Errno
-	return runtime.GOOS == "windows" && errors.As(err, &code) && (code == accessDenied || code == sharingViolation)
+	return runtime.GOOS == "windows" && errors.As(err, &code) && (code == accessDenied || code == sharingViolation || code == aborted)
 }
 
 // swapPublicDir puts stagingDir, the folder of an upload, in the place of contentDir, the @ of its site, which goes to
@@ -2895,8 +2902,10 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 					if executable, problem := preprocessorCommand(request.Form["b"][0]); problem == "" {
 						look.stat(executable)
 						if looked := look.stats[executable]; looked.err != nil {
-							badReq(responseWriter, "Preprocessor not found")
-							return true
+							if !closedToTurbo(looked.err) { // That, the validator explains
+								badReq(responseWriter, "Preprocessor not found")
+								return true
+							}
 						} else if looked.info.IsDir() {
 							badReq(responseWriter, "Invalid preprocessor")
 							return true

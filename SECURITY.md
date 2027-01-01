@@ -7,7 +7,7 @@ Only the latest release gets security fixes. To upgrade, follow [CHANGELOG.md](C
 The first line that Turbo writes when it starts says which version you run (under systemd, `journalctl -u turbo | grep msg=Starting`):
 
 ```
-level=INFO msg=Starting server="OKZGN Turbo" version=v2.6 commit=<hash> go=go1.27.5
+level=INFO msg=Starting server="OKZGN Turbo" version=v2.7.0 commit=<hash> go=go1.27.5
 ```
 
 A binary built from the source says `version=development`.
@@ -22,7 +22,7 @@ These aren't: what a site and the subdomains with its user do to each other, and
 
 These are vulnerabilities: a visitor that makes Turbo ask for something to a host or a port that no proxy of the site names; one that gets through a proxy what a rewrite covers, or a path that isn't in its endpoint; one that makes the backend believe another IP in `X-Forwarded-For`; and a backend that gets the session of the panel.
 
-These aren't: what the backend does with the paths that it is given, and what can be done with its port when it is open to the network ([README](README.md#proxies)).
+These aren't: what the backend does with the paths that it is given, such as another name of its own for what a rewrite covers ([API](API_SPECIFICATION.md#proxies)), and what can be done with its port when it is open to the network ([README](README.md#proxies)).
 
 ## The workers of the mode dx
 

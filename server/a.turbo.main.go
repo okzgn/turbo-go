@@ -771,8 +771,8 @@ func httpServerStart(server *customNetHttp.Server) *customNetHttp.Server {
 func serverHandlerFn(overTLS bool) func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
 	return func(w customNetHttp.ResponseWriter, r *customNetHttp.Request) {
 		currentTimestamp := time.Now().Unix()
-		// A request in absolute form (GET http://host/x) is served as in origin form; Go took its host as r.Host. The
-		// target of a CONNECT (a host and a port) is refused below.
+		// A request in absolute form (GET http://host/x) is served as in origin form; Go took its host as r.Host. A
+		// CONNECT is refused below.
 		if r.RequestURI != "" && r.RequestURI[0] != '/' && r.URL.IsAbs() {
 			r.RequestURI = r.URL.RequestURI()
 		}
@@ -808,8 +808,9 @@ func serverHandlerFn(overTLS bool) func(w customNetHttp.ResponseWriter, r *custo
 			w.Header().Set("Content-Security-Policy", panelCSP)
 		}
 
-		// Such as x:@evil.com, which would change the URL after the host of a redirection.
-		if r.RequestURI == "" || r.RequestURI[0] != '/' {
+		// Such as x:@evil.com, which would change the URL after the host of a redirection. What follows a CONNECT, also with
+		// a path, is no body: a backend would get it as it is, and could take it for another request.
+		if r.Method == customNetHttp.MethodConnect || r.RequestURI == "" || r.RequestURI[0] != '/' {
 			reqMsg(w, 400)
 			return
 		}
@@ -1340,8 +1341,13 @@ func checkSites() (panelHosts map[string]string) {
 // publicSwaps counts the swaps of an @ by hardUpload, each made holding the global lock.
 var publicSwaps atomic.Int64
 
+// readFolder is os.ReadDir for the folder of a site, or the one of all of them.
+func readFolder(folder string) ([]os.DirEntry, error) {
+	return notHeldUp(func() ([]os.DirEntry, error) { return os.ReadDir(folder) })
+}
+
 // Variable for the tests.
-var siteDirRead = os.ReadDir
+var siteDirRead = readFolder
 
 // namesIgnoreCase is whether file names ignore case, as they do by default on Windows and macOS.
 var namesIgnoreCase = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
@@ -1798,7 +1804,7 @@ func (plan *servePlan) serve(responseWriter customNetHttp.ResponseWriter, reques
 	// Without the Vary of the rewrite's expression, a shared cache would keep for everyone an answer given before the
 	// file.
 	varyEarly := func() { addVary(responseWriter.Header(), plan.rewriteVary) }
-	contentRoot, err := os.OpenRoot(plan.root)
+	contentRoot, err := openContent(plan.root)
 	if err != nil { // The site is in use (contentUnreadable)
 		varyEarly()
 		contentUnreadable(responseWriter, plan.root, "/", err)
@@ -2135,7 +2141,7 @@ const notServedTypes = fs.ModeNamedPipe | fs.ModeSocket | fs.ModeDevice | fs.Mod
 // notServedTypes is as a name that isn't there. That is looked at once it is open, so that its path is walked only
 // once.
 func openSiteFile(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
-	file, err := root.OpenFile(name, siteOpenFlags, 0)
+	file, err := notHeldUp(func() (*os.File, error) { return root.OpenFile(name, siteOpenFlags, 0) })
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2148,6 +2154,11 @@ func openSiteFile(root *os.Root, name string) (*os.File, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	return file, info, nil
+}
+
+// openContent opens the @ of a site.
+func openContent(root string) (*os.Root, error) {
+	return notHeldUp(func() (*os.Root, error) { return os.OpenRoot(root) })
 }
 
 // contentMissing reports whether err, that of opening a name of a site, says that the site has no such content: nothing
@@ -2473,7 +2484,7 @@ func choose(overTLS bool, responseWriter customNetHttp.ResponseWriter, request *
 	}
 	var vary []string
 	rewriteResult, proxied := strings.CutPrefix(rewriteResult, "P")
-	if proxied && coveredSpelledOtherwise(pathWithoutQuery, matchedRewrite, site.siteDomain, site.siteSubdomain) {
+	if proxied && coveredSpelledOtherwise(pathWithoutQuery, matchedRewrite, request, site) {
 		reqMsg(responseWriter, 404)
 		return chosenPath{}, false
 	}
