@@ -229,8 +229,8 @@ func restartIfItFails(name string) {
 	if ok, _, _ := procQueryServiceConfig2.Call(service, failureActions, uintptr(unsafe.Pointer(&buffer[0])), uintptr(8*len(buffer)), uintptr(unsafe.Pointer(&needed))); ok == 0 || (*actions)(unsafe.Pointer(&buffer[0])).count > 0 {
 		return
 	}
-	list := []action{{restart, 5_000}, {restart, 30_000}, {restart, 60_000}} // Milliseconds. The last one is repeated
-	wanted := actions{reset: 24 * 60 * 60, count: uint32(len(list)), list: &list[0]}
+	list := []action{{restart, 5_000}, {restart, 30_000}, {restart, 60_000}}         // Milliseconds. The last one is repeated
+	wanted := actions{reset: 24 * 60 * 60, count: uint32(len(list)), list: &list[0]} // #nosec G115 -- three
 	too := uint32(1)
 	// #nosec G103 -- as above
 	ok, _, err := procChangeServiceConfig2.Call(service, failureActions, uintptr(unsafe.Pointer(&wanted)))

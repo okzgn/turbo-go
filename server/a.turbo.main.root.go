@@ -363,7 +363,7 @@ func (root *rootConnection) ask(request rootRequest, files ...*os.File) (rootMes
 
 // write sends a request, whole or not at all.
 func (root *rootConnection) write(request rootRequest, files []*os.File) error {
-	encoded, err := json.Marshal(request)
+	encoded, err := json.Marshal(request) // #nosec G117 -- by the channel between the two processes, which no one else reads
 	if err != nil {
 		return err
 	}

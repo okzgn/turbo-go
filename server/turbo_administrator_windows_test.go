@@ -218,6 +218,11 @@ func (system *administratorSystem) output(t *testing.T, site string, order ...st
 	return output
 }
 
+// ofWindows is the path of a program of Windows. Git has others with the same names, which the PATH may have first.
+func ofWindows(program string) string {
+	return filepath.Join(os.Getenv("SystemRoot"), "System32", program)
+}
+
 func (system *administratorSystem) act(t *testing.T, token string, action string) string {
 	t.Helper()
 	code, body, err := postWithin(30*time.Second, system.base, "/admin:inside:"+action, token)
@@ -322,7 +327,7 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 	dir := system.dir
 	names := map[string]string{}
 	for _, site := range []string{"a.test", "a.test/shop", "b.test", "old.test"} {
-		output := system.output(t, site, "whoami.exe")
+		output := system.output(t, site, ofWindows("whoami.exe"))
 		if _, names[site], _ = strings.Cut(strings.TrimSpace(output), `\`); !strings.HasPrefix(output, "<nil>") || !strings.HasPrefix(names[site], siteUserPrefix) || len(names[site]) > 20 {
 			t.Fatalf("%s runs as %q\n%s", site, output, system.out.String())
 		}
@@ -330,7 +335,7 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 	if names["a.test"] != names["a.test/shop"] || names["a.test"] == names["b.test"] || names["b.test"] == names["old.test"] || names["a.test"] == names["old.test"] {
 		t.Errorf("users: %v", names)
 	}
-	if rights := system.output(t, "a.test", "whoami.exe", "/priv"); strings.Count(rights, "Privilege ") != 1 || !strings.Contains(rights, "SeChangeNotifyPrivilege ") {
+	if rights := system.output(t, "a.test", ofWindows("whoami.exe"), "/priv"); strings.Count(rights, "Privilege ") != 1 || !strings.Contains(rights, "SeChangeNotifyPrivilege ") {
 		t.Errorf("the rights of a script:\n%s", rights)
 	}
 	web, root := system.webProcess(t), system.cmd.Process.Pid
@@ -384,7 +389,7 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 	}
 
 	// With the default password, whoever is in the machine signs in, but not a script
-	curl := []string{"curl.exe", "-s", "-H", "Host: localhost", "-F", "u=Turbo", "-F", "p=Admin", system.base + "/admin:"}
+	curl := []string{ofWindows("curl.exe"), "-s", "-H", "Host: localhost", "-F", "u=Turbo", "-F", "p=Admin", system.base + "/admin:"}
 	if output := system.output(t, "a.test", curl...); !strings.HasPrefix(output, "<nil>: ") || strings.HasPrefix(output, "<nil>: ok") {
 		t.Errorf("signing in from a script: %q", output)
 	}
@@ -394,7 +399,7 @@ func TestAdministratorSitesAreIsolated(t *testing.T) {
 	if err := logon(names["a.test"], "", 2); err == nil {
 		t.Error("the account of a site starts a session without a password")
 	}
-	if output := system.output(t, "a.test", "cscript.exe", "//?"); !strings.HasPrefix(output, "<nil>") { // It needs a desktop, as php-cgi does
+	if output := system.output(t, "a.test", ofWindows("cscript.exe"), "//?"); !strings.HasPrefix(output, "<nil>") { // It needs a desktop, as php-cgi does
 		t.Errorf("a program that needs a desktop: %q", output)
 	}
 	log := system.out.String()
@@ -481,7 +486,7 @@ func TestAdministratorPanel(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Errorf("%s: %v %s", order, err, output)
 	}
-	if output := system.output(t, "c.test", "whoami.exe"); !strings.Contains(output, siteUserPrefix) {
+	if output := system.output(t, "c.test", ofWindows("whoami.exe")); !strings.Contains(output, siteUserPrefix) {
 		t.Errorf("once it can run it: %q", output)
 	}
 
@@ -547,7 +552,7 @@ func TestAdministratorPanelUsers(t *testing.T) {
 	dir, token := system.dir, login(t, system.base)
 	who := func(site string) string {
 		t.Helper()
-		_, name, _ := strings.Cut(strings.TrimSpace(system.output(t, site, "whoami.exe")), `\`)
+		_, name, _ := strings.Cut(strings.TrimSpace(system.output(t, site, ofWindows("whoami.exe"))), `\`)
 		return name
 	}
 	startSleeping := func(site string, id securityID) {
@@ -1030,7 +1035,7 @@ func TestAdministratorService(t *testing.T) {
 				t.Fatalf("the service doesn't answer\n%s", events())
 			}
 		}
-		if output := system.output(t, "a.test", "whoami.exe"); !strings.Contains(output, siteUserPrefix) {
+		if output := system.output(t, "a.test", ofWindows("whoami.exe")); !strings.Contains(output, siteUserPrefix) {
 			t.Errorf("a script of the service: %q\n%s", output, events())
 		}
 	}

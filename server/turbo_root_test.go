@@ -375,6 +375,8 @@ func startInOwnSystem(t *testing.T, dir string, before string) (output string, c
 	script := `set -e; mount --make-rprivate /; cp -a /etc "$COPY/"; mount --bind "$COPY/etc" /etc; ` + before + `
 cd "$DIR"; "$TURBO" & turbo=$!
 for i in $(seq 100); do kill -0 $turbo 2>/dev/null || break; curl -s -o /dev/null http://127.0.0.1:987/ && break; sleep 0.1; done
+# Each site is given to its user in the background: until then, its scripts answer 503
+for i in $(seq 100); do [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: localhost' http://127.0.0.1:987/x.cgi)" = 503 ] || break; sleep 0.1; done
 ps -o user:32=,args= --ppid $turbo || true
 kill $turbo 2>/dev/null || true; wait $turbo`
 	cmd := exec.Command("unshare", "--mount", "bash", "-c", script)

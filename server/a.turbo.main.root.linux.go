@@ -441,7 +441,7 @@ func limitRootPrivileges() {
 		}
 		return
 	}
-	err := syscall.Exec(ownProgram, os.Args, os.Environ()) // #nosec G204 -- this same program
+	err := syscall.Exec(ownProgram, os.Args, os.Environ()) // #nosec G204 G702 -- this same program
 	slog.Error("Can't start again with fewer privileges: Turbo does not start", "error", err)
 	os.Exit(1)
 }

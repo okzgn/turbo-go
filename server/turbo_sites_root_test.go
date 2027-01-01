@@ -727,6 +727,23 @@ func TestSiteAccountTasks(t *testing.T) {
 	}
 }
 
+// forEveryone is a copy of a program that every user can run: go test makes its own in a folder that only root can enter.
+func forEveryone(t *testing.T, program string) string {
+	t.Helper()
+	content, err := os.ReadFile(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	copied := folder + "/" + filepath.Base(program)
+	if err := os.WriteFile(copied, content, 0755); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(folder, 0755)
+	os.Chmod(filepath.Dir(folder), 0755)
+	return copied
+}
+
 // A script that changes its folders for links to another site, while their owners are set, gets nothing of it.
 func TestLinksWhileGiving(t *testing.T) {
 	if inOwnSystem(t) {
@@ -742,7 +759,11 @@ func TestLinksWhileGiving(t *testing.T) {
 	uploads := dir + "a.test/@/uploads/"
 	makeOwned(uploads, int(account.ID), "", "one/", "one/folder/", "one/folder/file", "one/file", "two/", "two/folder/")
 	os.Lchown(uploads, int(account.ID), int(account.ID))
-	program, _ := os.Executable()
+	own, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := forEveryone(t, own)
 	var swapping []*exec.Cmd
 	for _, folder := range []string{"one", "two", "one/folder"} {
 		target := dir + "b.test/@"
@@ -782,14 +803,7 @@ func TestWorkersAndDirectoriesWithUsers(t *testing.T) {
 	if inOwnSystem(t) {
 		return
 	}
-	program, err := os.ReadFile(toolPath("dxecho"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker := t.TempDir() + "/dxecho"
-	os.WriteFile(worker, program, 0755)
-	os.Chmod(filepath.Dir(worker), 0755)
-	os.Chmod(filepath.Dir(filepath.Dir(worker)), 0755)
+	worker := forEveryone(t, toolPath("dxecho"))
 	dx := `"?":{"dx":"dx>` + worker + `"}`
 	system := startSites(t, `"a.test":{"":{`+dx+`,"!":{"D":""}},"shop":{`+dx+`}},"b.test":{"":{{sh},"!":{"D":"data"}}},"c.test":{"":{`+dx+`,"!":{"D":""}}}`,
 		map[string]string{"a.test/@/x.dx": "", "a.test/shop/@/x.dx": "", "b.test/@/data/file": "", "c.test/@/x.dx": ""})

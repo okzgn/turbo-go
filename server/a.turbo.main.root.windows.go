@@ -472,7 +472,7 @@ func (server *rootServer) startWebProcess(session *accountSession, dir string, v
 		}
 	}
 	if err == nil {
-		if result, _, callErr := procResumeThread.Call(uintptr(process.Thread)); uint32(result) == 0xffffffff {
+		if result, _, callErr := procResumeThread.Call(uintptr(process.Thread)); uint32(result) == 0xffffffff { // #nosec G115 -- a DWORD
 			err = callErr
 		}
 	}
@@ -544,11 +544,11 @@ func (server *rootServer) copyOfProgram() (string, error) {
 	sum := sha256.Sum256(content)
 	name := "turbo-" + hex.EncodeToString(sum[:8]) + ".exe"
 	path := folder + "/" + name
-	if there, err := os.ReadFile(path); err != nil || sha256.Sum256(there) != sum { // #nosec G304 -- in the data folder, which only administrators can change
-		if err := os.WriteFile(path+".new", content, 0o600); err != nil {
+	if there, err := os.ReadFile(path); err != nil || sha256.Sum256(there) != sum { // #nosec G304 G703 -- in the data folder, which only administrators can change
+		if err := os.WriteFile(path+".new", content, 0o600); err != nil { // #nosec G703 -- as above
 			return "", err
 		}
-		if err := os.Rename(path+".new", path); err != nil {
+		if err := os.Rename(path+".new", path); err != nil { // #nosec G703 -- as above
 			return "", err
 		}
 	}

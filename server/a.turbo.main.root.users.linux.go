@@ -85,7 +85,7 @@ func openSiteUsers(web systemUser) (*siteUsers, error) {
 		}
 		return errors.New("the data folder " + data + " can't be used (" + err.Error() + ")")
 	}
-	if err := os.MkdirAll(data, 0o711); err != nil { // #nosec G301 -- the users of the sites go through it to their home folders
+	if err := os.MkdirAll(data, 0o711); err != nil { // #nosec G301 G703 -- the users of the sites go through it to their home folders. Whoever starts Turbo chooses it
 		return nil, unusable(err)
 	}
 	inside, err := os.OpenRoot(data)

@@ -151,7 +151,7 @@ func parseProgram(description []byte) (program customNetHttp.TurboProgram, err e
 		return program, invalid
 	}
 	arguments, err := strconv.ParseUint(texts[3], 10, 31)
-	if err != nil || arguments == 0 || arguments > uint64(len(texts)-4) {
+	if err != nil || arguments == 0 || arguments > uint64(len(texts)-4) { // #nosec G115 -- at least 4: checked above
 		return program, invalid
 	}
 	end := 4 + int(arguments) // #nosec G115 -- at most the texts that there are

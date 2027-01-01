@@ -528,7 +528,7 @@ func ntOpenInside(folder syscall.Handle, path string, access uint32, disposition
 		// #nosec G103 -- NtCreateFile takes its arguments by address
 		result, _, _ := procNtCreateFile.Call(uintptr(unsafe.Pointer(&handle)), uintptr(access|accessSynchronize|fileReadAttributes), uintptr(unsafe.Pointer(&object)), uintptr(unsafe.Pointer(&status)),
 			0, 0, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE|4 /* FILE_SHARE_DELETE */, disposition, fileOpenReparsePoint|fileOpenForBackup|fileWithoutWaiting|fileSynchronous, 0, 0)
-		return uint32(result)
+		return uint32(result) // #nosec G115 -- an NTSTATUS, of 32 bits
 	}
 	result := open()
 	if result == statusInvalidArgument && !strings.ContainsAny(path, `/\`) { // An old Windows. With one name, there is nothing on the way

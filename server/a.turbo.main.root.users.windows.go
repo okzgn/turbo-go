@@ -262,7 +262,7 @@ func accountID(name string) (securityID, error) {
 		return "", err
 	}
 	short := make([]uint16, syscall.MAX_COMPUTERNAME_LENGTH+1)
-	if size := uint32(len(short)); syscall.GetComputerName(&short[0], &size) == nil { // The one that accounts go by, of 15 characters at most
+	if size := uint32(len(short)); syscall.GetComputerName(&short[0], &size) == nil { // #nosec G115 -- 16. The one that accounts go by, of 15 characters at most
 		machine = syscall.UTF16ToString(short[:size])
 	}
 	sid, _, _, err := syscall.LookupSID("", machine+`\`+name)
