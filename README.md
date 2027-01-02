@@ -106,7 +106,7 @@ Turbo keeps its settings in `turbo.config`, a JSON file of the sites directory t
 | `TURBO_USER`, `TURBO_PASSWORD` | Credentials of the panel, over those of the configuration. At most 24 and 64 bytes; Turbo doesn't start if they are set but empty. |
 | `TURBO_DIR` | Sites directory (the working directory by default). |
 | `TURBO_HTTP_ADDR`, `TURBO_HTTPS_ADDR` | Addresses to listen on: `host:port`, `:port` or the port (`:80` and `:443` by default). |
-| `TURBO_ACME_CA` | Address of the directory of another authority for the automatic certificates, such as the test one of Let's Encrypt (`https://acme-staging-v02.api.letsencrypt.org/directory`), whose certificates no browser accepts. To stop using it, delete also the folder [`_auto`](./API_SPECIFICATION.md#86-operational-detail-automatic-certificates-cfgac-cfgm-cfgpm-cfgn-cfgpn), with Turbo stopped. |
+| `TURBO_ACME_CA` | Address of the directory of another authority for the automatic certificates, such as the test one of Let's Encrypt (`https://acme-staging-v02.api.letsencrypt.org/directory`), whose certificates no browser accepts. One that asks for an external account (EAB) doesn't work. To stop using it, delete also the folder [`_auto`](./API_SPECIFICATION.md#86-operational-detail-automatic-certificates-cfgac-cfgm-cfgpm-cfgn-cfgpn), with Turbo stopped. |
 | `TURBO_SCRIPTS_WITHOUT_ISOLATION` | `1` runs the scripts also where the sites can't have [users of their own](#users-of-the-sites). |
 | `STATE_DIRECTORY` | Folder of Turbo's data: the list of those users and their home folders (`/var/lib/turbo`, or `C:\ProgramData\Turbo`). Two Turbos in a machine need one each. |
 
@@ -169,7 +169,7 @@ On Linux as root, and on Windows as administrator, Turbo gives each site a syste
 
 The certificate of a site is automatic or manual. **Automatic SSL**, in "General settings", chooses it for all of them and for the panel; **SSL**, in each site, for that one.
 
-**Automatic:** Turbo asks Let's Encrypt for it and renews it, once you accept its terms in **Automatic SSL**. Until then, nothing is asked for.
+**Automatic:** Turbo asks Let's Encrypt for it and renews it, once you accept its terms in **Automatic SSL**, for every site or only for those that you choose. Until then, nothing is asked for.
 
 - It needs ports 80 and 443 reachable from the Internet, and the name in the DNS. A name that fails doesn't stop the others: **SSL error**, in its site, says why and when it is tried again.
 - A domain shares a certificate with its subdomains and aliases, up to 100 names in each one. They are public, in the certificate logs.

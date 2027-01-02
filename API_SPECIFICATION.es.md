@@ -194,13 +194,13 @@ Una entrada que no se puede borrar llega como `{"f": <valor>}`.
   "": { "&": { "example.org": "" },
         "!": { "S": "1", "C": "1", "R": "0", "W": "1", "E": "contact%40example.com", "A": "", "Z": "0",
                "D": "uploads%2Cdata%2Fcache", "U": "tb-example", "UI": "", "UK": "1",
-               "MM": "auto", "MS": "active", "MU": "2027-04-01" } },
+               "MM": "auto", "MS": "active", "MU": "2027-04-01", "MH": "1" } },
   "api": { "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "api%40example.com", "A": "dns-route53", "Z": "0",
                   "D": "", "U": "tb-example", "UI": "example.com", "UK": "1",
-                  "MM": "manual", "MS": "", "MU": "" } },
+                  "MM": "manual", "MS": "", "MU": "", "MH": "0" } },
   "*.dev": { "!": { "S": "0", "C": "0", "R": "0", "W": "0", "E": "", "A": "", "Z": "0",
                     "D": "", "U": "tb-dev", "UI": "", "UK": "0",
-                    "MM": "manual", "MS": "", "MU": "" } }
+                    "MM": "manual", "MS": "", "MU": "", "MH": "0" } }
 }
 ```
 
@@ -220,8 +220,9 @@ Una entrada que no se puede borrar llega como `{"f": <valor>}`.
 | `M` | Modo elegido para su certificado | `auto` o `manual`. Sin uno, no está | `cfgM` |
 | `MM` | Modo que tiene su certificado | `auto` o `manual` ([§8.6]) | `cfgM`, `cfgAC` |
 | `MS`, `MU` | Estado de su certificado automático, y su fecha | Véase [§8.6] | |
+| `MH` | Si su propio nombre tiene HTTPS en el modo automático, pase lo que pase con sus alias | `1` o `0` | |
 
-`U`, `UI`, `UK`, `MM`, `MS` y `MU` solo están en las consultas, no en `turbo.config`.
+`U`, `UI`, `UK`, `MM`, `MS`, `MU` y `MH` solo están en las consultas, no en `turbo.config`.
 
 ### 4.3. Obtener Datos Detallados de un Subdominio
 
@@ -846,11 +847,11 @@ En Linux como root, y en Windows como administrador, los scripts de cada sitio s
 
 En el modo automático, Turbo pide los certificados a una autoridad y los renueva por sí solo, sin Certbot: Let's Encrypt, o la de `TURBO_ACME_CA`. En el manual, son los de [§8.1] y [§8.2]. Hasta que se aceptan las condiciones de la autoridad, todos los sitios están en el modo manual.
 
-**El modo** de un sitio es el elegido para él (`M`). Sin uno, es el manual si tiene un adaptador (`A`) y, si no, el global (`CM`), automático por defecto. Un comodín sin alias y un nombre que no es público (`localhost`, `nas.lan`) son siempre manuales. Los hosts de `PA` que no sirve ningún sitio siguen la misma regla, con `PCM` y `PCA`.
+**El modo** de un sitio es el elegido para él (`M`). Sin uno, es el manual si tiene un adaptador (`A`) y, si no, el global (`CM`), automático por defecto. Un comodín sin alias y un nombre que no es público (`localhost`, `nas.lan`) son siempre manuales. Los hosts de `PA` que no sirve ningún sitio siguen la misma regla, con `PCM` y `PCA`. El que es manual por su adaptador lo sigue siendo cuando `cfgA`, o `cfgPC`, lo vacía.
 
 | Endpoint | Parámetros | Qué hace | Respuestas: 200, y 400 |
 |---|---|---|---|
-| `cfgAC` | `a`: `auto`, `manual` o vacío. `z`, si se envía: el e-mail para la autoridad, o vacío para ninguno. `t=1`: se aceptan sus condiciones. `b` | Pone el modo global, y olvida el elegido para cada sitio y para el panel. Con `a` vacío, solo cambia el e-mail | `"Automatic certificates: on. Save the configuration to keep it"`, `"Automatic certificates: off. Save the configuration to keep it"`, `"E-mail of the automatic certificates saved"`; `"The terms of the certificate authority must be accepted (t=1)"`, `"Invalid value: auto, manual or nothing"`, o qué falla en el e-mail |
+| `cfgAC` | `a`: `auto`, `manual` o vacío. `z`, si se envía: el e-mail para la autoridad, o vacío para ninguno. `t=1`: se aceptan sus condiciones. `b` | Pone el modo global, y olvida el elegido para cada sitio y para el panel. Con `a=manual` y `t=1`, `cfgM` puede elegir después el automático para algunos sitios. Con `a` vacío, solo cambia el e-mail | `"Automatic certificates: on. Save the configuration to keep it"`, `"Automatic certificates: off. Save the configuration to keep it"`, `"Automatic certificates: only in the sites that you choose. Save the configuration to keep it"`, `"E-mail of the automatic certificates saved"`; `"The terms of the certificate authority must be accepted (t=1)"`, `"Invalid value: auto, manual or nothing"`, o qué falla en el e-mail |
 | `cfgM` | `s`, `d` y `a`: `auto`, `manual`, o vacío para no elegir ninguno. `b`, salvo con `a=auto` | Elige el modo de un sitio | `"Automatic certificate: on"`, `"Automatic certificate: off"`; `"No automatic certificate for \"<sitio>\": …"`, con el motivo |
 | `cfgPM` | `a` y `b`, como en `cfgM` | Elige el de los hosts propios del panel | `"Panel certificate: auto"`, `"Panel certificate: manual"`; `"The panel has no host of its own that can have a certificate"` |
 | `cfgN` | `s`, `d` y `a`: `0`, o `1` para intentar ya otra vez lo que falló | Dice cómo está el certificado de un sitio | `"Automatic certificate in use until <AAAA-MM-DD>"`; `"<nombre>: <motivo>. Next try: <AAAA-MM-DD HH:MM> UTC"`, con `"The certificate in use expires on <AAAA-MM-DD>, and it couldn't be renewed: "` delante si aún hay uno, `"The automatic certificates are off here"` |
@@ -880,10 +881,10 @@ Mientras se pide, `cfgN` y `cfgPN` responden 202 `{"message":"Please wait, autom
 
 - **Los nombres** de un certificado son los de un dominio, sus subdominios y sus alias, con `www.<sitio>` si `cfgR` lo redirige: 100 como máximo, y los demás en otro. Los del panel tienen el suyo.
 - **La validación** es HTTP-01 y, si falla, TLS-ALPN-01, que Turbo responde desde la memoria antes de los límites de peticiones. Un nombre que falla se deja fuera, y los demás reciben su certificado.
-- **Lo que falla** se intenta otra vez a los 15 minutos, y a las 1, 3, 6, 12 y 24 horas; un nombre que no está en el DNS, cada 15 minutos. Si el certificado en uso está a punto de caducar, las esperas son más cortas.
+- **Lo que falla** se intenta otra vez a los 15 minutos, y a las 1, 3, 6, 12 y 24 horas; un nombre que no está en el DNS, cada 15 minutos. Si el certificado en uso está a punto de caducar, las esperas son más cortas. Cuando la autoridad dice que la cuenta ha pedido demasiados, no se pide nada nuevo en una hora; cuando lo dice de un dominio, solo espera ese.
 - **La renovación** es cuando dice la autoridad (ARI, RFC 9773) o, si no lo dice, como en [§8.1].
 - **Un certificado válido de una carpeta** va primero, hasta que le toca renovarse. Si el modo automático no puede sustituirlo, Certbot sigue renovando los que Turbo emitió con él.
-- **Un sitio que vuelve al modo manual** sigue usando su certificado automático, si tiene `S`, hasta que caduca. Si no tenía un e-mail (`E`), recibe el de `CE`, con el que lo renueva Certbot.
+- **Un sitio que vuelve al modo manual** sigue usando su certificado automático, si tiene `S`, hasta que caduca. Si no tenía un e-mail (`E`), recibe el de `CE`, con el que lo renueva Certbot; si cambia el modo a mano en `turbo.config`, escriba también `E`. Certbot no cubre sus alias ni su `www`: cuando caduca el automático, se sirven por HTTP.
 - **El almacén** es `turbo.certificates/_auto`, en el directorio de sitios, o, en Windows como administrador, `C:\ProgramData\Turbo\web\_auto`. Tiene la cuenta, los certificados con sus claves y lo que falló. Salvo en ese último caso, una copia de la carpeta de sitios se lo lleva. Un Turbo que pasa a ejecutarse como administrador en Windows no usa el que tenía en el directorio de sitios: pide los certificados otra vez.
 
 ---

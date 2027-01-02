@@ -301,7 +301,6 @@ document.addEventListener('DOMContentLoaded', function(){
 			responseTextOrHandler = context(responseTextOrHandler, status);
 			onError.call(this, responseTextOrHandler.message, responseTextOrHandler.status);
 		}
-		// The status 0 is only that of a network error, which moveToHTTPS looks for
 		var isUpload, stalledFor = 0, stallTimer, watchUpload;
 		xhr = ambiguousValues.find(function(ambiguous){ return (url + (typeof bodyOrOnSuccess == 'string' ? bodyOrOnSuccess : '')).indexOf(ambiguous.sent) != -1; }), ambiguousValues = [];
 		if(xhr){ return handleError.call(this, 'Not sent "' + xhr.value + '": with the character replacements the server would read "' + xhr.received + '". Change the text or the replacements', 400); }
@@ -310,7 +309,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		// only 30 s without a byte going out, or 5 min after the last one (watchUpload).
 		isUpload = (!!bodyOrOnSuccess && typeof bodyOrOnSuccess == 'object'),
 		xhr.timeout = (isUpload ? 0 : (url.indexOf(':delSite') != -1 ? 300000 : 30000)),
-		xhr.onerror = function(){ handleError.call(this, 'Network error: try again', 0), (panelSSL.values['MM'] == 'auto' && !/^(active|ending)$/.test(panelSSL.values['MS']) ? moveToHTTPS(0) : 0); }, // Its certificate may come at any moment
+		xhr.onerror = function(){ handleError.call(this, 'Network error: try again', 0), moveToHTTPS(); },
 		xhr.onabort = function(){ handleError.call(this, (stalledFor ? 'The upload stopped for ' + stalledFor + ' seconds: try again' : 'Request cancelled'), 499); },
 		xhr.ontimeout = function(){ handleError.call(this, 'No response in ' + (xhr.timeout / 1000) + ' seconds: try again', 408); },
 		xhr.onload = function(){
@@ -362,7 +361,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		}
 	}
 	// In the automatic mode, a site has HTTPS when it has a certificate; in the manual one, when it is redirected to it
-	function hasHTTPS(settings){ return !!settings && (settings['MM'] == 'auto' ? settings['MS'] == 'active' || settings['MS'] == 'ending' : settings['S'] != null && settings['S'] != '0'); }
+	function hasHTTPS(settings){ return !!settings && (settings['MM'] == 'auto' ? settings['MH'] == '1' : settings['S'] != null && settings['S'] != '0'); }
 	function renderKeyValueList(container, dataMap, propertyName, extraArgs, entryKey){
 		for(entryKey in dataMap){ createKeyValueEntry(container, entryKey, propertyName, dataMap[entryKey], extraArgs); }
 	}
@@ -723,7 +722,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			siteInfo: true,
 			text: getToggleLabel,
 			valueFn: toggleValue,
-			ok: function(context, value){ noteSetting(context, settingKey, value); },
+			ok: function(context, value){ noteSetting(context, settingKey, value), namesChanged(context); },
 			setting: function(a, b, c){
 				b = getCurrentContext(), c = b.subdomain && b.subdomain != 'www', updateToggleButtonText.call(this, a);
 				if(a != '0' || c){ siteSettingsDefs[pairedSettingKey].element.parentNode.dataset.isHidden = '' }
@@ -950,7 +949,7 @@ document.addEventListener('DOMContentLoaded', function(){
 				event.preventDefault(), context = getCurrentContext(), triggerEl = this, aliasValue = triggerEl.alias;
 				showDialog('confirm', {
 					text: 'Delete the alias "' + aliasValue + '" of "' + context.site + '"?',
-					okFn: function(){ nameAsSent(aliasValue), apiRequest((triggerEl.href + '&s=' + encodeURIComponent(context.domain) + '&d=' + encodeURIComponent(context.subdomain)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'alias', aliasValue); }, function(e){ sayFor(context, 'error', e); }); }
+					okFn: function(){ nameAsSent(aliasValue), apiRequest((triggerEl.href + '&s=' + encodeURIComponent(context.domain) + '&d=' + encodeURIComponent(context.subdomain)), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'alias', aliasValue), namesChanged(context); }, function(e){ sayFor(context, 'error', e); }); }
 				});
 			};
 		},
@@ -1052,6 +1051,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		},
 		'MS': { element: true }, // The state and the date of its automatic certificate, which its mode (MM) shows
 		'MU': { element: true },
+		'MH': { element: true }, // Whether its own name is served with one (hasHTTPS)
 		'MM': {
 			element: true,
 			setting: function(context){
@@ -1307,11 +1307,12 @@ document.addEventListener('DOMContentLoaded', function(){
 		if(general && panelCertState.status === 'WAIT'){ pollPanelCertificate(0); }
 	}
 	// Once a certificate covers the panel's host, HTTP is redirected to HTTPS, which a request of an http: page can't
-	// follow: it fails as a network error, and the page reloads.
-	function moveToHTTPS(status){
-		if(status !== 0 || self.location.protocol !== 'http:'){ return false; }
-		statusMessageEl.dataset.ok = 'The panel switches to HTTPS: reloading', setTimeout(function(){ self.location.reload(); }, 1500);
-		return true;
+	// follow: it fails as a network error. If that is why it failed, and not the network, the page reloads.
+	function moveToHTTPS(){
+		if(self.location.protocol !== 'http:' || !self.fetch){ return; }
+		fetch(self.location.href, { redirect: 'manual', cache: 'no-store' }).then(function(answer){
+			if(answer.type == 'opaqueredirect'){ statusMessageEl.dataset.ok = 'The panel switches to HTTPS: reloading', setTimeout(function(){ self.location.reload(); }, 1500); }
+		}, function(){});
 	}
 	// pollCertificate asks path again every 5 s, for 11 minutes at most, until what issues the certificate of name ends.
 	function pollCertificate(path, name, tries, ok, bad){
@@ -1320,8 +1321,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		certificateTimers[path] = setTimeout(function(){
 			apiRequest(path, function(r){ delete certificateTimers[path], ok(r); }, function(e, s){
 				if(s === 'WAIT'){ return pollCertificate(path, name, tries + 1, ok, bad); }
-				delete certificateTimers[path];
-				if(!moveToHTTPS(s)){ bad(e); }
+				delete certificateTimers[path], bad(e);
 			});
 		}, 5000);
 	}
@@ -1377,10 +1377,14 @@ document.addEventListener('DOMContentLoaded', function(){
 	function sslContext(target){ return (target == panelSSL ? { site: '', request: '?' } : { site: target.name, domain: mainPanel.dataset.activeSite, subdomain: subdomainPanel.dataset.activeSubdomain || '', request: target.request }); }
 	// followSSL asks for the certificate of target until it is known how it ended, and reads it again. What is said then
 	// is of the site that was open.
-	function followSSL(target, context, path){
-		context = sslContext(target), path = target.status.getAttribute('href') + context.request + '&a=0';
+	function followSSL(target, context, path, of){
+		context = sslContext(target), path = target.status.getAttribute('href') + context.request + '&a=0', of = (target == panelSSL ? 'The panel: ' : '');
 		if(certificateTimers[path]){ return; }
-		pollCertificate(path, target.name, 0, function(r){ sayFor(context, 'ok', r), readSSL(context); }, function(e){ sayFor(context, 'error', e), readSSL(context); });
+		pollCertificate(path, target.name, 0, function(r){ sayFor(context, 'ok', of + r), readSSL(context); }, function(e){ sayFor(context, 'error', of + e), readSSL(context); });
+	}
+	// namesChanged is called when a site has other names (aliases, www): in the automatic mode, its certificate changes.
+	function namesChanged(context, subdomain){
+		if((subdomain = subdomainOf(context)) && (subdomain[CONFIG_KEYS.SITE_CONFIG] || {})['MM'] == 'auto'){ readSSL(context); }
 	}
 	// readSSL takes from the server the settings of the certificate of a site, or of the panel.
 	function readSSL(context){
@@ -1388,7 +1392,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			if(typeof (r = parseJsonResponse(r)) == 'string'){ return; }
 			if(!context.site){ return (updatePanelCertificate(r[CONFIG_KEYS.GENERAL_CONFIG]), updateAutomaticSSL(r[CONFIG_KEYS.GENERAL_CONFIG]), updateNotices(r[CONFIG_KEYS.GENERAL_CONFIG])); }
 			if(!(settings = r[CONFIG_KEYS.SITE_CONFIG])){ return; }
-			['S', 'E', 'MS', 'MU', 'MM'].forEach(function(key){ noteSetting(context, key, decodeSetting(settings[key])); }); // MM shows the ones before it
+			['S', 'E', 'MH', 'MS', 'MU', 'MM'].forEach(function(key){ noteSetting(context, key, decodeSetting(settings[key])); }); // MM shows the ones before it
 			if(r = subdomainOf(context)){ markHTTPS(context, r); }
 		}, function(){});
 	}
@@ -1399,7 +1403,7 @@ document.addEventListener('DOMContentLoaded', function(){
 				apiRequest(target.mode.getAttribute('href') + context.request + '&a=' + mode + (password == null ? '' : '&b=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), readSSL(context); }, function(e){ sayFor(context, 'error', e); });
 			};
 			if(target.values['MM'] != 'auto'){ return showDialog('confirm', { text: 'Let Turbo get and renew the certificate of ' + target.name + '?\n\nThe one in use stays until it is due for renewal.', okFn: function(){ send('auto'); } }); }
-			showDialogSequence({ type: 'confirm', abortOnCancel: true, text: 'Stop getting the certificate of ' + target.name + ' automatically?\n\nThe one in use stays until it expires' + (target == panelSSL ? '' : ', if R. HTTPS is on') + '. From then on, it is renewed with Certbot, which needs an e-mail.' }, { text: 'Current password:', secret: true, required: true, abortOnCancel: true, okFn: function(z, password){ send('manual', password); } });
+			showDialogSequence({ type: 'confirm', abortOnCancel: true, text: 'Stop getting the certificate of ' + target.name + ' automatically?\n\nThe one in use stays until it expires' + (target == panelSSL ? '' : ', if R. HTTPS is on') + '. From then on, it is renewed with Certbot, which needs an e-mail' + (target == panelSSL ? '' : ' and doesn\'t cover the aliases of the site nor its www') + '.' }, { text: 'Current password:', secret: true, required: true, abortOnCancel: true, okFn: function(z, password){ send('manual', password); } });
 		},
 		target.status.onclick = function(a, context, path){
 			a.preventDefault(), a.stopPropagation(), context = sslContext(target), path = target.status.getAttribute('href') + context.request + '&a=';
@@ -1411,8 +1415,8 @@ document.addEventListener('DOMContentLoaded', function(){
 			});
 		};
 	});
-	function changeAutomaticSSL(mode, email, password){ // Every site may change: the page reloads
-		apiRequest('/admin:inside:cfgAC?a=' + mode + (email == null ? '' : '&z=' + encodeURIComponent(email)) + (mode == 'auto' ? '&t=1' : '') + '&b=' + encodeURIComponent(password), function(r, reload){
+	function changeAutomaticSSL(mode, email, password, accepted){ // Every site may change: the page reloads
+		apiRequest('/admin:inside:cfgAC?a=' + mode + (email == null ? '' : '&z=' + encodeURIComponent(email)) + (accepted ? '&t=1' : '') + '&b=' + encodeURIComponent(password), function(r, reload){
 			reload = function(){ self.location.reload(); };
 			if(!mode){ return (statusMessageEl.dataset.ok = r, automaticSSL.email = email); }
 			showDialog('confirm', { text: r + ' ("Save configuration").\n\nThe page will reload.', okText: 'OK', cancelText: 'Close', okFn: reload, cancelFn: reload });
@@ -1420,13 +1424,16 @@ document.addEventListener('DOMContentLoaded', function(){
 	}
 	$q('#btn-automatic-ssl', 1).onclick = function(a, email){
 		a.preventDefault(), a.stopPropagation();
-		var password = function(mode){ return { type: 'prompt', text: 'Current password:', secret: true, required: true, abortOnCancel: true, okFn: function(z, typed){ changeAutomaticSSL(mode, (mode == 'auto' ? email : null), typed); } }; },
-			turnOff = { type: 'confirm', abortOnCancel: true, text: (automaticSSL.on ? 'Stop getting certificates automatically?\n\nThe ones in use stay until they expire, in the sites with R. HTTPS on. From then on, they are renewed with Certbot, in the sites with an e-mail.' : 'Keep creating the certificates by hand, with Certbot?'), next: password('manual') };
+		// accept asks for what goes with the terms of the authority: in the global manual mode, they are for the sites chosen later
+		var password = function(mode, accepted){ return { type: 'prompt', text: 'Current password:', secret: true, required: true, abortOnCancel: true, okFn: function(z, typed){ changeAutomaticSSL(mode, (accepted ? email : null), typed, accepted); } }; },
+			accept = function(mode){ return { type: 'prompt', text: 'E-mail for the certificate authority (optional):', value: automaticSSL.email || panelCertState.email, abortOnCancel: true, okFn: function(z, typed){ email = (typed || '').trim(); }, next: password(mode, true) }; },
+			turnOff = { type: 'confirm', abortOnCancel: true, text: (automaticSSL.on ? 'Stop getting certificates automatically?\n\nThe ones in use stay until they expire, in the sites with R. HTTPS on. From then on, they are renewed with Certbot, in the sites with an e-mail: it doesn\'t cover their aliases.' : 'Keep creating the certificates by hand, with Certbot?'), next: password('manual') },
+			onlySome = { type: 'confirm', text: 'Use it only in the sites that you choose, then?\n\n- You accept the terms of the certificate authority: ' + automaticSSL.terms + '\n- Nothing is asked for yet: each site has then a link, "SSL: manual", to change it.', okFn: function(o){ o.next = accept('manual'); }, cancelFn: function(o){ o.next = (automaticSSL.mode == 'manual' ? null : turnOff); } };
 		if(automaticSSL.on && automaticSSL.mode != 'manual'){ return showDialog('confirm', turnOff); }
 		showDialog('confirm', {
 			text: 'Let Turbo get and renew the certificates of every site and of the panel?\n\n- You accept the terms of the certificate authority: ' + automaticSSL.terms + '\n- The certificates in use stay until they are due for renewal.\n- It applies to every site, whatever was chosen for it. Those with a DNS adapter or a wildcard stay manual.\n- The names of the sites will be public, in the certificate logs.\n- Ports 80 and 443 have to be reachable from the Internet.',
-			okFn: function(o){ o.next = { type: 'prompt', text: 'E-mail for the certificate authority (optional):', value: automaticSSL.email || panelCertState.email, abortOnCancel: true, okFn: function(z, typed){ email = (typed || '').trim(); }, next: password('auto') }; },
-			cancelFn: function(o){ o.next = (automaticSSL.mode == 'manual' ? null : turnOff); }
+			okFn: function(o){ o.next = accept('auto'); },
+			cancelFn: function(o){ o.next = (automaticSSL.on ? null : onlySome); }
 		});
 	};
 	$q('#btn-automatic-ssl-email', 1).onclick = function(a, email){
@@ -1567,7 +1574,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			text: 'Alias:',
 			required: true,
 			okFn: function(z, c){
-				apiRequest((addAliasLink.href + context.request + '&a=' + encodeURIComponent(nameAsSent(c))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'alias', c, ''); }, function(e){ sayFor(context, 'error', e); });
+				apiRequest((addAliasLink.href + context.request + '&a=' + encodeURIComponent(nameAsSent(c))), function(r){ sayFor(context, 'ok', r), noteEntry(context, 'alias', c, ''), namesChanged(context); }, function(e){ sayFor(context, 'error', e); });
 			}
 		});
 	};

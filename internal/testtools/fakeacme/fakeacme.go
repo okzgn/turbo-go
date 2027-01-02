@@ -38,7 +38,14 @@ type Authority struct {
 	Refused       map[string]bool                                     // Names that don't validate, whatever the server answers
 	Rejected      map[string]bool                                     // Names that an order can't have
 	Paused        map[string]bool                                     // Names that failed so many times that the account can't ask for them
-	Limited       bool                                                // Every order is rateLimited
+	CAA           map[string]bool                                     // Names whose CAA record, looked at again when the order is finalized, forbids the certificate
+	OnlyDNS       map[string]bool                                     // Names that can only be validated by DNS-01
+	Processing    int                                                 // How many times an order says that its certificate is being made, and then the certificate that it isn't there yet
+	Silent        map[string]bool                                     // Names whose validation never ends
+	KeepsPending  bool                                                // A validation that failed leaves its authorization pending, as step-ca
+	Unnamed       bool                                                // What Rejected refuses doesn't say which name it is, as step-ca
+	Crowded       map[string]bool                                     // Domains that have all the certificates of the week
+	Limited       bool                                                // Every order is rateLimited, as the account has too many
 	NoAccounts    bool                                                // Every new account is rateLimited
 	OnlyOnce      bool                                                // A validation isn't used again in another order
 	RenewalsAsked int                                                 // To ARI
@@ -49,6 +56,7 @@ type Authority struct {
 	Orders      []Order        // Every order asked for
 	Validations map[string]int // By name and method: "a.example.com http-01"
 	Issued      []*x509.Certificate
+	Contact     string // The last e-mail of the account
 
 	server         *httptest.Server
 	key            *ecdsa.PrivateKey
@@ -59,6 +67,7 @@ type Authority struct {
 	orders         []*order
 	replaced       map[string]bool
 	chains         [][]byte
+	pending        []int    // How many times each of chains still isn't there
 	issuedTo       []string // The account of each one of Issued
 }
 
@@ -77,11 +86,13 @@ type order struct {
 	status         string
 	replaces       string
 	account        string
+	wait           int    // How many times it is still processing
+	problem        string // Why it became invalid
 }
 
 // New starts a CA. Close ends it.
 func New() *Authority {
-	ca := &Authority{Lifetime: 90 * 24 * time.Hour, Validations: map[string]int{}, Refused: map[string]bool{}, Rejected: map[string]bool{}, Paused: map[string]bool{}, replaced: map[string]bool{}}
+	ca := &Authority{Lifetime: 90 * 24 * time.Hour, Validations: map[string]int{}, Refused: map[string]bool{}, Rejected: map[string]bool{}, Paused: map[string]bool{}, CAA: map[string]bool{}, Silent: map[string]bool{}, Crowded: map[string]bool{}, OnlyDNS: map[string]bool{}, replaced: map[string]bool{}}
 	ca.key, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Fake ACME"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, SubjectKeyId: []byte{1, 2, 3, 4}}
 	der, _ := x509.CreateCertificate(rand.Reader, template, template, &ca.key.PublicKey, ca.key)
@@ -146,6 +157,10 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(head, &protected)
 	if kind == "account" {
+		var sent struct{ Contact []string }
+		if _ = json.Unmarshal(payload, &sent); len(sent.Contact) > 0 {
+			ca.Contact = sent.Contact[0]
+		}
 		if protected.JWK != nil && ca.NoAccounts {
 			refuse(429, "rateLimited", "too many accounts")
 			return
@@ -190,15 +205,29 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ca.Orders = append(ca.Orders, Order{placed.names, asked.Replaces})
+		crowded := slices.IndexFunc(placed.names, func(name string) bool {
+			for domain := range ca.Crowded {
+				if name == domain || strings.HasSuffix(name, "."+domain) {
+					return true
+				}
+			}
+			return false
+		})
 		switch {
 		case len(paused) > 0: // Also in a renewal
 			refuse(429, "rateLimited", "Your account is temporarily prevented from requesting certificates for "+strings.Join(paused, ", ")+" and possibly others. Please visit: "+base+"/unpause")
 			return
 		case ca.Limited:
-			refuse(429, "rateLimited", "too many certificates")
+			refuse(429, "rateLimited", "too many new orders (300) from this account in the last 3h0m0s, retry after 2027-01-01 00:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-orders-per-account")
+			return
+		case crowded >= 0:
+			refuse(429, "rateLimited", fmt.Sprintf("too many certificates (50) already issued for %q in the last 168h0m0s, retry after 2027-01-01 00:00:00 UTC: see https://letsencrypt.org/docs/rate-limits/#new-certificates-per-registered-domain", placed.names[crowded]))
 			return
 		case ca.failedTooMuch(placed.names) != "":
 			refuse(429, "rateLimited", "too many failed authorizations (5) for \""+ca.failedTooMuch(placed.names)+"\" in the last 1h0m0s")
+			return
+		case len(parts) > 0 && ca.Unnamed:
+			refuse(400, "rejectedIdentifier", "The server will not issue certificates for the identifier")
 			return
 		case len(parts) == 1: // Alone, it has no subproblem
 			refuse(400, "rejectedIdentifier", fmt.Sprintf("Error creating new order :: Cannot issue for %q: %s", parts[0]["identifier"].(map[string]any)["value"], parts[0]["detail"]))
@@ -241,14 +270,20 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 		challenge := func(method string) map[string]any {
 			shown := map[string]any{"type": method, "url": base + "/" + method + "/" + rest, "token": known.token, "status": "pending"}
 			if known.method == method {
-				shown["status"] = known.status
+				if shown["status"] = known.status; known.status == "pending" && known.problem == "" {
+					shown["status"] = "processing"
+				}
 				if known.problem != "" {
 					shown["error"] = map[string]any{"type": "urn:ietf:params:acme:error:unauthorized", "detail": known.problem, "status": 403}
 				}
 			}
 			return shown
 		}
-		reply(200, map[string]any{"status": known.status, "identifier": map[string]any{"type": "dns", "value": known.name}, "challenges": []any{challenge("dns-01"), challenge("tls-alpn-01"), challenge("http-01")}})
+		challenges := []any{challenge("dns-01"), challenge("tls-alpn-01"), challenge("http-01")}
+		if ca.OnlyDNS[known.name] {
+			challenges = challenges[:1]
+		}
+		reply(200, map[string]any{"status": known.status, "identifier": map[string]any{"type": "dns", "value": known.name}, "challenges": challenges})
 	case "http-01", "tls-alpn-01":
 		known := ca.authorizations[number]
 		known.method = kind
@@ -261,9 +296,12 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 			}
 			ca.Lock()
 			defer ca.Unlock()
+			if ca.Silent[known.name] {
+				return
+			}
 			if known.problem = problem; problem == "" {
 				known.status = "valid"
-			} else {
+			} else if !ca.KeepsPending {
 				known.status = "invalid"
 			}
 		}()
@@ -282,9 +320,28 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 			refuse(400, "badCSR", "the names aren't those of the order")
 			return
 		}
-		ca.issue(placed, request)
+		for _, name := range placed.names {
+			if !ca.CAA[name] {
+				continue
+			}
+			placed.problem = fmt.Sprintf("rechecking caa: While processing CAA for %s: CAA record for %s prevents issuance", name, name)
+			if ca.Processing == 0 {
+				refuse(403, "caa", "Error finalizing order :: "+placed.problem)
+				return
+			}
+			break
+		}
+		if placed.wait = ca.Processing; placed.problem == "" {
+			ca.issue(placed, request)
+		}
 		ca.showOrder(w, reply, 200, number)
 	case "certificate":
+		if ca.pending[number] > 0 {
+			ca.pending[number]--
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(202)
+			return
+		}
 		w.Header().Set("Content-Type", "application/pem-certificate-chain")
 		_, _ = w.Write(ca.chains[number])
 	default:
@@ -293,6 +350,13 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (ca *Authority) orderStatus(placed *order) string {
+	switch {
+	case placed.wait > 0:
+		placed.wait--
+		return "processing"
+	case placed.problem != "":
+		return "invalid"
+	}
 	if placed.certificate >= 0 {
 		return "valid"
 	}
@@ -323,7 +387,10 @@ func (ca *Authority) showOrder(w http.ResponseWriter, reply func(int, any), code
 		authorizations = append(authorizations, base+"/authorization/"+strconv.Itoa(at))
 	}
 	shown["identifiers"], shown["authorizations"] = identifiers, authorizations
-	if placed.certificate >= 0 {
+	if placed.problem != "" && shown["status"] == "invalid" {
+		shown["error"] = map[string]any{"type": "urn:ietf:params:acme:error:caa", "detail": placed.problem, "status": 403}
+	}
+	if placed.certificate >= 0 && shown["status"] == "valid" {
 		shown["certificate"] = base + "/certificate/" + strconv.Itoa(placed.certificate)
 	}
 	w.Header().Set("Location", base+"/order/"+strconv.Itoa(number))
@@ -341,6 +408,7 @@ func (ca *Authority) issue(placed *order, request *x509.CertificateRequest) {
 	leaf, _ := x509.ParseCertificate(der)
 	ca.Issued, ca.issuedTo = append(ca.Issued, leaf), append(ca.issuedTo, placed.account)
 	placed.certificate = len(ca.chains)
+	ca.pending = append(ca.pending, min(ca.Processing, 1))
 	ca.chains = append(ca.chains, append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.root.Raw})...))
 	if placed.replaces != "" {
 		ca.replaced[placed.replaces] = true
@@ -355,6 +423,17 @@ func (ca *Authority) failedTooMuch(names []string) string {
 		}
 	}
 	return ""
+}
+
+// Statuses are those of the validations, by name: the last one of each.
+func (ca *Authority) Statuses() map[string]string {
+	ca.Lock()
+	defer ca.Unlock()
+	statuses := make(map[string]string)
+	for _, known := range ca.authorizations {
+		statuses[known.name] = known.status
+	}
+	return statuses
 }
 
 // Roots is the pool that trusts the CA.

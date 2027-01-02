@@ -9,7 +9,7 @@
 
 ## v2.8.0
 
-- **Certificados automáticos:** Turbo pide a Let's Encrypt los certificados HTTPS de los sitios y del panel, y los renueva, sin Certbot. Los subdominios y los alias comparten el de su dominio. Actívelo en **Automatic SSL** ("General settings"), o solo para algunos sitios ([README](README.es.md#certificados)).
+- **Certificados automáticos:** Turbo pide a Let's Encrypt los certificados HTTPS de los sitios y del panel, y los renueva, sin Certbot. Los subdominios y los alias comparten el de su dominio. Actívelo en **Automatic SSL** ("General settings"), para todos los sitios o solo para los que elija ([README](README.es.md#certificados)).
 - **Certbot** sigue funcionando igual, en los sitios que deje en el modo manual y para los comodines.
 - **`TURBO_ACME_CA`** pone otra autoridad, como la de pruebas de Let's Encrypt.
 

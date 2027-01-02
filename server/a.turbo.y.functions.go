@@ -1824,7 +1824,11 @@ func panelCertificateAction(action string, email string, adapter string, setAdap
 		panelCertEmail = email
 	}
 	if setAdapter {
+		wasManual := panelMode() == modeManual
 		panelCertAdapter = adapter
+		if autoActive() && wasManual && panelMode() == modeAuto { // As a site ("A")
+			autoPanelMode = modeManual
+		}
 	}
 	panelDir := sitesDir.Get() + panelCertDirName + "/"
 	if action == "0" && (certbotBusyWith(panelCertDirName) || certPending[panelCertDirName]) {

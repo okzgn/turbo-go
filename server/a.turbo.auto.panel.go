@@ -25,10 +25,12 @@ package server
 // The settings of the automatic certificates in turbo.config, and what the panel asks and is told of them.
 
 import (
+	"cmp"
 	"encoding/json"
 	"log/slog"
 	"maps"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -134,14 +136,17 @@ func autoPanelNames() []string {
 	return slices.DeleteFunc(panelOwnHosts(), func(name string) bool { return autoNameProblem(name) != "" })
 }
 
-// autoStatusJSON is what the panel shows of the mode of a site: "MM", the one it has (siteIsAuto), and its status.
-// Callers hold the global lock.
+// autoStatusJSON is what the panel shows of the mode of a site: "MM", the one it has (siteIsAuto), its status and "MH",
+// whether its own name has a certificate in the automatic mode, whatever happens to the others. Callers hold the global
+// lock.
 func autoStatusJSON(domain string, subdomain string, aliases []string) string {
-	mode, names := modeManual, autoNamesOf(domain, subdomain, aliases)
+	mode, served, names := modeManual, "0", autoNamesOf(domain, subdomain, aliases)
 	if autoActive() && siteMode(joinedSite(subdomain, domain)) == modeAuto && len(names) > 0 {
-		mode = modeAuto
+		if mode = modeAuto; certificateValid(certificateFor(names[0]), time.Now()) {
+			served = "1"
+		}
 	}
-	return autoStatusFields("M", mode, domain, names)
+	return autoStatusFields("M", mode, domain, names) + ",\"MH\":\"" + served + "\""
 }
 
 // autoStatusFields are the mode of some names (prefix and "M"), their state ("S", of autoStatus) and its date ("U"), or
@@ -277,7 +282,10 @@ func changeAutoMode(mode string, email string, emailSent bool, terms bool) (bool
 	if mode == modeAuto && !terms && !autoActive() {
 		return false, "The terms of the certificate authority must be accepted (t=1)"
 	}
-	before := autoHosts()
+	before, leaving := autoHosts(), ""
+	if autoActive() && mode == modeManual {
+		leaving = autoGlobalMode
+	}
 	if emailSent {
 		autoEmail = email
 	}
@@ -289,7 +297,7 @@ func changeAutoMode(mode string, email string, emailSent bool, terms bool) (bool
 	for siteKey := range siteSSLConfig {
 		siteSSLConfig[siteKey].mode = ""
 	}
-	forgetDormantModes()
+	forgetDormantModes(leaving)
 	still := make(map[string]bool)
 	for _, host := range autoHosts() {
 		still[host.site] = true
@@ -306,21 +314,36 @@ func changeAutoMode(mode string, email string, emailSent bool, terms bool) (bool
 	}
 	publishCertificates()
 	wakeAutoCertificates()
-	if mode == modeAuto {
+	switch {
+	case mode == modeAuto:
 		return true, "Automatic certificates: on. Save the configuration to keep it"
+	case terms:
+		return true, "Automatic certificates: only in the sites that you choose. Save the configuration to keep it"
 	}
 	return true, "Automatic certificates: off. Save the configuration to keep it"
 }
 
-// forgetDormantModes takes the mode out of the settings kept for the sites whose folder isn't there. Callers hold the
-// global lock.
-func forgetDormantModes() {
+// forgetDormantModes takes the mode out of the settings kept for the sites whose folder isn't there. If the automatic mode
+// is left, leaving is the global one until now, and those that had it get the e-mail for Certbot, as keepEmailForCertbot.
+// Callers hold the global lock.
+func forgetDormantModes(leaving string) {
 	for domain := range dormantSites {
 		for subdomain, section := range dormantSites[domain] {
 			var settings map[string]json.RawMessage
 			var ssl map[string]json.RawMessage
-			if json.Unmarshal([]byte(section), &settings) != nil || json.Unmarshal(settings["!"], &ssl) != nil || ssl["M"] == nil {
+			if json.Unmarshal([]byte(section), &settings) != nil || json.Unmarshal(settings["!"], &ssl) != nil || ssl == nil {
 				continue
+			}
+			value := func(key string) (text string) {
+				_ = json.Unmarshal(ssl[key], &text)
+				return text
+			}
+			mode := cmp.Or(value("M"), leaving)
+			if value("M") == "" && value("A") != "" { // As siteMode
+				mode = modeManual
+			}
+			if leaving != "" && mode == modeAuto && value("E") == "" {
+				ssl["E"] = json.RawMessage(jsonString(url.QueryEscape(autoEmail)))
 			}
 			delete(ssl, "M")
 			settings["!"], _ = json.Marshal(ssl)

@@ -110,6 +110,7 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 		if !siteExists(args[1], args[2]) {
 			return false, missingSiteMessage(args[2])
 		}
+		domain, subdomain := args[1], args[2]
 		if args[2] != "" {
 			args[2] += "." + args[1]
 		} else {
@@ -120,7 +121,11 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 			return false, "No configuration defined"
 		}
 
+		wasAuto := siteIsAuto(domain, subdomain)
 		siteSSLConfig[args[2]].adapter = args[0]
+		if !fromFile && !wasAuto && siteIsAuto(domain, subdomain) { // It was manual for its adapter: it goes on so, and Certbot with it
+			siteSSLConfig[args[2]].mode = modeManual
+		}
 		return true, "Adapter saved"
 	},
 	"C": func(fromFile bool, args ...string) (bool, string) {
@@ -297,6 +302,14 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 						return false, "HTTPS redirect already enabled"
 					}
 					siteSSLConfig[configKey].https = true
+					return true, "HTTPS redirect enabled"
+				}
+				if !fromFile && autoCovers(configKey) { // The one that it had in the automatic mode
+					if siteSSLConfig[configKey].https {
+						return false, "HTTPS redirect already enabled"
+					}
+					siteSSLConfig[configKey].https = true
+					publishCertificates()
 					return true, "HTTPS redirect enabled"
 				}
 				if !fromFile {

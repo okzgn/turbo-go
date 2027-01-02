@@ -238,6 +238,11 @@ func TestStopAbandonsTheOrder(t *testing.T) {
 	if challenges.active.Load() != 0 {
 		t.Error("challenges left")
 	}
+	for _, name := range numbered(3) { // The CA counts those left pending
+		if status := ca.Statuses()[name]; status != "deactivated" {
+			t.Errorf("%s is left %s", name, status)
+		}
+	}
 }
 
 // A CA may not use the validations of an order in the next one: what worked for a name has to work again.
@@ -331,5 +336,113 @@ func TestNextFailureOfWhatIsAboutToExpire(t *testing.T) {
 		if next := NextFailure(Failure{Count: one.count}, now, "", one.expiry); next.Next.Sub(now) != one.wait {
 			t.Errorf("%+v: it waits %v", one, next.Next.Sub(now))
 		}
+	}
+}
+
+// Let's Encrypt looks at the CAA records again when the order is finalized: who forbids it doesn't stop the others, whether
+// the answer says it or the order does afterwards.
+func TestObtainLeavesOutTheNameThatItsCAARecordForbids(t *testing.T) {
+	for _, processing := range []int{0, 2} {
+		ca, challenges := fakeacme.New(), &Challenges{}
+		defer ca.Close()
+		serve(t, ca, challenges, nil, false)
+		ca.CAA["s01.example.com"], ca.Processing = true, processing
+		issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(3)})
+		if err != nil || issued == nil || len(issued.Leaf.DNSNames) != 2 || !strings.Contains(failed["s01.example.com"], "prevents issuance") {
+			t.Errorf("processing %d: %v %v", processing, failed, err)
+		}
+	}
+}
+
+// Other CAs take their time: the order is being processed, and then the certificate isn't there yet.
+func TestObtainFromASlowAuthority(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.Processing = 3
+	if issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(3)}); err != nil || issued == nil || len(failed) != 0 {
+		t.Errorf("%v %v", failed, err)
+	}
+}
+
+func TestObtainLeavesOutWhatOnlyTheDNSValidates(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.OnlyDNS["s01.example.com"] = true
+	issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(3)})
+	if err != nil || issued == nil || len(issued.Leaf.DNSNames) != 2 || !strings.Contains(failed["s01.example.com"], "offers no validation") {
+		t.Errorf("%v %v", failed, err)
+	}
+}
+
+func TestPlanAsksFirstForWhatExpiresFirst(t *testing.T) {
+	now, day := time.Now(), 24*time.Hour
+	certificates := []*Certificate{made("b", 0, now.Add(-80*day), 90*day, "b"), made("c", 0, now.Add(-85*day), 90*day, "c"), made("d", 0, now.Add(-day*2), 90*day, "d")}
+	var asked []string
+	for _, order := range Plan(map[string][]string{"a": {"a"}, "b": {"b"}, "c": {"c"}, "d": {"d", "new"}}, certificates, State{}, now, expiresSoon) {
+		asked = append(asked, order.Group)
+	}
+	if strings.Join(asked, "") != "cbad" {
+		t.Errorf("%q", asked)
+	}
+}
+
+func TestPlanKeepsEachNameInItsCertificate(t *testing.T) {
+	now, day := time.Now(), 24*time.Hour
+	certificates := []*Certificate{made("g", 1, now.Add(-day*2), 90*day, "y", "z"), made("g", 0, now.Add(-day*2), 90*day, numbered(3)...)}
+	wanted := append(numbered(3), "new", "y", "z")
+	orders := Plan(map[string][]string{"g": wanted}, certificates, State{}, now, expiresSoon)
+	if len(orders) != 1 || orders[0].Shard != 0 || strings.Join(orders[0].Names, ",") != "new,s00.example.com,s01.example.com,s02.example.com" {
+		t.Errorf("%+v", orders)
+	}
+}
+
+// An authority as step-ca: a validation that failed leaves its authorization pending, no validation is used again, and a
+// refusal doesn't say of which name. One bad name doesn't stop the others there either.
+func TestObtainFromAnAuthorityThatSaysLess(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.OnlyOnce, ca.KeepsPending, ca.Unnamed = true, true, true
+	ca.Refused["s01.example.com"], ca.Rejected["s02.example.com"], ca.Rejected["s03.example.com"] = true, true, true
+	issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(6)})
+	if err != nil || issued == nil || len(issued.Leaf.DNSNames) != 3 {
+		t.Fatalf("%v %v", failed, err)
+	}
+	if len(failed) != 3 || !strings.Contains(failed["s01.example.com"], "refused by the test") || !strings.Contains(failed["s02.example.com"], "will not issue") || failed["s03.example.com"] == "" {
+		t.Errorf("%q", failed)
+	}
+}
+
+// What the authority never decides fails for its name only, and once for all of them, not one after another.
+func TestObtainWithoutTheNamesThatTheAuthorityDoesNotDecide(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.Silent["s01.example.com"], ca.Silent["s02.example.com"] = true, true
+	issuer := newIssuer(t, ca, challenges)
+	issuer.Client.PollTimeout = time.Second
+	start := time.Now()
+	issued, failed, err := issuer.Obtain(context.Background(), Order{Names: numbered(4)})
+	if err != nil || issued == nil || len(issued.Leaf.DNSNames) != 2 || len(failed) != 2 || !strings.Contains(failed["s01.example.com"], "in time") {
+		t.Errorf("%q %v", failed, err)
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Errorf("it took %v", took)
+	}
+}
+
+func TestTheLimitOfADomainIsNotOfTheAccount(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.Crowded["example.com"] = true
+	if _, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(3)}); err == nil || RateLimited(err) || len(failed) != 0 {
+		t.Errorf("%v %v", failed, err)
+	}
+	ca.Limited = true
+	if _, _, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(3)}); !RateLimited(err) {
+		t.Errorf("%v", err)
 	}
 }

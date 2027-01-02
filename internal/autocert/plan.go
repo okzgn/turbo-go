@@ -102,20 +102,24 @@ func (order Order) Needs(names []string) bool {
 
 // Plan says which certificates to ask for, the most urgent first. wanted are the names of each group. It changes nothing.
 func Plan(wanted map[string][]string, certificates []*Certificate, state State, now time.Time, expiresSoon func(*x509.Certificate, time.Time) bool) (orders []Order) {
-	newest := slices.Clone(certificates)
-	slices.SortStableFunc(newest, func(a, b *Certificate) int { return b.Issued.Compare(a.Issued) })
+	latestOf := make(map[string]map[int]*Certificate) // The last one of each shard, by group
+	for _, certificate := range certificates {
+		shards := latestOf[certificate.Group]
+		if shards == nil {
+			shards = make(map[int]*Certificate)
+			latestOf[certificate.Group] = shards
+		}
+		if last := shards[certificate.Shard]; last == nil || certificate.Issued.After(last.Issued) {
+			shards[certificate.Shard] = certificate
+		}
+	}
 	groups := make([]string, 0, len(wanted))
 	for group := range wanted {
 		groups = append(groups, group)
 	}
 	slices.Sort(groups)
 	for _, group := range groups {
-		latest := make(map[int]*Certificate) // The last one of each shard
-		for _, certificate := range newest {
-			if certificate.Group == group && latest[certificate.Shard] == nil {
-				latest[certificate.Shard] = certificate
-			}
-		}
+		latest := latestOf[group]
 		shards := make([]int, 0, len(latest))
 		for shard := range latest {
 			shards = append(shards, shard)

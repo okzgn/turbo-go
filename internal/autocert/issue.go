@@ -2,6 +2,7 @@ package autocert
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -85,6 +86,13 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 		failed[name] = reason
 		names = slices.DeleteFunc(names, func(other string) bool { return other == name })
 	}
+	dropRefused := func(problem acme.Problem) bool {
+		refused := refusedNames(problem, names)
+		for _, name := range refused {
+			drop(name.Value, name.Type)
+		}
+		return len(refused) > 0
+	}
 	for validated := 0; validated < 4; { // Each method once, the last order, and one more. Each refusal leaves less to ask for
 		if !order.Needs(names) {
 			return nil, failed, nil
@@ -95,12 +103,17 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 		}
 		placed, err := issuer.Client.NewOrder(ctx, issuer.Account, request)
 		if problem := problemOf(err); err != nil {
-			refused := false
-			for _, name := range refusedNames(problem, names) {
-				drop(name.Value, name.Type)
-				refused = true
+			refused := dropRefused(problem)
+			if !refused && problem.Type == acme.ProblemTypeRejectedIdentifier { // It doesn't say which: each one is asked for alone
+				for _, name := range slices.Clone(names) {
+					_, err := issuer.Client.NewOrder(ctx, issuer.Account, acme.Order{Identifiers: []acme.Identifier{{Type: "dns", Value: name}}})
+					if alone := problemOf(err); alone.Type == acme.ProblemTypeRejectedIdentifier {
+						drop(name, alone.Detail)
+						refused = true
+					}
+				}
 			}
-			if !refused && replaces != "" && problem.Type != "" && !RateLimited(err) && !AccountGone(err) {
+			if !refused && replaces != "" && problem.Type != "" && problem.Type != acme.ProblemTypeRateLimited && !AccountGone(err) {
 				// It may have been replaced already, or be of another account: without it, it is an order like any other
 				replaces, refused = "", true
 			}
@@ -116,6 +129,9 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 		}
 		if len(invalid) == 0 {
 			issued, err := issuer.finalize(ctx, placed, names)
+			if dropRefused(problemOf(err)) { // The CA looks again at the CAA records of what it validated a while ago
+				continue
+			}
 			return issued, failed, err
 		}
 		for name, reason := range invalid {
@@ -191,23 +207,49 @@ func (issuer *Issuer) validate(ctx context.Context, order acme.Order, tried map[
 			return nil, Step("starting a validation", err)
 		}
 	}
+	deadline := time.Now().Add(issuer.Client.PollTimeout) // Of all of them, which were started together
 	for len(started) > 0 {
-		// Asked at once: PollAuthorization waits before it asks, and by now most are decided
+		name := started[0].Identifier.Value
 		authorization, err := issuer.Client.GetAuthorization(ctx, issuer.Account, started[0].Location)
-		if err == nil {
-			authorization, err = issuer.Client.PollAuthorization(ctx, issuer.Account, authorization)
-		}
-		if err != nil && authorization.Status != acme.StatusInvalid {
-			return nil, Step("waiting for the validation of "+started[0].Identifier.Value, err)
-		}
 		if err != nil {
-			name := authorization.Identifier.Value
-			invalid[name] = using[name] + ": " + problemOf(err).Detail
+			return nil, Step("waiting for the validation of "+name, err)
+		}
+		decided, problem := verdict(authorization, using[name])
+		if !decided && time.Now().Before(deadline) {
+			select {
+			case <-time.After(issuer.Client.PollInterval):
+				continue
+			case <-ctx.Done():
+				return nil, Step("waiting for the validation of "+name, ctx.Err())
+			}
+		}
+		if !decided {
+			problem = "the CA didn't decide in time"
+		}
+		if problem != "" {
+			invalid[name] = using[name] + ": " + problem
 			tried[name] = append(slices.Clone(tried[name]), using[name])
+			if authorization.Status == acme.StatusPending { // The next order needs another one
+				_, _ = issuer.Client.DeactivateAuthorization(ctx, issuer.Account, started[0].Location)
+			}
 		}
 		started = started[1:]
 	}
 	return invalid, nil
+}
+
+// verdict reports whether the validation by a method ended and, if it failed, why. Some CAs, as step-ca, leave pending the
+// authorization of a challenge that failed: RFC 8555 has those that they try again by themselves in processing.
+func verdict(authorization acme.Authorization, method string) (decided bool, problem string) {
+	if authorization.Status == acme.StatusValid {
+		return true, ""
+	}
+	for _, challenge := range authorization.Challenges {
+		if challenge.Type == method && challenge.Error != nil && challenge.Status != acme.StatusProcessing {
+			return true, cmp.Or(challenge.Error.Detail, challenge.Error.Type, "it failed")
+		}
+	}
+	return authorization.Status != acme.StatusPending && authorization.Status != acme.StatusProcessing, "the authorization is " + authorization.Status
 }
 
 // finalize gets the certificate of an order whose names are all valid.
@@ -293,12 +335,20 @@ func (failure *stepError) Error() string {
 // problemOf is what the CA answered, or an empty one: err isn't of the CA.
 func problemOf(err error) acme.Problem {
 	var problem acme.Problem
+	var ofOrder *acme.Problem // That of an order that ended badly
+	if errors.As(err, &ofOrder) && ofOrder != nil {
+		return *ofOrder
+	}
 	errors.As(err, &problem)
 	return problem
 }
 
-// RateLimited reports whether the CA refuses more requests for now.
-func RateLimited(err error) bool { return problemOf(err).Type == acme.ProblemTypeRateLimited }
+// RateLimited reports whether the CA refuses whatever it is asked for now: not a limit of the domain alone, which Let's
+// Encrypt says in the text.
+func RateLimited(err error) bool {
+	problem := problemOf(err)
+	return problem.Type == acme.ProblemTypeRateLimited && !strings.Contains(problem.Detail, "too many certificates")
+}
 
 // AccountGone reports whether the CA doesn't know the account any more.
 func AccountGone(err error) bool { return problemOf(err).Type == acme.ProblemTypeAccountDoesNotExist }
@@ -315,7 +365,7 @@ func refusedNames(problem acme.Problem, names []string) (refused []acme.Identifi
 			refused = append(refused, acme.Identifier{Value: part.Identifier.Value, Type: part.Detail})
 		}
 	}
-	if len(refused) == 0 && (problem.Type == acme.ProblemTypeRejectedIdentifier || problem.Type == acme.ProblemTypeRateLimited) { // Only in the text
+	if len(refused) == 0 && slices.Contains([]string{acme.ProblemTypeRejectedIdentifier, acme.ProblemTypeRateLimited, acme.ProblemTypeCAA}, problem.Type) { // Only in the text
 		said := strings.FieldsFunc(problem.Detail, func(char rune) bool { return strings.ContainsRune(" ,:\"'", char) })
 		for _, name := range names {
 			if len(names) == 1 || slices.Contains(said, name) {

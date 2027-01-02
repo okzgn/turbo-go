@@ -282,9 +282,33 @@ func autoWanted(now time.Time) map[string][]string {
 	return wanted
 }
 
-// takeAutoCertificates gives the automatic certificates the names, in byName, that no valid one of a folder covers and,
-// in the automatic mode, those whose one is due. A site in the manual mode only uses them with HTTPS on ("S"), as it was
-// before they existed. Callers hold the global lock.
+// mayUseAuto reports whether a name can be served with an automatic certificate: one of the automatic mode, or of the
+// panel; in the manual mode, those of a site with HTTPS on ("S"), as it was before they existed. Once it expires, only the
+// site's own name goes on with it, while Certbot tries to get another one: that of its aliases and of the www that is
+// redirected to it isn't renewed, and they are better without HTTPS. Callers hold the global lock.
+func mayUseAuto(name string, valid bool, hosts map[string]autoHost, panelHosts map[string]bool) bool {
+	if _, auto := hosts[name]; auto || panelHosts[name] {
+		return true
+	}
+	if !valid {
+		return httpsEnabled(name)
+	}
+	if root, isWWW := strings.CutPrefix(name, "www."); isWWW && settingsOf(root).wwwToRoot {
+		return httpsEnabled(root)
+	}
+	return httpsEnabled(servingSite(name))
+}
+
+// autoCovers reports whether a valid automatic certificate covers a name. Callers hold the global lock.
+func autoCovers(name string) bool {
+	now := time.Now()
+	return slices.ContainsFunc(autoCertificates, func(certificate *autocert.Certificate) bool {
+		return slices.Contains(certificate.Leaf.DNSNames, name) && certificateValid(certificate.TLS, now)
+	})
+}
+
+// takeAutoCertificates gives the automatic certificates the names, in byName, that can use them (mayUseAuto) and that no
+// valid one of a folder covers or, in the automatic mode, whose one is due. Callers hold the global lock.
 func takeAutoCertificates(byName map[string]*tls.Certificate, now time.Time) {
 	if len(autoCertificates) == 0 {
 		return
@@ -297,7 +321,7 @@ func takeAutoCertificates(byName map[string]*tls.Certificate, now time.Time) {
 			}
 			for _, name := range certificateNames(certificate.TLS) {
 				_, auto := hosts[name]
-				if taken[name] || !auto && !panelHosts[name] && !httpsEnabled(servingSite(name)) {
+				if taken[name] || !mayUseAuto(name, valid, hosts, panelHosts) {
 					continue
 				}
 				current := byName[name]
@@ -461,7 +485,7 @@ func autoFolderProblem(folder string) string {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return "the folder of the automatic certificates can't be made: " + err.Error()
 	}
-	if err := writeFileAtomic(folder+"check", nil); err != nil {
+	if err := writeFileAtomic(folder+"check", make([]byte, 64<<10)); err != nil { // An empty one fits in a full disk
 		return "the automatic certificates can't be saved: " + err.Error()
 	}
 	_ = os.Remove(folder + "check")
@@ -539,7 +563,7 @@ func autoPass(ctx context.Context) {
 	if requested {
 		withGlobalLock(func() { autoWorking, autoRequested = autoRequested, nil })
 	}
-	publishReturnedNames()
+	publishChangedNames()
 	deleteExpiredAuto()
 	refreshAutoRenewals(ctx)
 	asked := make(map[string]bool)
@@ -865,21 +889,26 @@ func refreshAutoRenewals(ctx context.Context) {
 	}
 }
 
-// publishReturnedNames puts in use the certificates of the store for the names that came back to the automatic mode, as
-// an alias that is added again: nothing else publishes them.
-func publishReturnedNames() {
-	returned := false
+// publishChangedNames puts in use the certificates of the store for the names that came back, as an alias that is added
+// again or a site whose folder is there again, and takes the expired ones from those that can't go on with them: nothing
+// else publishes them.
+func publishChangedNames() {
+	changed := false
 	withReadLock(func() {
-		hosts, now := autoHosts(), time.Now()
+		if len(autoCertificates) == 0 {
+			return
+		}
+		hosts, panelHosts, now := autoHosts(), panelAccess.Load().hosts, time.Now()
 		for _, certificate := range autoCertificates {
+			valid := certificateValid(certificate.TLS, now)
 			for _, name := range certificate.Leaf.DNSNames {
-				if _, auto := hosts[name]; auto && certificateFor(name) == nil && certificateValid(certificate.TLS, now) {
-					returned = true
+				if used := certificateFor(name); valid && used == nil || !valid && used == certificate.TLS {
+					changed = changed || mayUseAuto(name, valid, hosts, panelHosts) == valid
 				}
 			}
 		}
 	})
-	if returned {
+	if changed {
 		withGlobalLock(publishCertificates)
 	}
 }

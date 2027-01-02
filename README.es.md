@@ -106,7 +106,7 @@ Turbo guarda sus ajustes en `turbo.config`, un archivo JSON del directorio de si
 | `TURBO_USER`, `TURBO_PASSWORD` | Credenciales del panel, por encima de las de la configuración. Como máximo, 24 y 64 bytes; Turbo no arranca si están definidas pero vacías. |
 | `TURBO_DIR` | Directorio de sitios (por defecto, el directorio de trabajo). |
 | `TURBO_HTTP_ADDR`, `TURBO_HTTPS_ADDR` | Direcciones en las que escucha: `host:puerto`, `:puerto` o solo el puerto (`:80` y `:443` por defecto). |
-| `TURBO_ACME_CA` | Dirección del directorio de otra autoridad para los certificados automáticos, como la de pruebas de Let's Encrypt (`https://acme-staging-v02.api.letsencrypt.org/directory`), cuyos certificados no acepta ningún navegador. Para dejar de usarla, borre también la carpeta [`_auto`](./API_SPECIFICATION.es.md#86-detalle-operativo-certificados-automáticos-cfgac-cfgm-cfgpm-cfgn-cfgpn), con Turbo parado. |
+| `TURBO_ACME_CA` | Dirección del directorio de otra autoridad para los certificados automáticos, como la de pruebas de Let's Encrypt (`https://acme-staging-v02.api.letsencrypt.org/directory`), cuyos certificados no acepta ningún navegador. Una que pida una cuenta externa (EAB) no sirve. Para dejar de usarla, borre también la carpeta [`_auto`](./API_SPECIFICATION.es.md#86-detalle-operativo-certificados-automáticos-cfgac-cfgm-cfgpm-cfgn-cfgpn), con Turbo parado. |
 | `TURBO_SCRIPTS_WITHOUT_ISOLATION` | Con `1`, los scripts se ejecutan también donde los sitios no pueden tener [usuarios propios](#usuarios-de-los-sitios). |
 | `STATE_DIRECTORY` | Carpeta de los datos de Turbo: la lista de esos usuarios y sus carpetas personales (`/var/lib/turbo` o `C:\ProgramData\Turbo`). Dos Turbos en una máquina necesitan una cada uno. |
 
@@ -169,7 +169,7 @@ En Linux como root, y en Windows como administrador, Turbo da a cada sitio un us
 
 El certificado de un sitio es automático o manual. **Automatic SSL**, en "General settings", lo elige para todos y para el panel; **SSL**, en cada sitio, para ese.
 
-**Automático:** Turbo se lo pide a Let's Encrypt y lo renueva, cuando usted acepta sus condiciones en **Automatic SSL**. Hasta entonces no se pide nada.
+**Automático:** Turbo se lo pide a Let's Encrypt y lo renueva, cuando usted acepta sus condiciones en **Automatic SSL**, para todos los sitios o solo para los que elija. Hasta entonces no se pide nada.
 
 - Necesita los puertos 80 y 443 accesibles desde Internet, y el nombre en el DNS. Un nombre que falla no detiene a los demás: **SSL error**, en su sitio, dice por qué y cuándo se intenta otra vez.
 - Un dominio comparte certificado con sus subdominios y alias, hasta 100 nombres en cada uno. Son públicos, en los registros de certificados.
