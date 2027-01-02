@@ -2621,6 +2621,8 @@ func (action *panelAction) setSitesDir(value string) (bool, string) {
 		slog.Error(configErrorMessage(err, false))
 		return false, "The sites directory is not changed. " + configErrorMessage(err, false)
 	}
+	// With the HTTPS of its sites at once
+	loadAutoStore()
 	if end := sitesDir.Get(); !sameDir(end, resolved) { // Followed from there
 		message += ": " + end + ", where the \"M\" of the turbo.config of " + resolved + " leads"
 	}
@@ -2697,6 +2699,8 @@ func certificatePasswordNeeded(key string, form map[string][]string) bool {
 	switch key {
 	case "D": // Its scripts could no longer write, or could change more
 		return true
+	case "M": // What renews its certificate would stop doing it
+		return a != modeAuto
 	case "E":
 		return a == "" && settings.email != ""
 	case "A":
@@ -3141,6 +3145,10 @@ func consoleActionsAPI(apiPath string, currentSession string, viaCookie bool, re
 		apiPath = apiPath[3:]
 		if change := map[string]func(string, string) (bool, string){"U": renameSiteUser, "K": setSiteUserPassword}[apiPath]; change != nil {
 			action.changeSiteUser(change)
+			return true
+		}
+		if apiPath == "AC" || apiPath == "PM" || apiPath == "N" || apiPath == "PN" {
+			action.automaticCertificates(apiPath)
 			return true
 		}
 		if _, handlerExists := siteSSLSettingCheckers[apiPath]; handlerExists || apiPath == "PC" { // PC: the panel's certificate, of no site

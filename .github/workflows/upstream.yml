@@ -1,6 +1,7 @@
 # Looks for a newer Go of the series of customNetHttp/UPSTREAM, whose fixes the fork only gets by being regenerated
 # (customNetHttp/PATCHES.md), on every push. Every week and by hand, it also looks for known vulnerabilities in Turbo, in
-# the packages of Go that customNetHttp copies and in the crates of dx/, and for newer versions of mlua and LuaJIT.
+# the packages of Go that customNetHttp copies and in the crates of dx/, and for newer versions of acmez, mlua and
+# LuaJIT.
 name: Upstream Go
 
 on:
@@ -113,6 +114,15 @@ jobs:
         run: |
           bash .github/annotate.sh go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           bash .github/annotate.sh govulncheck ./...
+      - name: Newer acmez
+        shell: bash # With pipefail, for the tee
+        run: |
+          bash .github/annotate.sh go list -m -u -f '{{if .Update}}{{.Path}} {{.Version}} {{.Update.Version}}{{end}}' github.com/mholt/acmez/v3 | tee modules.txt
+          while read -r module locked latest; do
+            if [ -n "$latest" ]; then
+              echo "::warning::$module $latest is out, and go.mod has $locked: go get $module@$latest, go mod tidy, and run the tests"
+            fi
+          done < modules.txt
       - name: govulncheck of the Go packages that customNetHttp is made from
         # A program that uses the originals as Turbo uses its copies: what govulncheck finds in them, the fork has
         run: |

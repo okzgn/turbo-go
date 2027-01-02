@@ -91,12 +91,12 @@ jobs:
         run: |
           bash .github/annotate.sh go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           bash .github/annotate.sh govulncheck ./...
-      - name: gosec (the program, the package server and the expressions)
+      - name: gosec (the program, the package server, the expressions and the certificates)
         # Not customNetHttp: gosec can't load it
         run: |
           bash .github/annotate.sh go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
-          bash .github/annotate.sh gosec . ./server ./internal/expr
-          bash .github/annotate.sh env GOOS=windows gosec . ./server ./internal/expr # With the files of Windows
+          bash .github/annotate.sh gosec . ./server ./internal/expr ./internal/autocert
+          bash .github/annotate.sh env GOOS=windows gosec . ./server ./internal/expr ./internal/autocert # With the files of Windows
 
   tests:
     name: Tests (Linux)

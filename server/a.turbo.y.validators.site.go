@@ -37,11 +37,12 @@ import (
 const msgAnyHostSiteHasNoWWW = "The site * serves any host, IP addresses included: it has no www to redirect"
 
 // siteSSLSettingOrder is the order of the settings of "!": with R and W both at 1, R is applied and W refused.
-var siteSSLSettingOrder = []string{"S", "C", "R", "W", "E", "A", "Z", "D"}
+var siteSSLSettingOrder = []string{"M", "S", "C", "R", "W", "E", "A", "Z", "D"}
 
 var validCertbotAdapter = regexp.MustCompile(`^dns-[a-z0-9-]{2,30}$`) // A DNS plugin of Certbot, passed as --<adapter>
 
 var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
+	"M": setSiteMode,
 	"E": func(fromFile bool, args ...string) (bool, string) {
 		argCount := len(args)
 		if argCount < 3 || argCount > 5 {
@@ -291,6 +292,13 @@ var siteSSLSettingCheckers = map[string]func(bool, ...string) (bool, string){
 				return false, "HTTPS redirect already enabled"
 			}
 			if loadSiteCertificate(configKey, sitesDir.Get()+siteFolder(args[1], args[2])) != nil {
+				if siteIsAuto(args[1], args[2]) { // Its certificate comes by itself: until then, nothing is redirected (httpsRedirect)
+					if siteSSLConfig[configKey].https && !fromFile {
+						return false, "HTTPS redirect already enabled"
+					}
+					siteSSLConfig[configKey].https = true
+					return true, "HTTPS redirect enabled"
+				}
 				if !fromFile {
 					return false, "SSL certificates invalid or missing"
 				}

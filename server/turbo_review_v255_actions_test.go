@@ -144,6 +144,7 @@ var r255PanelActions = []r255PanelAction{
 	{name: "cfgS", form: "s=localhost&d=&a=1"}, {name: "cfgC", form: "s=localhost&d=&a=0", password: "b"}, {name: "cfgE", form: "s=localhost&d=&a=admin@example.test"},
 	{name: "cfgA", form: "s=localhost&d=&a=dns-route53", password: "b"}, {name: "cfgR", form: "s=localhost&d=&a=1"}, {name: "cfgW", form: "s=localhost&d=&a=1"},
 	{name: "cfgZ", form: "s=localhost&d=&a=1"}, {name: "cfgD", form: "s=localhost&d=&a=/", password: "b"}, {name: "cfgPC", form: "a=0", password: "b"},
+	{name: "cfgM", form: "s=localhost&d=&a=manual", password: "b"}, {name: "cfgAC", form: "a=auto&t=1", password: "b"}, {name: "cfgPM", form: "a=manual", password: "b"},
 	{name: "closeSessions", password: "b"}, {name: "hardUpload", form: "s=localhost&d=", password: "b"},
 }
 

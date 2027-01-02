@@ -14,7 +14,7 @@ A cross-platform HTTP web server with a real-time, visual management interface, 
 
 ## Key Features
 - **Sites:** unlimited domains, multi-level wildcard subdomains and aliases, managed from the panel and applied at once.
-- **HTTPS:** certificates issued and renewed through Certbot; TLS 1.3, and TLS 1.2 only with modern ciphers; HTTP/2.
+- **HTTPS:** certificates that Turbo gets and renews by itself from Let's Encrypt, or through Certbot; TLS 1.3, and TLS 1.2 only with modern ciphers; HTTP/2.
 - **Scripts:** a CGI for each request (PHP, with `php-cgi`), or a worker that Turbo keeps running, such as `dx-lua` for Lua in a sandbox ([mode dx](./API_SPECIFICATION.md#64-the-mode-dx-workers-that-turbo-keeps)).
 - **Isolation:** on Linux and Windows, the scripts of each site run with a system user of its own, which can't read other sites nor Turbo's settings ([users of the sites](#users-of-the-sites)).
 - **Reverse proxies:** each path of a site can be answered by another server or an internal port, with WebSockets and events ([proxies](#proxies)).
@@ -35,7 +35,7 @@ A cross-platform HTTP web server with a real-time, visual management interface, 
 - **Ports:** 80 and 443, or those of `TURBO_HTTP_ADDR` and `TURBO_HTTPS_ADDR`.
 - **Privileges:** root on Linux, or administrator on Windows, for each site to have its user. Without them Turbo serves the sites, but doesn't run their scripts unless you allow it ([users of the sites](#users-of-the-sites)).
 - **To build it:** the Go of [`go.mod`](./go.mod), which an older Go downloads by itself.
-- **To issue certificates:** [Certbot](https://certbot.eff.org/). Nothing else is needed to run Turbo.
+- **To issue certificates:** ports 80 and 443 reachable from the Internet. [Certbot](https://certbot.eff.org/) is only needed for those of a wildcard, or to do it by hand. Nothing else is needed to run Turbo.
 
 ## Installation
 
@@ -62,7 +62,7 @@ The first line that Turbo writes says its version, its commit and its Go: `level
 [`deploy/turbo.service`](./deploy/turbo.service) is a reference unit, with its installation explained in its comments. Turbo starts as root with only six capabilities, answers the requests as the unprivileged user `turbo`, which it makes, and has a private `/tmp`, no access to other homes or devices, and its messages in the journal (`journalctl -u turbo`).
 
 - If a PHP extension needs more than the unit allows, add it with `systemctl edit turbo`.
-- Install Certbot with apt or pip, not snap, which doesn't work under `NoNewPrivileges`.
+- If you use Certbot, install it with apt or pip, not snap, which doesn't work under `NoNewPrivileges`.
 - If you move the sites out of `/home/server`, change the paths of the unit.
 
 ### As a Windows Service
@@ -90,7 +90,7 @@ A site is a folder of the sites directory, named as its host, with a folder `@` 
 ### Give the Panel a Host of Its Own
 By default the panel answers on every host, so a page of any of your sites shares its origin and could use the administrator's session. In **Where the panel answers** (`PA`), set a host that serves no site, such as `admin.example.com`, and, if you want, the networks that may reach it. Turbo then refuses a site on that host.
 
-**Panel certificate** issues and renews its certificate. You can also put `fullchain.pem` and `privkey.pem` in the folder `turbo.panel` of the sites directory, which you then renew yourself. With a certificate, the panel redirects to HTTPS and sends HSTS for a year; without one, credentials travel in clear text.
+Its certificate is [automatic](#certificates) as those of the sites; with **Panel SSL: manual**, **Panel certificate** issues and renews it with Certbot. You can also put `fullchain.pem` and `privkey.pem` in the folder `turbo.panel` of the sites directory, which you then renew yourself. With a certificate, the panel redirects to HTTPS and sends HSTS for a year; without one, credentials travel in clear text.
 
 ### Customize the Panel
 Copy [`server/turbo.dev`](./server/turbo.dev) to the sites directory and change its files; those that are missing are served from the binary. Turbo sends your pages with `frame-ancestors 'none'` alone: give them a `Content-Security-Policy` of their own in their `<head>`.
@@ -106,6 +106,7 @@ Turbo keeps its settings in `turbo.config`, a JSON file of the sites directory t
 | `TURBO_USER`, `TURBO_PASSWORD` | Credentials of the panel, over those of the configuration. At most 24 and 64 bytes; Turbo doesn't start if they are set but empty. |
 | `TURBO_DIR` | Sites directory (the working directory by default). |
 | `TURBO_HTTP_ADDR`, `TURBO_HTTPS_ADDR` | Addresses to listen on: `host:port`, `:port` or the port (`:80` and `:443` by default). |
+| `TURBO_ACME_CA` | Address of the directory of another authority for the automatic certificates, such as the test one of Let's Encrypt (`https://acme-staging-v02.api.letsencrypt.org/directory`), whose certificates no browser accepts. To stop using it, delete also the folder [`_auto`](./API_SPECIFICATION.md#86-operational-detail-automatic-certificates-cfgac-cfgm-cfgpm-cfgn-cfgpn), with Turbo stopped. |
 | `TURBO_SCRIPTS_WITHOUT_ISOLATION` | `1` runs the scripts also where the sites can't have [users of their own](#users-of-the-sites). |
 | `STATE_DIRECTORY` | Folder of Turbo's data: the list of those users and their home folders (`/var/lib/turbo`, or `C:\ProgramData\Turbo`). Two Turbos in a machine need one each. |
 
@@ -166,11 +167,21 @@ On Linux as root, and on Windows as administrator, Turbo gives each site a syste
 
 ## Certificates
 
-Turbo uses the `fullchain.pem` and `privkey.pem` of each site's folder, issued by Certbot from the panel or put there by hand, and reads them again within 30 s of a change.
+The certificate of a site is automatic or manual. **Automatic SSL**, in "General settings", chooses it for all of them and for the panel; **SSL**, in each site, for that one.
+
+**Automatic:** Turbo asks Let's Encrypt for it and renews it, once you accept its terms in **Automatic SSL**. Until then, nothing is asked for.
+
+- It needs ports 80 and 443 reachable from the Internet, and the name in the DNS. A name that fails doesn't stop the others: **SSL error**, in its site, says why and when it is tried again.
+- A domain shares a certificate with its subdomains and aliases, up to 100 names in each one. They are public, in the certificate logs.
+- It doesn't redirect to HTTPS: **R. HTTPS** does, in each site.
+- A valid certificate in the folder of a site stays in use until it is due for renewal.
+- Wildcards, and the sites with a DNS adapter of Certbot, stay manual.
+
+**Manual:** Turbo uses the `fullchain.pem` and `privkey.pem` of each site's folder, issued by Certbot from the panel or put there by hand, and reads them again within 30 s of a change.
 
 - It renews daily the ones that it issued, from 30 days before they expire. Those put by hand are yours to renew.
 - What fails is in the log, along with what expires soon: `journalctl -u turbo | grep -iE 'level=(WARN|ERROR).*certificate'`.
-- "Delete SSL" deletes both files of a site and asks whether to stop using the certificate too.
+- **Delete SSL** deletes both files of a site and asks whether to stop using the certificate too.
 
 ## Logs
 
@@ -200,7 +211,7 @@ The scripts' errors go to Turbo's messages, with lines cut at 4 KiB. To keep all
 
 ## Commercial Version
 
-The commercial license adds integrated issuance of SSL certificates and smarter rate limiting and routing. Contact: https://okzgn.com/#contact or https://okzgn.github.io/#contact
+The commercial license adds smarter rate limiting and routing. Contact: https://okzgn.com/#contact or https://okzgn.github.io/#contact
 
 ## Contributing
 
@@ -215,6 +226,6 @@ Turbo has a dual license:
 - **Open source:** [GNU AGPL v3](./LICENSE). If you modify Turbo and offer it as a service over a network, you must publish your changes under the same license.
 - **Commercial:** for proprietary projects, through the contacts above.
 
-Third-party components: the panel's font is Karla, Copyright (c) 2011-2012 Jonathan Pinhorn (jonpinhorn.typedesign@gmail.com), with Reserved Font Names 'Karla', under the [SIL Open Font License 1.1](./LICENSE.Karla.txt). `customNetHttp` is Go's `net/http` with [Turbo's patches](./customNetHttp/PATCHES.md), under the BSD 3-Clause License ([LICENCE](./customNetHttp/LICENCE), [PATENTS](./customNetHttp/PATENTS), [NOTICE](./customNetHttp/NOTICE)).
+Third-party components: the panel's font is Karla, Copyright (c) 2011-2012 Jonathan Pinhorn (jonpinhorn.typedesign@gmail.com), with Reserved Font Names 'Karla', under the [SIL Open Font License 1.1](./LICENSE.Karla.txt). `customNetHttp` is Go's `net/http` with [Turbo's patches](./customNetHttp/PATCHES.md), under the BSD 3-Clause License ([LICENCE](./customNetHttp/LICENCE), [PATENTS](./customNetHttp/PATENTS), [NOTICE](./customNetHttp/NOTICE)). The automatic certificates use [acmez](https://github.com/mholt/acmez), by Matthew Holt, under the Apache License 2.0, and the modules `crypto`, `net` and `text` of [golang.org/x](https://pkg.go.dev/golang.org/x), under the BSD 3-Clause License.
 
 Copyright (C) 2026 [OKZGN](https://okzgn.com)

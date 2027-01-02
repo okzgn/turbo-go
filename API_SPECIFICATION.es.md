@@ -44,8 +44,8 @@ El token nunca se lee de la URL.
 | Parámetro | Acciones |
 |---|---|
 | `c` | `addMIME`, `addHeader`, `addPreprocessor`, y `addRewrite` si su destino es `http://…`, `https://…`, un proxy o una expresión, o su origen está [en el endpoint de un proxy](#proxies) |
-| `b` | Todos los `set<CLAVE>`, `closeSessions`, `delSite`, `delMIME`, `delHeader`, `delPreprocessor`, `addDenied`, `addHttpCodeResponse`, `delHttpCodeResponse`, `addCharsReplace`, `delCharsReplace`, `hardUpload`, `cfgU`, `cfgK`, `cfgD`; `cfgC`, `cfgPC` y `cfgS` con `a=0` |
-| `b`, en algunos casos | `cfgE` que quita un e-mail guardado; `cfgA`, `cfgC` y `cfgPC` con otro adaptador que el guardado; `delRewrite` de un proxy, o [en su endpoint](#proxies) |
+| `b` | Todos los `set<CLAVE>`, `closeSessions`, `delSite`, `delMIME`, `delHeader`, `delPreprocessor`, `addDenied`, `addHttpCodeResponse`, `delHttpCodeResponse`, `addCharsReplace`, `delCharsReplace`, `hardUpload`, `cfgU`, `cfgK`, `cfgD`, `cfgAC`; `cfgC`, `cfgPC` y `cfgS` con `a=0` |
+| `b`, en algunos casos | `cfgE` que quita un e-mail guardado; `cfgA`, `cfgC` y `cfgPC` con otro adaptador que el guardado; `cfgM` y `cfgPM` con un `a` distinto de `auto`; `delRewrite` de un proxy, o [en su endpoint](#proxies) |
 
 A las demás les basta la sesión.
 
@@ -181,7 +181,7 @@ Devuelven la configuración en uso como JSON, y les basta la sesión.
 | `_` | Reemplazos de caracteres ([§7.3]) |
 | `@` | IP denegadas, con la fecha UNIX hasta la que lo están ([§7.1]) |
 | `#` | Plantillas de las páginas de error ([§7.2]) |
-| `.` | Ajustes globales ([§5]), sin las credenciales. `PCC` es el estado del certificado del panel; `PCE` y `PCA`, su e-mail y su adaptador, llegan cuando están puestos ([§8.2]). `ISO` es `1` si los scripts de cada sitio se ejecutan con un usuario propio ([§8.5]) y, si no, el aviso que dice por qué. `DEF` es `1` mientras el panel tenga la contraseña por defecto |
+| `.` | Ajustes globales ([§5]), sin las credenciales. `PCC` es el estado del certificado del panel; `PCE` y `PCA`, su e-mail y su adaptador, llegan cuando están puestos ([§8.2]). `CAA`, `CAH`, `CAU`, `PMM`, `PMS` y `PMU` son de los certificados automáticos ([§8.6]). `ISO` es `1` si los scripts de cada sitio se ejecutan con un usuario propio ([§8.5]) y, si no, el aviso que dice por qué. `DEF` es `1` mientras el panel tenga la contraseña por defecto |
 
 Una entrada que no se puede borrar llega como `{"f": <valor>}`.
 
@@ -193,11 +193,14 @@ Una entrada que no se puede borrar llega como `{"f": <valor>}`.
 {
   "": { "&": { "example.org": "" },
         "!": { "S": "1", "C": "1", "R": "0", "W": "1", "E": "contact%40example.com", "A": "", "Z": "0",
-               "D": "uploads%2Cdata%2Fcache", "U": "tb-example", "UI": "", "UK": "1" } },
+               "D": "uploads%2Cdata%2Fcache", "U": "tb-example", "UI": "", "UK": "1",
+               "MM": "auto", "MS": "active", "MU": "2027-04-01" } },
   "api": { "!": { "S": "1", "C": "1", "R": "0", "W": "0", "E": "api%40example.com", "A": "dns-route53", "Z": "0",
-                  "D": "", "U": "tb-example", "UI": "example.com", "UK": "1" } },
+                  "D": "", "U": "tb-example", "UI": "example.com", "UK": "1",
+                  "MM": "manual", "MS": "", "MU": "" } },
   "*.dev": { "!": { "S": "0", "C": "0", "R": "0", "W": "0", "E": "", "A": "", "Z": "0",
-                    "D": "", "U": "tb-dev", "UI": "", "UK": "0" } }
+                    "D": "", "U": "tb-dev", "UI": "", "UK": "0",
+                    "MM": "manual", "MS": "", "MU": "" } }
 }
 ```
 
@@ -214,8 +217,11 @@ Una entrada que no se puede borrar llega como `{"f": <valor>}`.
 | `U` | Usuario que ejecuta los scripts | Su nombre, codificado para URL. Vacío, no lo hay o todavía se está creando | `cfgU` |
 | `UI` | De qué sitio es ese usuario | Vacío si es propio; si no, el sitio, codificado para URL | `cfgU` |
 | `UK` | Si se puede usar con una contraseña | `1` o `0` | `cfgK` |
+| `M` | Modo elegido para su certificado | `auto` o `manual`. Sin uno, no está | `cfgM` |
+| `MM` | Modo que tiene su certificado | `auto` o `manual` ([§8.6]) | `cfgM`, `cfgAC` |
+| `MS`, `MU` | Estado de su certificado automático, y su fecha | Véase [§8.6] | |
 
-`U`, `UI` y `UK` solo están en las consultas, no en `turbo.config` ([§8.5]).
+`U`, `UI`, `UK`, `MM`, `MS` y `MU` solo están en las consultas, no en `turbo.config`.
 
 ### 4.3. Obtener Datos Detallados de un Subdominio
 
@@ -357,7 +363,7 @@ Escribe `turbo.config`, con un hash de la contraseña y nunca la contraseña. Re
 | Clave | Contenido |
 |---|---|
 | `^` | `v`, el esquema: `2`. Sin él, el archivo es del esquema 1 |
-| `.` | Los ajustes de las tablas de arriba, por el nombre que sigue a `set`; `U`, el usuario; `PH`, el hash de la contraseña; `PCE` y `PCA` ([§8.2]). Una `P` con una contraseña en texto plano (de 1 a 64 bytes) se lee si no hay `PH`, y se guarda como un hash |
+| `.` | Los ajustes de las tablas de arriba, por el nombre que sigue a `set`; `U`, el usuario; `PH`, el hash de la contraseña; `PCE` y `PCA` ([§8.2]); `CM`, `CE`, `CT` y `PCM` ([§8.6]). Una `P` con una contraseña en texto plano (de 1 a 64 bytes) se lee si no hay `PH`, y se guarda como un hash |
 | Un sitio | Sus subdominios, `""` para el propio sitio, con las listas de [§4.3]. En `!`, `E`, `A` y `D` van codificados para URL. `*` se escribe tal cual en los nombres, y como `#` en las carpetas |
 | `_`, `@`, `#` | Las listas de [§4.1], como `"clave": "valor"` |
 
@@ -730,12 +736,13 @@ Un token no puede tener un carácter reemplazado, ni contener otro token o estar
 
 ## 8. API de Certificados SSL y Redirecciones (`cfg<CLAVE>`)
 
-`POST /admin:inside:cfg<CLAVE>`, con el sitio en `s` y el subdominio en `d` (vacío para el propio sitio). `cfgPC` no lleva ninguno de los dos.
+`POST /admin:inside:cfg<CLAVE>`, con el sitio en `s` y el subdominio en `d` (vacío para el propio sitio). `cfgPC`, `cfgAC`, `cfgPM` y `cfgPN` no llevan ninguno de los dos.
 
 | Endpoint | `a` | Qué hace | Respuestas: 200, y 400 |
 |---|---|---|---|
 | `cfgC` | `1` o `0` | Emite o borra el certificado | Véase [§8.1] |
 | `cfgPC` | `1` o `0` | Lo mismo con el del panel | Véase [§8.2] |
+| `cfgAC`, `cfgM`, `cfgPM`, `cfgN`, `cfgPN` | Un modo, o `1` o `0` | Los certificados automáticos | Véase [§8.6] |
 | `cfgS` | `1` o `0`, exactamente | Activa o desactiva HTTPS ([§8.3]) | `"HTTPS redirect enabled"`, `"HTTPS redirect disabled"`; `"HTTPS redirect already enabled"`, `"SSL certificates invalid or missing"`, `"Invalid value: 0 or 1"` |
 | `cfgR` | `1` o `0` | Redirige `www.<sitio>` a `<sitio>` (301) | `"Redirect to root enabled"`, `"Redirect to root disabled"`; con `cfgW` activado, `"Redirect to www enabled"` |
 | `cfgW` | `1` o `0` | Redirige `<sitio>` a `www.<sitio>` (301) | `"Redirect to WWW enabled"`, `"Redirect to WWW disabled"`; con `cfgR` activado, `"Redirect to root enabled"` |
@@ -799,7 +806,7 @@ Uno puesto a mano en `turbo.panel/` también se usa, pero no se renueva. En modo
 
 ### 8.3. Detalle Operativo: Activación SSL en Caliente (`cfgS`)
 
-- **Con `a=1`**, Turbo carga `fullchain.pem` y `privkey.pem` de la carpeta del sitio y abre el puerto 443 (o `TURBO_HTTPS_ADDR`) si estaba cerrado, sin reiniciar. Desde entonces redirige el sitio de HTTP a HTTPS (301), en los hosts que cubre un certificado: un alias sin uno se sigue sirviendo por HTTP.
+- **Con `a=1`**, Turbo carga `fullchain.pem` y `privkey.pem` de la carpeta del sitio y abre el puerto 443 (o `TURBO_HTTPS_ADDR`) si estaba cerrado, sin reiniciar. Desde entonces redirige el sitio de HTTP a HTTPS (301), en los hosts que cubre un certificado: un alias sin uno se sigue sirviendo por HTTP. En el modo automático ([§8.6]) no hacen falta los archivos: el sitio se redirige cuando tiene un certificado.
 - **Con `a=0`**, deja de usar el certificado. Los archivos se quedan, y el puerto también. El host aún responde por HTTPS si lo cubre otro certificado en uso, como un comodín.
 - En una conexión TLS, cada nombre recibe el certificado que lo cubre. Sin uno, o sin un nombre (acceso por IP), la conexión se rechaza.
 
@@ -834,6 +841,49 @@ En Linux como root, y en Windows como administrador, los scripts de cada sitio s
 - **La carpeta de datos** (`STATE_DIRECTORY`) guarda las cuentas de los sitios, con sus números, nombres y contraseñas. Consérvela en un contenedor: sin ella, los sitios reciben cuentas nuevas (en Linux, nunca con el número de una `@`), sin los nombres ni las contraseñas que usted puso.
 - **En Windows, con `/` en `D`,** la `@` recibe un archivo vacío `turbo.keep`, que los scripts no pueden borrar: una `@` que no está vacía no se puede sustituir por un enlace.
 - **En Windows, lo que un script tiene abierto** y no suelta no se espera más de 2 segundos: su página responde 503 con `Retry-After: 2`. Para borrar un sitio, antes se termina lo que sus scripts tengan en marcha, si estorba.
+
+### 8.6. Detalle Operativo: Certificados Automáticos (`cfgAC`, `cfgM`, `cfgPM`, `cfgN`, `cfgPN`)
+
+En el modo automático, Turbo pide los certificados a una autoridad y los renueva por sí solo, sin Certbot: Let's Encrypt, o la de `TURBO_ACME_CA`. En el manual, son los de [§8.1] y [§8.2]. Hasta que se aceptan las condiciones de la autoridad, todos los sitios están en el modo manual.
+
+**El modo** de un sitio es el elegido para él (`M`). Sin uno, es el manual si tiene un adaptador (`A`) y, si no, el global (`CM`), automático por defecto. Un comodín sin alias y un nombre que no es público (`localhost`, `nas.lan`) son siempre manuales. Los hosts de `PA` que no sirve ningún sitio siguen la misma regla, con `PCM` y `PCA`.
+
+| Endpoint | Parámetros | Qué hace | Respuestas: 200, y 400 |
+|---|---|---|---|
+| `cfgAC` | `a`: `auto`, `manual` o vacío. `z`, si se envía: el e-mail para la autoridad, o vacío para ninguno. `t=1`: se aceptan sus condiciones. `b` | Pone el modo global, y olvida el elegido para cada sitio y para el panel. Con `a` vacío, solo cambia el e-mail | `"Automatic certificates: on. Save the configuration to keep it"`, `"Automatic certificates: off. Save the configuration to keep it"`, `"E-mail of the automatic certificates saved"`; `"The terms of the certificate authority must be accepted (t=1)"`, `"Invalid value: auto, manual or nothing"`, o qué falla en el e-mail |
+| `cfgM` | `s`, `d` y `a`: `auto`, `manual`, o vacío para no elegir ninguno. `b`, salvo con `a=auto` | Elige el modo de un sitio | `"Automatic certificate: on"`, `"Automatic certificate: off"`; `"No automatic certificate for \"<sitio>\": …"`, con el motivo |
+| `cfgPM` | `a` y `b`, como en `cfgM` | Elige el de los hosts propios del panel | `"Panel certificate: auto"`, `"Panel certificate: manual"`; `"The panel has no host of its own that can have a certificate"` |
+| `cfgN` | `s`, `d` y `a`: `0`, o `1` para intentar ya otra vez lo que falló | Dice cómo está el certificado de un sitio | `"Automatic certificate in use until <AAAA-MM-DD>"`; `"<nombre>: <motivo>. Next try: <AAAA-MM-DD HH:MM> UTC"`, `"The automatic certificates are off here"` |
+| `cfgPN` | `a`, como en `cfgN` | Lo mismo con el del panel | Las mismas |
+
+Mientras se pide, `cfgN` y `cfgPN` responden 202 `{"message":"Please wait, automatic certificate in process","status":"WAIT"}`: repita la petición con `a=0`. El panel lo hace cada 5 segundos.
+
+| Clave de `.` | Valor |
+|---|---|
+| `CM` | `manual`, si es el modo global |
+| `CE` | E-mail para la autoridad, si lo hay. No es el de Certbot (`E`, `PCE`) |
+| `CT` | `1`, si se aceptaron sus condiciones |
+| `PCM` | Modo elegido para los hosts propios del panel, si lo hay |
+| `CAA` | `1` si el modo automático funciona: se aceptaron las condiciones. Solo en las consultas, como las siguientes |
+| `CAH` | `0` si la dirección de HTTPS es solo de esta máquina |
+| `CAU` | Página de la autoridad con sus condiciones |
+| `PMM`, `PMS`, `PMU` | `MM`, `MS` y `MU` de los hosts propios del panel |
+
+| `MS` | Significado | `MU` |
+|---|---|---|
+| `active` | Todos los nombres del sitio tienen un certificado | Día en que caduca |
+| `working` | Se está pidiendo | Vacío |
+| `waiting` | Le toca pronto | Vacío |
+| `failed` | Algún nombre no lo tiene: `cfgN` dice por qué | Día del próximo intento |
+| Vacío | El modo es el manual | Vacío |
+
+- **Los nombres** de un certificado son los de un dominio, sus subdominios y sus alias, con `www.<sitio>` si `cfgR` lo redirige: 100 como máximo, y los demás en otro. Los del panel tienen el suyo.
+- **La validación** es HTTP-01 y, si falla, TLS-ALPN-01, que Turbo responde desde la memoria antes de los límites de peticiones. Un nombre que falla se deja fuera, y los demás reciben su certificado.
+- **Lo que falla** se intenta otra vez a los 15 minutos, y a las 1, 3, 6, 12 y 24 horas; un nombre que no está en el DNS, cada 15 minutos.
+- **La renovación** es cuando dice la autoridad (ARI, RFC 9773) o, si no lo dice, como en [§8.1].
+- **Un certificado válido de una carpeta** va primero, hasta que le toca renovarse. Si el modo automático no puede sustituirlo, Certbot sigue renovando los que Turbo emitió con él.
+- **Un sitio que vuelve al modo manual** sigue usando su certificado automático, si tiene `S`, hasta que caduca. Si no tenía un e-mail (`E`), recibe el de `CE`, con el que lo renueva Certbot.
+- **El almacén** es `turbo.certificates/_auto`, en el directorio de sitios, o, en Windows como administrador, `C:\ProgramData\Turbo\web\_auto`. Tiene la cuenta, los certificados con sus claves y lo que falló. Salvo en ese último caso, una copia de la carpeta de sitios se lo lleva.
 
 ---
 
@@ -889,7 +939,7 @@ El cuerpo de un 200 o de un 400 es un mensaje para mostrar al usuario, salvo en 
 | Código | Cuándo |
 |---|---|
 | `200` | Hecho |
-| `202` | Se está emitiendo un certificado ([§8.1]) |
+| `202` | Se está emitiendo un certificado ([§8.1], [§8.6]) |
 | `400` | Parámetros que faltan, no válidos (`"Invalid parameters"`) o lentos (`RT`), un recurso que no está, o una contraseña actual errónea. También un `Host` no válido, o un destino que no empieza por `/` |
 | `403` | Un login fallido ([§3.1]), o una petición con la cookie desde otro origen ([§1.2]) |
 | `404` | La acción no existe, o el panel no responde ahí (`PA`) |
@@ -930,4 +980,5 @@ Copyright (C) 2026 [OKZGN](https://okzgn.com)
 [§8.3]: #83-detalle-operativo-activación-ssl-en-caliente-cfgs
 [§8.4]: #84-detalle-operativo-archivos-precomprimidos-cfgz
 [§8.5]: #85-detalle-operativo-el-usuario-de-cada-sitio-cfgu-cfgk-cfgd
+[§8.6]: #86-detalle-operativo-certificados-automáticos-cfgac-cfgm-cfgpm-cfgn-cfgpn
 [§9]: #9-api-de-gestión-física-de-archivos-hardupload

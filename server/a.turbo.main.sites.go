@@ -115,5 +115,5 @@ func siteSettingsForPanel(domain string, subdomain string) string {
 	if withPassword {
 		password = "1"
 	}
-	return settings + "\",\"U\":" + jsonString(url.QueryEscape(name)) + ",\"UI\":" + jsonString(url.QueryEscape(siteOfFolder(of))) + ",\"UK\":" + jsonString(password) + "}"
+	return settings + "\",\"U\":" + jsonString(url.QueryEscape(name)) + ",\"UI\":" + jsonString(url.QueryEscape(siteOfFolder(of))) + ",\"UK\":" + jsonString(password) + autoStatusJSON(domain, subdomain) + "}"
 }

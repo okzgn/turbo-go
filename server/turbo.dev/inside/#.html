@@ -290,7 +290,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		addMimeLink, addHeaderLink, requestTimingFieldset, requestRateFieldset,
 		addAliasLink, addProxyLink, reservedKeysMap, entryLists, newEntryHandlersByContainer,
 		generalSettingsDefs, siteSettingsDefs, fieldsetLegendsList, signOutLink, closeSessionsLink, siteEmailLink,
-		siteUserLink, siteUserPasswordLink, writableFoldersLink, sitesHaveUsers;
+		siteUserLink, siteUserPasswordLink, writableFoldersLink, sitesHaveUsers, certificateTimers = {};
 	function $q(selector, single, root){ return (root || document)[!single ? 'querySelectorAll' : 'querySelector'](selector); }
 	function apiRequest(url, bodyOrOnSuccess, onSuccess, onError, xhr, isSuccessInSecondArg, responseTextOrHandler, handleError, context, requestBody){
 	    context = typeof this === 'function' ? this : parseResponse,
@@ -310,7 +310,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		// only 30 s without a byte going out, or 5 min after the last one (watchUpload).
 		isUpload = (!!bodyOrOnSuccess && typeof bodyOrOnSuccess == 'object'),
 		xhr.timeout = (isUpload ? 0 : (url.indexOf(':delSite') != -1 ? 300000 : 30000)),
-		xhr.onerror = function(){ handleError.call(this, 'Network error: try again', 0); },
+		xhr.onerror = function(){ handleError.call(this, 'Network error: try again', 0), (panelSSL.values['MM'] == 'auto' ? moveToHTTPS(0) : 0); }, // Its certificate may come at any moment
 		xhr.onabort = function(){ handleError.call(this, (stalledFor ? 'The upload stopped for ' + stalledFor + ' seconds: try again' : 'Request cancelled'), 499); },
 		xhr.ontimeout = function(){ handleError.call(this, 'No response in ' + (xhr.timeout / 1000) + ' seconds: try again', 408); },
 		xhr.onload = function(){
@@ -358,9 +358,11 @@ document.addEventListener('DOMContentLoaded', function(){
 		for(siteKey in sitesMap){
 			if(isReservedKey(siteKey)){ continue; }
 			// A domain whose root is kept without its @ has no settings
-			settings = sitesMap[siteKey][CONFIG_KEYS.SITE_CONFIG], createSiteEntry(container, siteKey, sitesMap[siteKey], !!settings && settings['S'] != null && settings['S'] != '0');
+			settings = sitesMap[siteKey][CONFIG_KEYS.SITE_CONFIG], createSiteEntry(container, siteKey, sitesMap[siteKey], hasHTTPS(settings));
 		}
 	}
+	// In the automatic mode, a site has HTTPS when it has a certificate; in the manual one, when it is redirected to it
+	function hasHTTPS(settings){ return !!settings && (settings['MM'] == 'auto' ? settings['MS'] == 'active' : settings['S'] != null && settings['S'] != '0'); }
 	function renderKeyValueList(container, dataMap, propertyName, extraArgs, entryKey){
 		for(entryKey in dataMap){ createKeyValueEntry(container, entryKey, propertyName, dataMap[entryKey], extraArgs); }
 	}
@@ -571,6 +573,12 @@ document.addEventListener('DOMContentLoaded', function(){
 		if(isOpen(context)){ siteSettingsDefs[settingKey].value = value, (typeof siteSettingsDefs[settingKey].setting != 'function' ? 0 : siteSettingsDefs[settingKey].setting(value)); }
 		return subdomain;
 	}
+	function markHTTPS(context, subdomain){ // In the list of its site, and in that of sites if it is its root
+		(context.subdomain ? [subdomain] : [subdomain, siteOf(context)]).forEach(function(marked){
+			if(hasHTTPS(subdomain[CONFIG_KEYS.SITE_CONFIG])){ marked._.element.dataset.hasHttps = ''; }
+			else { (delete marked._.element.dataset.hasHttps); }
+		});
+	}
 	function toggleSiteSubdomainView(subdomainEl, isSiteMode){
 		if(!isSiteMode){
 			subdomainEl.prepend(siteActionButtonsListMoveRef), subdomainEl.prepend(subdomainBreadcrumbLink);
@@ -639,6 +647,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	}
 	function updateNotices(general){
 		sitesHaveUsers = general['ISO'] == '1', setNotice('#isolation-notice', (sitesHaveUsers ? '' : general['ISO'] || '')),
+		setNotice('#certificates-notice', (general['CAA'] != '1' && general['CM'] != 'manual' && general['CAH'] == '1' ? 'Turbo can get the HTTPS certificates of the sites by itself. Turn it on, or keep doing it by hand, in "General settings": "Automatic SSL".' : '')),
 		setNotice('#password-notice', (general['DEF'] == '1' ? 'The panel has the default password (Admin), which only signs in from this machine. Change it in "General settings": "Change password".' : ''));
 	}
 	function loadInitialData(isRetry){
@@ -646,7 +655,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			if(typeof (a = parseJsonResponse(a)) == 'string'){ return (statusMessageEl.dataset.error = a); }
 			renderSitesList(sitesListSection, a), renderDormantSites(dormantSitesSection, a['~']), charReplacementMap = {};
 			for(b in a[CONFIG_KEYS.GENERAL_CONFIG]){ if(b in generalSettingsDefs && typeof generalSettingsDefs[b].value == 'undefined'){ generalSettingsDefs[b].value = a[CONFIG_KEYS.GENERAL_CONFIG][b]; } }
-			updatePanelAccessWarning(), updatePanelCertificate(a[CONFIG_KEYS.GENERAL_CONFIG]), updateNotices(a[CONFIG_KEYS.GENERAL_CONFIG]);
+			updatePanelAccessWarning(), updatePanelCertificate(a[CONFIG_KEYS.GENERAL_CONFIG]), updateAutomaticSSL(a[CONFIG_KEYS.GENERAL_CONFIG]), updateNotices(a[CONFIG_KEYS.GENERAL_CONFIG]);
 			for(b in a[CONFIG_KEYS.CHARS_REPLACE]){
 				isRetry = a[CONFIG_KEYS.CHARS_REPLACE][b], d = 0;
 				switch(typeof isRetry){
@@ -1016,10 +1025,7 @@ document.addEventListener('DOMContentLoaded', function(){
 			valueFn: toggleValue,
 			ok: function(context, value, subdomain){
 				if(!(subdomain = noteSetting(context, 'S', value))){ return; }
-				(context.subdomain ? [subdomain] : [subdomain, siteOf(context)]).forEach(function(marked){
-					if(value != '0'){ marked._.element.dataset.hasHttps = ''; }
-					else { (delete marked._.element.dataset.hasHttps); }
-				});
+				markHTTPS(context, subdomain);
 			},
 			setting: updateToggleButtonText
 		},
@@ -1042,6 +1048,15 @@ document.addEventListener('DOMContentLoaded', function(){
 					if(!sitesHaveUsers || (of && link == siteUserPasswordLink)){ link.parentNode.dataset.isHidden = ''; } // The password of the user of another site is changed there
 					else { (delete link.parentNode.dataset.isHidden); }
 				});
+			}
+		},
+		'MS': { element: true }, // The state and the date of its automatic certificate, which its mode (MM) shows
+		'MU': { element: true },
+		'MM': {
+			element: true,
+			setting: function(context){
+				context = getCurrentContext(), siteSSL.name = context.site, siteSSL.request = context.request;
+				['MM', 'MS', 'MU'].forEach(function(key){ siteSSL.values[key] = siteSettingsDefs[key].value; }), showSSL(siteSSL);
 			}
 		},
 		'UI': { element: true },
@@ -1094,21 +1109,11 @@ document.addEventListener('DOMContentLoaded', function(){
 			},
 			// keepFields notes the e-mail and the adapter of a site, for the next time that this dialog opens.
 			keepFields: function(context, email, adapter){ noteSetting(context, 'E', email), noteSetting(context, 'A', adapter); },
-			// poll asks for the certificate of context every 5 s while it is being issued, for 11 minutes at most, each
-			// site with its own timer.
+			// poll asks for the certificate of context while it is being issued, each site with its own timer.
 			poll: function(context, tries, def){
-				def = this, def.pollTimers = def.pollTimers || {}, clearTimeout(def.pollTimers[context.request]);
-				if(tries >= 132){ return (delete def.pollTimers[context.request]), (statusMessageEl.dataset.error = context.site + ': the certificate is still in process after 11 minutes: check again later'); }
-				def.pollTimers[context.request] = setTimeout(function(){
-					apiRequest('/admin:inside:cfgC' + context.request + '&a=1', function(r){
-						delete def.pollTimers[context.request], sayFor(context, 'ok', r), def.ok(context, '1', true);
-					}, function(e, s){
-						if(s === 'WAIT'){ return def.poll(context, tries + 1); }
-						delete def.pollTimers[context.request];
-						if(moveToHTTPS(s)){ return; }
-						sayFor(context, 'error', e), def.wait.setFalse(context), def.readAgain(context);
-					});
-				}, 5000);
+				def = this, pollCertificate('/admin:inside:cfgC' + context.request + '&a=1', context.site, tries, function(r){ sayFor(context, 'ok', r), def.ok(context, '1', true); }, function(e){
+					sayFor(context, 'error', e), def.wait.setFalse(context), def.readAgain(context);
+				});
 			},
 			setting: function(a, b){
 				b = getCurrentContext().site, this.wait.list[b] = this.wait.list[b] || {};
@@ -1308,16 +1313,20 @@ document.addEventListener('DOMContentLoaded', function(){
 		statusMessageEl.dataset.ok = 'The panel switches to HTTPS: reloading', setTimeout(function(){ self.location.reload(); }, 1500);
 		return true;
 	}
-	function pollPanelCertificate(tries){
-		clearTimeout(panelCertState.timer);
-		if(tries >= 132){ return (statusMessageEl.dataset.error = 'The panel certificate is still in process after 11 minutes: check again later'); }
-		panelCertState.timer = setTimeout(function(){
-			apiRequest('/admin:inside:cfgPC?a=1', function(r){ statusMessageEl.dataset.ok = r, panelCertState.status = true, updatePanelCertificate(); }, function(e, s){
-				if(s === 'WAIT'){ return pollPanelCertificate(tries + 1); }
-				if(moveToHTTPS(s)){ return; }
-				statusMessageEl.dataset.error = e, panelCertState.status = false, updatePanelCertificate();
+	// pollCertificate asks path again every 5 s, for 11 minutes at most, until what issues the certificate of name ends.
+	function pollCertificate(path, name, tries, ok, bad){
+		clearTimeout(certificateTimers[path]);
+		if(tries >= 132){ return (delete certificateTimers[path]), (statusMessageEl.dataset.error = name + ': the certificate is still in process after 11 minutes: check again later'); }
+		certificateTimers[path] = setTimeout(function(){
+			apiRequest(path, function(r){ delete certificateTimers[path], ok(r); }, function(e, s){
+				if(s === 'WAIT'){ return pollCertificate(path, name, tries + 1, ok, bad); }
+				delete certificateTimers[path];
+				if(!moveToHTTPS(s)){ bad(e); }
 			});
 		}, 5000);
+	}
+	function pollPanelCertificate(tries){
+		pollCertificate('/admin:inside:cfgPC?a=1', 'The panel', tries, function(r){ statusMessageEl.dataset.ok = r, panelCertState.status = true, updatePanelCertificate(); }, function(e){ statusMessageEl.dataset.error = e, panelCertState.status = false, updatePanelCertificate(); });
 	}
 	panelCertLink.onclick = function(a, email, adapter, password){
 		a.preventDefault();
@@ -1345,6 +1354,84 @@ document.addEventListener('DOMContentLoaded', function(){
 				});
 			} }
 		);
+	};
+	// The automatic certificates: the mode of a site (cfgM) or of the panel (cfgPM), how its certificate is (cfgN, cfgPN),
+	// and the mode of all of them, with the e-mail for the certificate authority (cfgAC). siteSSL is the site open.
+	var automaticSSL = { on: false, mode: '', email: '', terms: '' },
+		siteSSL = { name: '', request: '', values: {}, list: siteActionButtonsList, mode: $q('#btn-ssl-mode', 1), status: $q('#btn-ssl-status', 1) },
+		panelSSL = { name: 'the panel', request: '?', values: {}, list: generalSettingsFieldset, mode: $q('#btn-panel-ssl-mode', 1), status: $q('#btn-panel-ssl-status', 1) };
+	function updateAutomaticSSL(general){
+		automaticSSL = { on: general['CAA'] == '1', mode: general['CM'] || 'auto', email: general['CE'] || '', terms: general['CAU'] || '' },
+		$q('#btn-automatic-ssl', 1).innerText = 'Automatic SSL (' + (!automaticSSL.on || automaticSSL.mode == 'manual' ? 'off' : 'on') + ')',
+		$q('#btn-automatic-ssl-email', 1).parentNode.hidden = !automaticSSL.on,
+		['MM', 'MS', 'MU'].forEach(function(key){ panelSSL.values[key] = general['P' + key]; }), showSSL(panelSSL);
+	}
+	// showSSL shows the links of the mode of target, and asks for its certificate while it is being issued.
+	function showSSL(target, isAuto){
+		isAuto = target.values['MM'] == 'auto',
+		target.mode.innerText = (target == panelSSL ? 'Panel ' : '') + 'SSL: ' + (isAuto ? 'automatic' : 'manual'), target.mode.parentNode.hidden = !automaticSSL.on,
+		target.status.innerText = (target == panelSSL ? 'Panel ' : '') + 'SSL ' + ({ active: 'until ' + target.values['MU'], failed: 'error' }[target.values['MS']] || 'in process'),
+		$q('[data-ssl]', 0, target.list).forEach(function(item){ item.hidden = (item.dataset.ssl == 'auto') != isAuto; });
+		if(isAuto && (target.values['MS'] == 'waiting' || target.values['MS'] == 'working')){ followSSL(target); }
+	}
+	function sslContext(target){ return (target == panelSSL ? { site: '', request: '?' } : { site: target.name, domain: mainPanel.dataset.activeSite, subdomain: subdomainPanel.dataset.activeSubdomain || '', request: target.request }); }
+	// followSSL asks for the certificate of target until it is known how it ended, and reads it again. What is said then
+	// is of the site that was open.
+	function followSSL(target, context, path){
+		context = sslContext(target), path = target.status.getAttribute('href') + context.request + '&a=0';
+		if(certificateTimers[path]){ return; }
+		pollCertificate(path, target.name, 0, function(r){ sayFor(context, 'ok', r), readSSL(context); }, function(e){ sayFor(context, 'error', e), readSSL(context); });
+	}
+	// readSSL takes from the server the settings of the certificate of a site, or of the panel.
+	function readSSL(context){
+		apiRequest.call(parseProxyResponse, (!context.site ? '/admin:inside:sites' : '/admin:inside:subdomainData' + context.request), function(r, settings){
+			if(typeof (r = parseJsonResponse(r)) == 'string'){ return; }
+			if(!context.site){ return (updatePanelCertificate(r[CONFIG_KEYS.GENERAL_CONFIG]), updateAutomaticSSL(r[CONFIG_KEYS.GENERAL_CONFIG]), updateNotices(r[CONFIG_KEYS.GENERAL_CONFIG])); }
+			if(!(settings = r[CONFIG_KEYS.SITE_CONFIG])){ return; }
+			['S', 'E', 'MS', 'MU', 'MM'].forEach(function(key){ noteSetting(context, key, decodeSetting(settings[key])); }); // MM shows the ones before it
+			if(r = subdomainOf(context)){ markHTTPS(context, r); }
+		}, function(){});
+	}
+	[siteSSL, panelSSL].forEach(function(target){
+		target.mode.onclick = function(a, context, send){
+			a.preventDefault(), a.stopPropagation(), context = sslContext(target),
+			send = function(mode, password){
+				apiRequest(target.mode.getAttribute('href') + context.request + '&a=' + mode + (password == null ? '' : '&b=' + encodeURIComponent(password)), function(r){ sayFor(context, 'ok', r), readSSL(context); }, function(e){ sayFor(context, 'error', e); });
+			};
+			if(target.values['MM'] != 'auto'){ return showDialog('confirm', { text: 'Let Turbo get and renew the certificate of ' + target.name + '?\n\nThe one in use stays until it is due for renewal.', okFn: function(){ send('auto'); } }); }
+			showDialogSequence({ type: 'confirm', abortOnCancel: true, text: 'Stop getting the certificate of ' + target.name + ' automatically?\n\nThe one in use stays until it expires' + (target == panelSSL ? '' : ', if R. HTTPS is on') + '. From then on, it is renewed with Certbot, which needs an e-mail.' }, { text: 'Current password:', secret: true, required: true, abortOnCancel: true, okFn: function(z, password){ send('manual', password); } });
+		},
+		target.status.onclick = function(a, context, path){
+			a.preventDefault(), a.stopPropagation(), context = sslContext(target), path = target.status.getAttribute('href') + context.request + '&a=';
+			apiRequest(path + '0', function(r){ sayFor(context, 'ok', r), readSSL(context); }, function(e, s){
+				if(s === 'WAIT'){ return (sayFor(context, 'ok', e), readSSL(context)); }
+				showDialog('confirm', { text: e + '\n\nTry again now?', okFn: function(){
+					apiRequest(path + '1', function(r){ sayFor(context, 'ok', r), readSSL(context); }, function(e, s){ sayFor(context, (s === 'WAIT' ? 'ok' : 'error'), e), readSSL(context); });
+				} });
+			});
+		};
+	});
+	function changeAutomaticSSL(mode, email, password){ // Every site may change: the page reloads
+		apiRequest('/admin:inside:cfgAC?a=' + mode + (email == null ? '' : '&z=' + encodeURIComponent(email)) + (mode == 'auto' ? '&t=1' : '') + '&b=' + encodeURIComponent(password), function(r, reload){
+			reload = function(){ self.location.reload(); };
+			if(!mode){ return (statusMessageEl.dataset.ok = r, automaticSSL.email = email); }
+			showDialog('confirm', { text: r + ' ("Save configuration").\n\nThe page will reload.', okText: 'OK', cancelText: 'Close', okFn: reload, cancelFn: reload });
+		}, function(e){ statusMessageEl.dataset.error = e; });
+	}
+	$q('#btn-automatic-ssl', 1).onclick = function(a, email){
+		a.preventDefault(), a.stopPropagation();
+		var password = function(mode){ return { type: 'prompt', text: 'Current password:', secret: true, required: true, abortOnCancel: true, okFn: function(z, typed){ changeAutomaticSSL(mode, (mode == 'auto' ? email : null), typed); } }; },
+			turnOff = { type: 'confirm', abortOnCancel: true, text: (automaticSSL.on ? 'Stop getting certificates automatically?\n\nThe ones in use stay until they expire, in the sites with R. HTTPS on. From then on, they are renewed with Certbot, in the sites with an e-mail.' : 'Keep creating the certificates by hand, with Certbot?'), next: password('manual') };
+		if(automaticSSL.on && automaticSSL.mode != 'manual'){ return showDialog('confirm', turnOff); }
+		showDialog('confirm', {
+			text: 'Let Turbo get and renew the certificates of every site and of the panel?\n\n- You accept the terms of the certificate authority: ' + automaticSSL.terms + '\n- The certificates in use stay until they are due for renewal.\n- It applies to every site, whatever was chosen for it. Those with a DNS adapter or a wildcard stay manual.\n- The names of the sites will be public, in the certificate logs.\n- Ports 80 and 443 have to be reachable from the Internet.',
+			okFn: function(o){ o.next = { type: 'prompt', text: 'E-mail for the certificate authority (optional):', value: automaticSSL.email || panelCertState.email, abortOnCancel: true, okFn: function(z, typed){ email = (typed || '').trim(); }, next: password('auto') }; },
+			cancelFn: function(o){ o.next = (automaticSSL.mode == 'manual' ? null : turnOff); }
+		});
+	};
+	$q('#btn-automatic-ssl-email', 1).onclick = function(a, email){
+		a.preventDefault(), a.stopPropagation();
+		showDialogSequence({ text: 'E-mail for the certificate authority (optional):', value: automaticSSL.email, abortOnCancel: true, okFn: function(z, typed){ email = (typed || '').trim(); } }, { text: 'Current password:', secret: true, required: true, abortOnCancel: true, okFn: function(z, password){ changeAutomaticSSL('', email, password); } });
 	};
 	// The e-mail of a site's certificate (cfgE). Without it, the certificate stays and is no longer renewed. It has a
 	// handler of its own because 'E' of siteSettingsDefs is a field of the dialog of "Create SSL", which sends no empty
@@ -1718,6 +1805,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	</header>
 	<p id="isolation-notice" class="fixed-notice" data-is-hidden></p>
 	<p id="password-notice" class="fixed-notice" data-is-hidden></p>
+	<p id="certificates-notice" class="fixed-notice" data-is-hidden></p>
 	<aside>
 		<fieldset id="sec-general-settings">
 			<legend>General settings</legend>
@@ -1727,7 +1815,11 @@ document.addEventListener('DOMContentLoaded', function(){
 				<li><a id="btn-close-sessions" href="/admin:inside:closeSessions">Close every session</a></li>
 				<li><a href="/admin:inside:setM">Sites directory</a></li>
 				<li><a href="/admin:inside:setPA">Where the panel answers</a></li>
-				<li><a id="btn-panel-cert" href="/admin:inside:cfgPC">Panel certificate</a></li>
+				<li><a id="btn-automatic-ssl" href="/admin:inside:cfgAC">Automatic SSL</a></li>
+				<li hidden><a id="btn-automatic-ssl-email" href="/admin:inside:cfgAC">Automatic SSL e-mail</a></li>
+				<li hidden><a id="btn-panel-ssl-mode" href="/admin:inside:cfgPM">Panel SSL</a></li>
+				<li data-ssl="auto" hidden><a id="btn-panel-ssl-status" href="/admin:inside:cfgPN">Panel SSL</a></li>
+				<li data-ssl="manual"><a id="btn-panel-cert" href="/admin:inside:cfgPC">Panel certificate</a></li>
 				<li><a data-text="Save, overwriting the configuration?" href="/admin:inside:setC">Save configuration</a></li>
 			</ul>
 		</fieldset>
@@ -1781,8 +1873,10 @@ document.addEventListener('DOMContentLoaded', function(){
 		<form id="form-file-upload"><input type="file" name="f" multiple webkitdirectory mozdirectory></form>
 		<a id="link-site-breadcrumb" class="breadcrumb-frame" href="/admin:inside:"></a>
 		<ul id="list-site-actions">
-			<li><a data-true-text="Generate an SSL certificate?" data-false-text="Delete the SSL certificate?" data-wait-text="Get the certificate's response?" data-true="Create SSL" data-false="Delete SSL" data-wait="SSL response" href="/admin:inside:cfgC">Create SSL</a></li>
-			<li><a id="btn-site-email" href="/admin:inside:cfgE">E-mail</a></li>
+			<li hidden><a id="btn-ssl-mode" href="/admin:inside:cfgM">SSL</a></li>
+			<li data-ssl="auto" hidden><a id="btn-ssl-status" href="/admin:inside:cfgN">SSL</a></li>
+			<li data-ssl="manual"><a data-true-text="Generate an SSL certificate?" data-false-text="Delete the SSL certificate?" data-wait-text="Get the certificate's response?" data-true="Create SSL" data-false="Delete SSL" data-wait="SSL response" href="/admin:inside:cfgC">Create SSL</a></li>
+			<li data-ssl="manual"><a id="btn-site-email" href="/admin:inside:cfgE">E-mail</a></li>
 			<li><a data-true-text="Enable the HTTPS redirect?" data-false-text="Disable the HTTPS redirect?" data-true="R. HTTPS" data-false="No r. HTTPS" href="/admin:inside:cfgS">R. HTTPS</a></li>
 			<li><a data-true-text="Enable the redirect from root to www?" data-false-text="Disable the redirect from root to www?" data-true="R. www" data-false="No r. www" href="/admin:inside:cfgW">R. www</a></li>
 			<li><a data-true-text="Enable the redirect from www to root?" data-false-text="Disable the redirect from www to root?" data-true="R. root" data-false="No r. root" href="/admin:inside:cfgR">R. root</a></li>

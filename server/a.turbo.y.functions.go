@@ -852,6 +852,7 @@ func publishCertificates() {
 			}
 		}
 	}
+	takeAutoCertificates(byName, now)
 	certificatesByName.Store(&byName)
 	scheduleCertificatesPublish(now)
 }
@@ -868,7 +869,10 @@ func scheduleCertificatesPublish(now time.Time) {
 		certificatesPublishTimer = nil
 	}
 	var next time.Time
-	certificates := make([]*tls.Certificate, 0, len(siteCertificates)+1)
+	certificates := make([]*tls.Certificate, 0, len(siteCertificates)+len(autoCertificates)+1)
+	for _, certificate := range autoCertificates {
+		certificates = append(certificates, certificate.TLS)
+	}
 	for _, cert := range siteCertificates {
 		certificates = append(certificates, cert)
 	}
@@ -1517,16 +1521,21 @@ func issuedByTurbo(certDir string) bool {
 // turbo.certificates) and that are due. It logs those that can't be read, which are never due, and those that expire
 // without being renewed. It runs at the start and daily.
 func renewCertificates() {
-	type renewal struct{ siteKey, certDir, siteDir, lineageDir string }
+	type renewal struct {
+		siteKey, certDir, siteDir, lineageDir string
+		fromAuto                              bool // It is served with an automatic certificate (servedByDueAuto)
+	}
 	var candidates, due []renewal
 	renewing := make(map[string]bool) // The keys of the attempts of this pass (startCertbot)
 	var certificatesDir, panelDir string
 	var epoch uint64
-	panelCandidate := false
+	panelCandidate, panelFromAuto := false, false
+	var auto map[string]autoHost
 	// The epoch goes with these folders: no attempt starts with them if setM changes the sites directory meanwhile
 	withReadLock(func() {
-		base := sitesDir.Get()
+		base, now := sitesDir.Get(), time.Now()
 		epoch = certSitesEpoch
+		auto = autoHosts()
 		certificatesDir, panelDir = certificatesFolder(), base+panelCertDirName+"/"
 		for domain := range sitesMap {
 			for subdomain := range sitesMap[domain] {
@@ -1535,13 +1544,26 @@ func renewCertificates() {
 					lineageDir = certificatesDir + changeWildcards(domain) + "/archive/" + siteKey
 				}
 				if settingsOf(siteKey).email != "" {
-					candidates = append(candidates, renewal{siteKey, certificatesDir + changeWildcards(siteKey), base + siteFolder(domain, subdomain), lineageDir}) // certDir as in the "C" validator
+					candidates = append(candidates, renewal{siteKey, certificatesDir + changeWildcards(siteKey), base + siteFolder(domain, subdomain), lineageDir, httpsEnabled(siteKey) && servedByDueAuto(siteKey, auto, now)}) // certDir as in the "C" validator
 				}
 			}
 		}
 		panelCandidate = panelCertEmail != "" && len(panelOwnHosts()) > 0
+		panelFromAuto = panelCandidate && slices.ContainsFunc(panelOwnHosts(), func(name string) bool { return servedByDueAuto(name, auto, now) })
 	})
+	// leftToAuto reports whether the automatic mode takes care of every name of a certificate that is due
+	leftToAuto := func(leaf *x509.Certificate, names ...string) (left bool) {
+		withReadLock(func() {
+			left = !slices.ContainsFunc(names, func(name string) bool { return !autoTakesCare(name, leaf, auto, time.Now()) })
+		})
+		return left
+	}
 	for _, site := range candidates {
+		if site.fromAuto {
+			due = append(due, site)
+			renewing[site.siteKey] = true
+			continue
+		}
 		// Issued by Turbo: it has its folder or, a subdomain issued by v2.3, its lineage in the domain's
 		// (keepSubdomainLineages)
 		if !issuedByTurbo(site.certDir) && (site.lineageDir == "" || !issuedByTurbo(site.lineageDir)) {
@@ -1549,21 +1571,29 @@ func renewCertificates() {
 		}
 		switch leaf, err := certificateInFile(site.siteDir + certFileName); {
 		case err == nil && !time.Now().Before(certificateDueAt(leaf)):
+			if leftToAuto(leaf, site.siteKey) {
+				continue
+			}
 			due = append(due, site)
 			renewing[site.siteKey] = true
 		case err != nil && !os.IsNotExist(err): // Not there, it was deleted: there is nothing to renew
 			slog.Warn("The certificate of a site can't be read, so it isn't renewed: put it right, or create it again", "site", site.siteKey, "error", err)
 		}
 	}
-	if panelCandidate && issuedByTurbo(certificatesDir+panelCertDirName) {
+	if panelFromAuto {
+		renewing[panelCertDirName] = true
+	} else if panelCandidate && issuedByTurbo(certificatesDir+panelCertDirName) {
 		switch leaf, err := certificateInFile(panelDir + certFileName); {
 		case err == nil && !time.Now().Before(certificateDueAt(leaf)):
-			renewing[panelCertDirName] = true
+			if !leftToAuto(leaf, panelOwnHosts()...) {
+				renewing[panelCertDirName] = true
+			}
 		case err != nil && !os.IsNotExist(err):
 			slog.Warn("The panel's certificate can't be read, so it isn't renewed: put it right, or create it again", "error", err)
 		}
 	}
 	warnCertificatesEnding(renewing)
+	warnAutoCertificatesEnding()
 	for _, site := range due {
 		withGlobalLock(func() {
 			if epoch == certSitesEpoch { // Else the sites directory changed (setM): these folders are of the one left

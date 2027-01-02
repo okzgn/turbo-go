@@ -14,7 +14,7 @@ Un servidor web HTTP multiplataforma, en un solo binario y con una interfaz visu
 
 ## Características Principales
 - **Sitios:** dominios ilimitados, subdominios comodín multinivel y alias, que se administran desde el panel y se aplican al momento.
-- **HTTPS:** certificados emitidos y renovados con Certbot; TLS 1.3, y TLS 1.2 solo con cifrados modernos; HTTP/2.
+- **HTTPS:** certificados que Turbo consigue y renueva por sí solo de Let's Encrypt, o con Certbot; TLS 1.3, y TLS 1.2 solo con cifrados modernos; HTTP/2.
 - **Scripts:** un CGI para cada petición (PHP, con `php-cgi`), o un worker que Turbo mantiene en marcha, como `dx-lua` para Lua en un sandbox ([modo dx](./API_SPECIFICATION.es.md#64-el-modo-dx-workers-que-turbo-mantiene)).
 - **Aislamiento:** en Linux y Windows, los scripts de cada sitio se ejecutan con un usuario del sistema propio, que no puede leer otros sitios ni los ajustes de Turbo ([usuarios de los sitios](#usuarios-de-los-sitios)).
 - **Proxies inversos:** a cada ruta de un sitio puede responder otro servidor o un puerto interno, con WebSockets y eventos ([proxies](#proxies)).
@@ -35,7 +35,7 @@ Un servidor web HTTP multiplataforma, en un solo binario y con una interfaz visu
 - **Puertos:** 80 y 443, o los de `TURBO_HTTP_ADDR` y `TURBO_HTTPS_ADDR`.
 - **Privilegios:** root en Linux, o administrador en Windows, para que cada sitio tenga su usuario. Sin ellos, Turbo sirve los sitios, pero no ejecuta sus scripts salvo que usted lo permita ([usuarios de los sitios](#usuarios-de-los-sitios)).
 - **Para compilarlo:** el Go de [`go.mod`](./go.mod), que un Go anterior descarga por sí solo.
-- **Para emitir certificados:** [Certbot](https://certbot.eff.org/). Para ejecutar Turbo no hace falta nada más.
+- **Para emitir certificados:** los puertos 80 y 443 accesibles desde Internet. [Certbot](https://certbot.eff.org/) solo hace falta para los de un comodín, o para hacerlo a mano. Para ejecutar Turbo no hace falta nada más.
 
 ## Instalación
 
@@ -62,7 +62,7 @@ La primera línea que escribe Turbo dice su versión, su commit y su Go: `level=
 [`deploy/turbo.service`](./deploy/turbo.service) es una unidad de referencia, con su instalación explicada en los comentarios. Turbo arranca como root con solo seis privilegios (capabilities) y responde a las peticiones como el usuario `turbo`, que crea él mismo y no tiene ninguno. Tiene un `/tmp` propio, no llega a otras carpetas personales ni a los dispositivos, y deja sus mensajes en el journal (`journalctl -u turbo`).
 
 - Si una extensión de PHP necesita más de lo que permite la unidad, añádalo con `systemctl edit turbo`.
-- Instale Certbot con apt o pip, y no con snap, que no funciona con `NoNewPrivileges`.
+- Si usa Certbot, instálelo con apt o pip, y no con snap, que no funciona con `NoNewPrivileges`.
 - Si saca los sitios de `/home/server`, cambie las rutas de la unidad.
 
 ### Como Servicio de Windows
@@ -90,7 +90,7 @@ Un sitio es una carpeta del directorio de sitios, con el nombre de su host y, de
 ### Dar al Panel un Host Propio
 Por defecto, el panel responde en todos los hosts, así que una página de cualquiera de sus sitios comparte el origen del panel y podría usar la sesión del administrador. En **Where the panel answers** (`PA`), ponga un host que no sirva ningún sitio, como `admin.example.com`, y, si quiere, las redes que pueden llegar a él. Turbo rechaza entonces un sitio en ese host.
 
-**Panel certificate** emite y renueva su certificado. También puede poner `fullchain.pem` y `privkey.pem` en la carpeta `turbo.panel` del directorio de sitios, y entonces los renueva usted. Con un certificado, el panel redirige a HTTPS y envía HSTS por un año; sin él, las credenciales viajan sin cifrar.
+Su certificado es [automático](#certificados), como los de los sitios; con **Panel SSL: manual**, **Panel certificate** lo emite y lo renueva con Certbot. También puede poner `fullchain.pem` y `privkey.pem` en la carpeta `turbo.panel` del directorio de sitios, y entonces los renueva usted. Con un certificado, el panel redirige a HTTPS y envía HSTS por un año; sin él, las credenciales viajan sin cifrar.
 
 ### Personalizar el Panel
 Copie [`server/turbo.dev`](./server/turbo.dev) al directorio de sitios y cambie sus archivos; los que falten se sirven desde el binario. Turbo envía las páginas que usted ponga solo con `frame-ancestors 'none'`: deles una `Content-Security-Policy` propia en su `<head>`.
@@ -106,6 +106,7 @@ Turbo guarda sus ajustes en `turbo.config`, un archivo JSON del directorio de si
 | `TURBO_USER`, `TURBO_PASSWORD` | Credenciales del panel, por encima de las de la configuración. Como máximo, 24 y 64 bytes; Turbo no arranca si están definidas pero vacías. |
 | `TURBO_DIR` | Directorio de sitios (por defecto, el directorio de trabajo). |
 | `TURBO_HTTP_ADDR`, `TURBO_HTTPS_ADDR` | Direcciones en las que escucha: `host:puerto`, `:puerto` o solo el puerto (`:80` y `:443` por defecto). |
+| `TURBO_ACME_CA` | Dirección del directorio de otra autoridad para los certificados automáticos, como la de pruebas de Let's Encrypt (`https://acme-staging-v02.api.letsencrypt.org/directory`), cuyos certificados no acepta ningún navegador. Para dejar de usarla, borre también la carpeta [`_auto`](./API_SPECIFICATION.es.md#86-detalle-operativo-certificados-automáticos-cfgac-cfgm-cfgpm-cfgn-cfgpn), con Turbo parado. |
 | `TURBO_SCRIPTS_WITHOUT_ISOLATION` | Con `1`, los scripts se ejecutan también donde los sitios no pueden tener [usuarios propios](#usuarios-de-los-sitios). |
 | `STATE_DIRECTORY` | Carpeta de los datos de Turbo: la lista de esos usuarios y sus carpetas personales (`/var/lib/turbo` o `C:\ProgramData\Turbo`). Dos Turbos en una máquina necesitan una cada uno. |
 
@@ -166,11 +167,21 @@ En Linux como root, y en Windows como administrador, Turbo da a cada sitio un us
 
 ## Certificados
 
-Turbo usa los `fullchain.pem` y `privkey.pem` de la carpeta de cada sitio, emitidos por Certbot desde el panel o puestos ahí a mano, y los vuelve a leer en los 30 s siguientes a un cambio.
+El certificado de un sitio es automático o manual. **Automatic SSL**, en "General settings", lo elige para todos y para el panel; **SSL**, en cada sitio, para ese.
+
+**Automático:** Turbo se lo pide a Let's Encrypt y lo renueva, cuando usted acepta sus condiciones en **Automatic SSL**. Hasta entonces no se pide nada.
+
+- Necesita los puertos 80 y 443 accesibles desde Internet, y el nombre en el DNS. Un nombre que falla no detiene a los demás: **SSL error**, en su sitio, dice por qué y cuándo se intenta otra vez.
+- Un dominio comparte certificado con sus subdominios y alias, hasta 100 nombres en cada uno. Son públicos, en los registros de certificados.
+- No redirige a HTTPS: lo hace **R. HTTPS**, en cada sitio.
+- Un certificado válido en la carpeta de un sitio se sigue usando hasta que le toca renovarse.
+- Los comodines, y los sitios con un adaptador DNS de Certbot, siguen siendo manuales.
+
+**Manual:** Turbo usa los `fullchain.pem` y `privkey.pem` de la carpeta de cada sitio, emitidos por Certbot desde el panel o puestos ahí a mano, y los vuelve a leer en los 30 s siguientes a un cambio.
 
 - Cada día revisa los que emitió, y los renueva desde 30 días antes de que caduquen. Los puestos a mano los renueva usted.
 - Lo que falla está en el registro, junto con lo que caduca pronto: `journalctl -u turbo | grep -iE 'level=(WARN|ERROR).*certificate'`.
-- "Delete SSL" borra los dos archivos de un sitio y pregunta si debe dejar de usarse también el certificado.
+- **Delete SSL** borra los dos archivos de un sitio y pregunta si debe dejar de usarse también el certificado.
 
 ## Registros
 
@@ -200,7 +211,7 @@ Los errores de los scripts van a los mensajes de Turbo, con las líneas cortadas
 
 ## Versión Comercial
 
-La licencia comercial añade la emisión integrada de certificados SSL y límites de frecuencia y enrutamiento más inteligentes. Contacto: https://okzgn.com/#contact o https://okzgn.github.io/#contact
+La licencia comercial añade límites de frecuencia y enrutamiento más inteligentes. Contacto: https://okzgn.com/#contact o https://okzgn.github.io/#contact
 
 ## Contribuir
 
@@ -215,6 +226,6 @@ Turbo tiene doble licencia:
 - **Código abierto:** [GNU AGPL v3](./LICENSE). Si modifica Turbo y lo ofrece como servicio a través de una red, debe publicar sus cambios bajo la misma licencia.
 - **Comercial:** para proyectos propietarios, con los contactos de arriba.
 
-Componentes de terceros: la tipografía del panel es Karla, Copyright (c) 2011-2012 Jonathan Pinhorn (jonpinhorn.typedesign@gmail.com), con Nombres de Fuente Reservados 'Karla', bajo la [SIL Open Font License 1.1](./LICENSE.Karla.txt). `customNetHttp` es el `net/http` de Go con [los parches de Turbo](./customNetHttp/PATCHES.md), bajo la licencia BSD de 3 cláusulas ([LICENCE](./customNetHttp/LICENCE), [PATENTS](./customNetHttp/PATENTS), [NOTICE](./customNetHttp/NOTICE)).
+Componentes de terceros: la tipografía del panel es Karla, Copyright (c) 2011-2012 Jonathan Pinhorn (jonpinhorn.typedesign@gmail.com), con Nombres de Fuente Reservados 'Karla', bajo la [SIL Open Font License 1.1](./LICENSE.Karla.txt). `customNetHttp` es el `net/http` de Go con [los parches de Turbo](./customNetHttp/PATCHES.md), bajo la licencia BSD de 3 cláusulas ([LICENCE](./customNetHttp/LICENCE), [PATENTS](./customNetHttp/PATENTS), [NOTICE](./customNetHttp/NOTICE)). Los certificados automáticos usan [acmez](https://github.com/mholt/acmez), de Matthew Holt, bajo la licencia Apache 2.0, y los módulos `crypto`, `net` y `text` de [golang.org/x](https://pkg.go.dev/golang.org/x), bajo la licencia BSD de 3 cláusulas.
 
 Copyright (C) 2026 [OKZGN](https://okzgn.com)

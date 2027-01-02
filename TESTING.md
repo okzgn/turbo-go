@@ -6,7 +6,7 @@
 go test -count=1 -timeout 30m ./...
 ```
 
-They need only the Go of `go.mod`: no network, no ports of the system and no Certbot.
+They need only the Go of `go.mod` and its modules, which Go downloads the first time: no other network, no ports of the system and no Certbot.
 
 - **Some of them:** `go test -count=1 -run 'Certificate' ./server`.
 - **Race detector:** `go test -race -count=1 -timeout 60m ./...`, some three times longer. It needs cgo and a C compiler: use Linux or WSL.
@@ -14,12 +14,15 @@ They need only the Go of `go.mod`: no network, no ports of the system and no Cer
 - **Fuzzing:** `go test -run '^$' -fuzz '^FuzzHost$' -fuzztime 1m ./server`, one target at a time. The seeds run in every test run.
 - **Benchmarks:** `go test -run '^$' -bench ResolveRequest -benchtime 2s ./server`.
 - **Proxies:** `go test -count=1 -run 'Proxy' ./server`, with backends of the tests on `127.0.0.1`.
+- **Automatic certificates:** `go test -count=1 ./internal/autocert` and `go test -count=1 -run Automatic ./server`, with an authority of the tests (`internal/testtools/fakeacme`) in the same process.
 - **PHP and Lua:** the tests with a real PHP run where `php-cgi` is installed, and those of `dx-lua` where `TURBO_DX_LUA` names it or it is in the `PATH`. Elsewhere they are skipped.
 - **As root, on Linux:** the tests of the two processes that Turbo then is, and of the users of the sites, are skipped without root: `sudo env "PATH=$PATH" go test -count=1 -run 'Root|BothProcesses|InheritedCapabilities|Giv(e|ing)|SitesAreIsolated|WithUsers|FromAScript|ScriptsEnd|AccountsOfSites|SiteAccount' ./server`. They make accounts only in a private copy of `/etc`.
 - **As administrator, on Windows:** the tests of its two processes, of the users of the sites and of the service make accounts, rights and a service in the machine, and delete them. They are skipped unless you set `TURBO_TEST_ADMINISTRATOR=1` in a console opened with "Run as administrator": `go test -count=1 -run Administrator ./server`. The others start Turbo without those rights, also from such a console.
 - **On Windows,** if you set `TOOLS_BIN` (the folder of the helper tools that the tests build), use a short path: Turbo refuses programs with a path of more than 128 bytes.
 
-What the panel's pages do in a browser, and Certbot against a real authority, are checked by hand.
+What the panel's pages do in a browser, and Certbot and the automatic certificates against a real authority, are checked by hand.
+
+For the pages of the automatic certificates, `go run ./internal/testtools/fakeca 127.0.0.1:8080 127.0.0.1:8443 ca.txt` is an authority for an hour, which writes its address in `ca.txt`. Start Turbo with that address in `TURBO_ACME_CA`, and with those two in `TURBO_HTTP_ADDR` and `TURBO_HTTPS_ADDR`. The names of the sites have to be in the DNS (`example.com`), but only Turbo is asked. For a real one, use the test directory of Let's Encrypt ([README](./README.md#environment-variables)).
 
 ### How Long They Take
 
@@ -30,7 +33,7 @@ It depends on the machine, its system and what else it is doing: from 7 to 10 mi
 
 ## Writing a Test
 
-The tests are in `server/`, next to the code, in `turbo_<subject>_test.go`; those of the expressions, in `internal/expr`; those of the fork of `net/http`, in `customNetHttp` and `server/turbo_patches_test.go`. What they share is in [`turbo_harness_test.go`](./server/turbo_harness_test.go).
+The tests are in `server/`, next to the code, in `turbo_<subject>_test.go`; those of the expressions, in `internal/expr`; those of the orders of certificates, in `internal/autocert`; those of the fork of `net/http`, in `customNetHttp` and `server/turbo_patches_test.go`. What they share is in [`turbo_harness_test.go`](./server/turbo_harness_test.go).
 
 - Start with `initForTest(t)`, which leaves Turbo as it starts, with a temporary sites directory. `startServer(t)` gives a server on a free port, and `useFakeCertbot(t, mode)` a simulated Certbot.
 - Name the test for what it checks. A fix comes with a test that fails without it.
@@ -51,7 +54,7 @@ gofmt -l .                                   # no output (on Windows, check the 
 go vet ./...
 staticcheck ./...                            # no warnings outside customNetHttp
 govulncheck ./...
-gosec . ./server ./internal/expr
+gosec . ./server ./internal/expr ./internal/autocert
 go run ./customNetHttp/regenerate -check     # customNetHttp is Go plus the patches
 go test -count=1 -timeout 30m ./...          # on Windows and on Linux
 go test -race -count=1 -timeout 60m ./...    # on Linux

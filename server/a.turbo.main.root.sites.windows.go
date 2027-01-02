@@ -1159,7 +1159,6 @@ func connectionTable(family uintptr) ([]byte, error) {
 
 const (
 	dataSitesName   = "sites"        // In the data folder: the sites directory, if Turbo isn't given another
-	webHomeName     = "web"          // The home folder of the web process's account
 	programCopyName = "program"      // A copy of this program, if its account can't run the file of this one
 	issuedName      = "certificates" // Those that Certbot issues
 )

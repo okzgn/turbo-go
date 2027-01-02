@@ -1,0 +1,241 @@
+package autocert
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"turbo/internal/testtools/fakeacme"
+)
+
+func expiresSoon(leaf *x509.Certificate, now time.Time) bool {
+	return leaf.NotAfter.Sub(now) < min(14*24*time.Hour, leaf.NotAfter.Sub(leaf.NotBefore)/4)
+}
+
+// serve answers the challenges on HTTP, except for the names in notHTTP, and on TLS if withTLS.
+func serve(t *testing.T, ca *fakeacme.Authority, challenges *Challenges, notHTTP map[string]bool, withTLS bool) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer, found := challenges.HTTP(r.Host, strings.TrimPrefix(r.URL.Path, "/.well-known/acme-challenge/"))
+		if !found || notHTTP[r.Host] {
+			http.Error(w, "", 404)
+			return
+		}
+		fmt.Fprint(w, answer)
+	}))
+	t.Cleanup(server.Close)
+	ca.HTTPAddr = server.Listener.Addr().String()
+	if withTLS {
+		listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{NextProtos: []string{TLSProtocol}, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if cert := challenges.TLS(hello.ServerName); cert != nil {
+				return cert, nil
+			}
+			return nil, errors.New("none")
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { listener.Close() })
+		go func() {
+			for {
+				connection, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				go func(connection net.Conn) { _ = connection.(*tls.Conn).Handshake(); connection.Close() }(connection)
+			}
+		}()
+		ca.TLSAddr = listener.Addr().String()
+	}
+}
+
+func newIssuer(t *testing.T, ca *fakeacme.Authority, challenges *Challenges) *Issuer {
+	client := NewClient(ca.URL, "test")
+	client.PollInterval = 20 * time.Millisecond
+	account, _, err := NewAccount(context.Background(), client, "a@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Issuer{Client: client, Account: account, Challenges: challenges, TLSReady: func() bool { return ca.TLSAddr != "" }}
+}
+
+func numbered(count int) (names []string) {
+	for i := range count {
+		names = append(names, fmt.Sprintf("s%02d.example.com", i))
+	}
+	return names
+}
+
+func TestObtainLeavesOutOnlyWhatFails(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, map[string]bool{"s07.example.com": true, "s09.example.com": true}, true)
+	ca.Refused["s07.example.com"] = true // s09 only fails by HTTP
+	issuer := newIssuer(t, ca, challenges)
+	start := time.Now()
+	issued, failed, err := issuer.Obtain(context.Background(), Order{Names: numbered(60)})
+	if err != nil || issued == nil {
+		t.Fatal(err, failed)
+	}
+	t.Log(time.Since(start), failed)
+	if len(issued.Leaf.DNSNames) != 59 || len(failed) != 1 || len(ca.Orders) != 3 || len(ca.Orders[2].Names) != 59 {
+		t.Errorf("%d names, failed %v, %d orders", len(issued.Leaf.DNSNames), failed, len(ca.Orders))
+	}
+	for key, count := range ca.Validations {
+		if count != 1 {
+			t.Errorf("%s validated %d times", key, count)
+		}
+	}
+	if len(ca.Validations) != 62 {
+		t.Errorf("%d validations", len(ca.Validations))
+	}
+	if challenges.active.Load() != 0 || len(challenges.http)+len(challenges.tls) != 0 {
+		t.Error("challenges left")
+	}
+	if issued.Renew == nil {
+		t.Error("no ARI")
+	}
+}
+
+func TestObtainWithoutAnythingNew(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	issuer := newIssuer(t, ca, challenges)
+	first, _, err := issuer.Obtain(context.Background(), Order{Names: numbered(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca.Refused["bad.example.org"] = true
+	current := &Certificate{CA: ca.URL, Leaf: first.Leaf}
+	issued, failed, err := issuer.Obtain(context.Background(), Order{Names: append(numbered(3), "bad.example.org"), Replaces: current, Have: first.Leaf.DNSNames})
+	if issued != nil || err != nil || len(failed) != 1 || len(ca.Issued) != 1 {
+		t.Errorf("%v %v %v %d", issued, failed, err, len(ca.Issued))
+	}
+	// And with a good one, it replaces
+	issued, failed, err = issuer.Obtain(context.Background(), Order{Names: append(numbered(3), "good.example.com"), Replaces: current, Have: first.Leaf.DNSNames})
+	if err != nil || len(failed) != 0 || len(issued.Leaf.DNSNames) != 4 || ca.Orders[len(ca.Orders)-1].Replaces == "" {
+		t.Errorf("%v %v %+v", failed, err, ca.Orders)
+	}
+	// Replaced already: again without it
+	issued, _, err = issuer.Obtain(context.Background(), Order{Names: numbered(3), Replaces: current})
+	if err != nil || issued == nil || ca.Orders[len(ca.Orders)-1].Replaces != "" {
+		t.Errorf("%v %+v", err, ca.Orders)
+	}
+}
+
+func TestObtainErrors(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	issuer := newIssuer(t, ca, challenges)
+	ca.Rejected["s01.example.com"] = true
+	issued, failed, err := issuer.Obtain(context.Background(), Order{Names: numbered(3)})
+	if err != nil || len(issued.Leaf.DNSNames) != 2 || failed["s01.example.com"] != "forbidden by policy" {
+		t.Errorf("%v %v", failed, err)
+	}
+	for _, name := range numbered(2) {
+		ca.Refused[name] = true
+	}
+	ca.Rejected = map[string]bool{}
+	other := newIssuer(t, ca, challenges)
+	_, failed, err = other.Obtain(context.Background(), Order{Names: []string{"x.example.com"}})
+	if err != nil || len(failed) != 0 {
+		t.Errorf("%v %v", failed, err)
+	}
+	ca.Limited = true
+	if _, _, err = issuer.Obtain(context.Background(), Order{Names: numbered(3)}); !RateLimited(err) {
+		t.Error(err)
+	}
+	ca.Limited, ca.Forgotten = false, true
+	if _, _, err = issuer.Obtain(context.Background(), Order{Names: numbered(3)}); !AccountGone(err) {
+		t.Error(err)
+	}
+	ca.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, failed, err = issuer.Obtain(ctx, Order{Names: numbered(3)})
+	if err == nil || len(failed) != 0 {
+		t.Errorf("%v %v", failed, err)
+	}
+	t.Log(err)
+}
+
+func made(group string, shard int, issued time.Time, life time.Duration, names ...string) *Certificate {
+	return &Certificate{ID: fmt.Sprint(group, shard, issued.Unix()), Group: group, Shard: shard, Issued: issued, RenewAt: issued.Add(life * 2 / 3), Leaf: &x509.Certificate{DNSNames: names, NotBefore: issued, NotAfter: issued.Add(life)}}
+}
+
+func TestPlan(t *testing.T) {
+	now, day := time.Now(), 24*time.Hour
+	plan := func(wanted []string, state State, certificates ...*Certificate) []Order {
+		return Plan(map[string][]string{"g": wanted}, certificates, state, now, expiresSoon)
+	}
+	if orders := plan(numbered(250), State{}); len(orders) != 3 || len(orders[0].Names) != 100 || len(orders[2].Names) != 50 {
+		t.Errorf("%d orders", len(orders))
+	}
+	current := made("g", 0, now.Add(-10*day), 90*day, numbered(3)...)
+	if orders := plan(numbered(3), State{}, current); len(orders) != 0 {
+		t.Errorf("nothing to do: %v", orders)
+	}
+	if orders := plan(numbered(2), State{}, current); len(orders) != 0 {
+		t.Errorf("a name taken out asks for nothing: %v", orders)
+	}
+	orders := plan(numbered(4), State{}, current)
+	if len(orders) != 1 || orders[0].Replaces != current || len(orders[0].Names) != 4 || len(orders[0].Have) != 3 {
+		t.Errorf("one more: %+v", orders)
+	}
+	failing := State{Names: map[string]Failure{"s03.example.com": {Count: 1, Next: now.Add(time.Hour)}}}
+	if orders = plan(numbered(4), failing, current); len(orders) != 0 {
+		t.Errorf("the new one waits: %+v", orders)
+	}
+	old := made("g", 0, now.Add(-61*day), 90*day, numbered(4)...)
+	if orders = plan(numbered(4), failing, old); len(orders) != 1 || len(orders[0].Names) != 3 || orders[0].Have != nil {
+		t.Errorf("a renewal without what fails: %+v", orders)
+	}
+	// What failed stays in the old one
+	if orders := plan(numbered(4), failing, old, current); len(orders) != 0 {
+		t.Errorf("%+v", orders)
+	}
+	if orders = plan(numbered(3), State{PausedUntil: now.Add(time.Hour)}); len(orders) != 0 {
+		t.Errorf("paused: %+v", orders)
+	}
+	if orders = plan(numbered(3), State{PausedUntil: now.Add(time.Hour)}, old); len(orders) != 1 {
+		t.Errorf("a renewal goes on: %+v", orders)
+	}
+	due := made("g", 0, now.Add(-time.Hour), 90*day, "a")
+	due.RenewAt = now.Add(-time.Minute)
+	if orders = plan([]string{"a"}, State{}, due); len(orders) != 0 {
+		t.Errorf("just issued: %+v", orders)
+	}
+	if orders = plan(numbered(3), State{Shards: map[string]Failure{"g/0": {Next: now.Add(time.Hour)}}}); len(orders) != 0 {
+		t.Errorf("the certificate waits: %+v", orders)
+	}
+}
+
+func TestStopAbandonsTheOrder(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	issuer := newIssuer(t, ca, challenges)
+	blocked := make(chan struct{})
+	stuck := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-blocked }))
+	defer stuck.Close()
+	defer close(blocked)
+	ca.HTTPAddr = stuck.Listener.Addr().String()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, failed, err := issuer.Obtain(ctx, Order{Names: numbered(3)}); err == nil || len(failed) != 0 || time.Since(start) > 3*time.Second {
+		t.Errorf("%v %v %v", failed, err, time.Since(start))
+	}
+	if challenges.active.Load() != 0 {
+		t.Error("challenges left")
+	}
+}

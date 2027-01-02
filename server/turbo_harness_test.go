@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"turbo/customNetHttp"
+	"turbo/internal/autocert"
 )
 
 // programPackage is the package of Turbo's program, the module's root: what the tests that need the binary build, and
@@ -132,6 +133,10 @@ func resetTestState(dir string) {
 	publishDeniedIPs(map[string]int64{}) // With its /64s, which a test's denial of an IPv6 would leave behind
 	configFileStamp = configStamp{}
 	clear(sitesLeaving)
+	autoGlobalMode, autoEmail, autoTerms, autoPanelMode = modeAuto, "", false, "" // As loadAutoSettings leaves them
+	autoCertificates, autoState, autoAccountKnown, autoLoaded, autoWorking, autoRequested = nil, autocert.State{}, false, false, nil, nil
+	autoClient, autoAccountIn, autoAccountEmail = nil, "", ""
+	autoChallenges = autocert.Challenges{}
 	panelCertStatus = false // Otherwise the next test would get why the last attempt failed
 	globalMutex.Unlock()
 	certbotStopping.Store(false) // Also after a test that stopped it (stopCertbot)
@@ -263,6 +268,8 @@ func notedTestHooks() []testHook {
 		hookOf("http2WriteByteTimeout", &http2WriteByteTimeout), hookOf("httpsAddr", &httpsAddr),
 		hookOf("httpsRetryDelay", &httpsRetryDelay), hookOf("ipReferenceLimit", &ipReferenceLimit),
 		hookOf("passwordHashSlots", &passwordHashSlots), hookOf("shutdownGrace", &shutdownGrace),
+		hookOf("autoDirectory", &autoDirectory), hookOf("autoInterval", &autoInterval), hookOf("autoPollInterval", &autoPollInterval),
+		hookOf("autoOrderLimit", &autoOrderLimit), hookOf("autoLookup", &autoLookup),
 		hookOf("dxGreetingWait", &dxGreetingWait), hookOf("dxIdleAfter", &dxIdleAfter), hookOf("dxStartBackoffMin", &dxStartBackoffMin),
 	}
 }

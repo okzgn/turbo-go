@@ -157,12 +157,22 @@ else
 fi
 
 # The licenses go with the binaries: Turbo's, those of the code of Go in customNetHttp (with its patents grant and
-# its notice) and that of the panel's font.
+# its notice), that of the panel's font and those of the modules of go.mod that are in them.
 cp LICENSE "$OUT/LICENSE"
 cp LICENSE.Karla.txt "$OUT/LICENSE.Karla.txt"
 cp customNetHttp/LICENCE "$OUT/LICENCE.customNetHttp"
 cp customNetHttp/PATENTS "$OUT/PATENTS.customNetHttp"
 cp customNetHttp/NOTICE "$OUT/NOTICE.customNetHttp"
+MODULES="$(go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}' . | sort -u)"
+while IFS='|' read -r module folder; do
+	[ -n "$module" ] || continue
+	cp "$folder/LICENSE" "$OUT/LICENSE.${module//\//-}"
+	for other in PATENTS NOTICE THIRD-PARTY; do
+		if [ -f "$folder/$other" ]; then
+			cp "$folder/$other" "$OUT/$other.${module//\//-}"
+		fi
+	done
+done <<<"$MODULES"
 
 (cd "$OUT" && sha256sum turbo-* > SHA256SUMS)
 cat "$OUT/SHA256SUMS"

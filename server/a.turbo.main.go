@@ -245,6 +245,7 @@ func Main(version string) {
 	sitesDir.Set(resolvedDir)
 	startDir = resolvedDir
 	readListenAddresses()
+	readAutoDirectory()
 
 	setHTTPResponses(func(responses map[int]string) { maps.Copy(responses, fixedHTTPResponses) })
 
@@ -265,8 +266,10 @@ func Main(version string) {
 	warnUnlimitedTimeouts()
 	clearInheritedCapabilities() // Before any CGI can run; opening the ports needs only the effective set
 	reviewSites()
+	loadAutoStore() // Before the servers: with a certificate, the one of HTTPS opens
 	servers[0] = createSafeServer(tlsConfig)
 	servers[1] = createHTTPServer()
+	startAutoCertificates()
 	stop := make(chan os.Signal, 1)
 	notifyStop(stop)
 	renewTicker := time.NewTicker(24 * time.Hour)
@@ -304,6 +307,21 @@ func readListenAddresses() {
 		slog.Error("TURBO_HTTP_ADDR and TURBO_HTTPS_ADDR are the same address: Turbo does not start", "http", httpAddr, "https", httpsAddr)
 		os.Exit(1)
 	}
+}
+
+// readAutoDirectory takes the directory of the CA of the automatic certificates from the environment: another one, or the
+// test one of Let's Encrypt. Without a valid one, Turbo doesn't start.
+func readAutoDirectory() {
+	value, set := os.LookupEnv("TURBO_ACME_CA")
+	if !set {
+		return
+	}
+	address, err := url.Parse(value)
+	if err != nil || address.Host == "" || address.Scheme != "https" && (address.Scheme != "http" || !loopbackHost(address.Hostname())) {
+		slog.Error("Invalid TURBO_ACME_CA: an https:// address is expected (http:// only for one on this machine)", "value", value)
+		os.Exit(1)
+	}
+	autoDirectory = value
 }
 
 // runMaintenance does the periodic work until a signal arrives in stop, and then shuts down: first atStart, if it isn't
@@ -384,6 +402,7 @@ func shutdown(received os.Signal, again <-chan os.Signal) {
 		}()
 	}
 	stopCertbot()
+	autoStop()
 	var wg sync.WaitGroup
 	for _, server := range servers {
 		if server == nil {
@@ -402,6 +421,7 @@ func shutdown(received os.Signal, again <-chan os.Signal) {
 	waitCGIsEnded(cgiEndWait)
 	stopPreprocessorModes(cgiEndWait)
 	waitCertbot(certbotStopWait())
+	waitAutoCertificates(autoStopWait)
 	errorLines.close()                    // Writes the errors counted so far
 	scriptLines.close()                   // And the lines of the scripts
 	serverSetLogState(visitsLogName, nil) // Writes its last lines
@@ -593,7 +613,7 @@ func withGlobalLock(fn func()) {
 
 func createSafeServer(tlsConfig *tls.Config) *customNetHttp.Server {
 	server := newHTTPSServer(tlsConfig)
-	if len(siteCertificates) > 0 || panelCertificate != nil {
+	if len(siteCertificates) > 0 || panelCertificate != nil || len(autoCertificates) > 0 {
 		return safeServerStart(server, tlsConfig)
 	}
 
@@ -777,6 +797,9 @@ func serverHandlerFn(overTLS bool) func(w customNetHttp.ResponseWriter, r *custo
 			r.RequestURI = r.URL.RequestURI()
 		}
 
+		if answerACMEChallenge(w, r) {
+			return
+		}
 		if status, retryAfter := rateLimited(clientOf(r.RemoteAddr)); status != 0 {
 			w.Header().Set("Retry-After", strconv.FormatInt(retryAfter, 10))
 			reqMsg(w, status)
@@ -1021,6 +1044,7 @@ type siteSettings struct {
 	// "Z" (servePrecompressed)
 	precompressed bool
 	writable      string // "D": the folders of its @ in which its scripts can write (cleanWritable)
+	mode          string // "M": how its certificate is got, if it was chosen for it: modeAuto, modeManual or "" (siteMode)
 }
 
 // certificateState is the "C" of a site. until is when the certificate is due for renewal (zero, not known), and
@@ -1083,10 +1107,14 @@ func (settings *siteSettings) asSection() map[string]interface{} {
 	if settings.https {
 		https = 1
 	}
-	return map[string]interface{}{
+	section := map[string]interface{}{
 		"S": https, "C": settings.certificate.asSetting(), "R": settings.wwwToRoot, "W": settings.rootToWWW,
 		"E": settings.email, "A": settings.adapter, "Z": settings.precompressed, "D": settings.writable,
 	}
+	if settings.mode != "" {
+		section["M"] = settings.mode
+	}
+	return section
 }
 
 // constructSiteLocked adds a site created from the panel: its folder, created after it, has no certificate yet. Callers

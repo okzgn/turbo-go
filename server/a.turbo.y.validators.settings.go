@@ -61,7 +61,7 @@ var defaultSettingKeysGroup = map[string][]string{
 
 // otherGlobalSettingKeys are the keys of "." of turbo.config that other code reads (credentials, the panel's
 // certificate), and "C", which is reported apart.
-var otherGlobalSettingKeys = map[string]bool{"C": true, "U": true, "PH": true, "P": true, "PCE": true, "PCA": true}
+var otherGlobalSettingKeys = map[string]bool{"C": true, "U": true, "PH": true, "P": true, "PCE": true, "PCA": true, "PCM": true, "CM": true, "CE": true, "CT": true}
 
 var defaultSettingErrorExceptions = map[string]map[string]map[string]bool{ // Refusals that keep the setting instead of resetting it to its default
 	".": {

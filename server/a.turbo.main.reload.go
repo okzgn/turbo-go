@@ -37,6 +37,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"turbo/internal/autocert"
 )
 
 // resetSitesLocked empties what belongs to a sites directory when another one is put in use. The global settings, the
@@ -54,6 +56,8 @@ func resetSitesLocked() {
 	siteCertificates = make(map[string]*tls.Certificate)
 	siteCertificateStamps = make(map[string]string)
 	panelCertificate, panelCertificateStamp = nil, ""
+	autoCertificates, autoState, autoAccountKnown, autoLoaded = nil, autocert.State{}, false, false // loadAutoStore reads the new one
+	wakeAutoCertificates()
 	warnedDiskSites = make(map[string]bool)
 	configFileLoaded, configFileSeen, sitesDirSeen = false, false, nil
 	// The attempts of Certbot and their retries have the folders of the directory left: none applies here
@@ -589,6 +593,7 @@ func applySiteConfig(config parsedConfig) {
 	}
 	loadCredentials(rawConfigMap["."], config.password)
 	loadPanelCertSettings(rawConfigMap["."])
+	loadAutoSettings(rawConfigMap["."])
 	var keyExists bool
 	var stringValue string
 	var configKey string

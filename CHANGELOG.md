@@ -7,6 +7,19 @@
 - **`turbo.config`** has had the same format since v2.4. An older one is converted, and the first save from the panel keeps the original as `turbo.config.v1.bak`, which going back to v2.3 needs.
 - **Binaries:** v2.5.2 was the first release with binaries after v2.3.rc3; the versions between them are commits of `main`, and v2.5.4 and v2.5.5 are tags without binaries. The published ones are static and built with the latest patch of Go 1.27: check the download with `SHA256SUMS` ([SECURITY.md](SECURITY.md#checking-a-download)).
 
+## v2.8.0
+
+- **Automatic certificates:** Turbo asks Let's Encrypt for the HTTPS certificates of the sites and of the panel, and renews them, without Certbot. Subdomains and aliases share the one of their domain. Turn it on in **Automatic SSL** ("General settings"), or only for some sites ([README](README.md#certificates)).
+- **Certbot** still works as it did, in the sites that you leave in the manual mode, and for the wildcards.
+- **`TURBO_ACME_CA`** sets another authority, such as the test one of Let's Encrypt.
+
+### Upgrading
+
+- Nothing changes until you accept the terms of Let's Encrypt in **Automatic SSL**, or say there that you keep doing it by hand: meanwhile, the panel shows a notice. Then use "Save configuration".
+- The certificates in use stay until they are due for renewal. The sites with a DNS adapter stay with Certbot.
+- **To build it,** Go downloads now the modules of `go.mod`: `acmez`, and three of `golang.org/x`.
+- **To go back to v2.7.0,** which doesn't know the automatic certificates, ask first for one with Certbot in the sites that only have an automatic one ("SSL: manual", and "Create SSL"), and in the panel if it has a host of its own ("Panel SSL: manual", and "Panel certificate"): without it, they lose their HTTPS. v2.7.0 ignores the new settings of `turbo.config`, says so in the log, and drops them when it saves.
+
 ## v2.7.0
 
 Two big changes. There was no v2.6: what it was going to have is here.

@@ -758,7 +758,7 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 		delimiter = ","
 	}
 
-	return "{" + jsonBuilder.String() + "},\".\":{\"M\":" + jsonString(sitesDirValue.Get()) + ",\"PA\":" + jsonString(panelAccess.Load().setting) + ",\"RT\":\"" + serverTimeLimits.Load().RT.String() + "\",\"RHT\":\"" + serverTimeLimits.Load().RHT.String() + "\",\"WT\":\"" + serverTimeLimits.Load().WT.String() + "\",\"WFT\":\"" + time.Duration(fileWriteTimeout.Load()).String() + "\",\"IT\":\"" + serverTimeLimits.Load().IT.String() + "\",\"MUB\":\"" + strconv.FormatInt(maxURILength.Load(), 10) + "\",\"MHB\":\"" + strconv.FormatInt(maxHeaderBytes.Load(), 10) + "\",\"MBB\":\"" + strconv.FormatInt(maxBodySize.Load(), 10) + "\",\"CIL\":\"" + strconv.FormatInt(serverRequestLimits.CIL.Load()/int64(time.Millisecond), 10) + "\",\"CIS\":\"" + strconv.FormatInt(serverRequestLimits.CIS.Load()/int64(time.Millisecond), 10) + "\",\"CII\":\"" + strconv.FormatInt(serverRequestLimits.CII.Load(), 10) + "\",\"CGL\":\"" + strconv.FormatInt(globalRequestLimit.Load(), 10) + "\",\"CGP\":\"" + strconv.FormatInt(cgiProcesses.Load(), 10) + "\",\"BT\":\"" + time.Duration(backendSilence.Load()).String() + "\",\"BR\":\"" + strconv.FormatInt(backendRequests.Load(), 10) + "\"" + panelCertSettingsJSON(!includeCredentials) + isolationJSON(!includeCredentials) + defaultPasswordJSON(!includeCredentials) + credentials + "}}"
+	return "{" + jsonBuilder.String() + "},\".\":{\"M\":" + jsonString(sitesDirValue.Get()) + ",\"PA\":" + jsonString(panelAccess.Load().setting) + ",\"RT\":\"" + serverTimeLimits.Load().RT.String() + "\",\"RHT\":\"" + serverTimeLimits.Load().RHT.String() + "\",\"WT\":\"" + serverTimeLimits.Load().WT.String() + "\",\"WFT\":\"" + time.Duration(fileWriteTimeout.Load()).String() + "\",\"IT\":\"" + serverTimeLimits.Load().IT.String() + "\",\"MUB\":\"" + strconv.FormatInt(maxURILength.Load(), 10) + "\",\"MHB\":\"" + strconv.FormatInt(maxHeaderBytes.Load(), 10) + "\",\"MBB\":\"" + strconv.FormatInt(maxBodySize.Load(), 10) + "\",\"CIL\":\"" + strconv.FormatInt(serverRequestLimits.CIL.Load()/int64(time.Millisecond), 10) + "\",\"CIS\":\"" + strconv.FormatInt(serverRequestLimits.CIS.Load()/int64(time.Millisecond), 10) + "\",\"CII\":\"" + strconv.FormatInt(serverRequestLimits.CII.Load(), 10) + "\",\"CGL\":\"" + strconv.FormatInt(globalRequestLimit.Load(), 10) + "\",\"CGP\":\"" + strconv.FormatInt(cgiProcesses.Load(), 10) + "\",\"BT\":\"" + time.Duration(backendSilence.Load()).String() + "\",\"BR\":\"" + strconv.FormatInt(backendRequests.Load(), 10) + "\"" + panelCertSettingsJSON(!includeCredentials) + autoSettingsJSON(!includeCredentials) + isolationJSON(!includeCredentials) + defaultPasswordJSON(!includeCredentials) + credentials + "}}"
 }
 
 // dormantSitesList is the "~" entry of the panel's list of sites: those whose folder isn't there (dormantSites), as
@@ -913,8 +913,12 @@ func createSiteSettingsList(siteKey string) string {
 	if settings.certificate.failed {
 		certificate = url.QueryEscape(settings.certificate.failure)
 	}
+	mode := ""
+	if settings.mode != "" {
+		mode = ",\"M\":" + jsonString(settings.mode)
+	}
 	return "\"!\":{\"A\":" + jsonString(url.QueryEscape(settings.adapter)) + ",\"C\":" + jsonString(certificate) +
-		",\"D\":" + jsonString(url.QueryEscape(settings.writable)) + ",\"E\":" + jsonString(url.QueryEscape(settings.email)) + ",\"R\":" + jsonString(flag(settings.wwwToRoot)) +
+		",\"D\":" + jsonString(url.QueryEscape(settings.writable)) + ",\"E\":" + jsonString(url.QueryEscape(settings.email)) + mode + ",\"R\":" + jsonString(flag(settings.wwwToRoot)) +
 		",\"S\":" + jsonString(flag(settings.https)) + ",\"W\":" + jsonString(flag(settings.rootToWWW)) +
 		",\"Z\":" + jsonString(flag(settings.precompressed)) + "}"
 }

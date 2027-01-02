@@ -233,23 +233,28 @@ func TestT04_HTTP2IdleTimeoutEnabledLater(t *testing.T) {
 	fetch("after the idle close")
 }
 
-// Turbo doesn't link Go's own net/http next to customNetHttp: whatever used it would lack its limits and its patches.
-// The tests use it as clients, so this looks at the program's packages.
+// Turbo doesn't use Go's own net/http next to customNetHttp: whatever did would lack its limits and its patches. Only the
+// client of the certificate authority does, which acmez takes of that type. The tests use it as clients, so this looks at
+// the program's packages.
 func TestR6_NoRealNetHTTP(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs go list")
 	}
-	listed, err := exec.Command("go", "list", "-deps", programPackage).Output()
+	listed, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", programPackage).Output()
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}
-	packages := strings.Fields(string(listed))
+	packages := strings.Split(strings.TrimSpace(string(listed)), "\n")
 	if len(packages) < 50 {
 		t.Fatalf("go list -deps listed %d packages: not the program's", len(packages))
 	}
-	for _, name := range packages {
-		if name == "net/http" || name == "net/http/cgi" {
-			t.Errorf("the program links Go's own %s, besides customNetHttp", name)
+	allowed := map[string]bool{"turbo/internal/autocert": true, "github.com/mholt/acmez/v3/acme": true}
+	for _, line := range packages {
+		names := strings.Fields(line)
+		for _, imported := range names[1:] {
+			if imported == "net/http" && !allowed[names[0]] && !strings.HasPrefix(names[0], "net/http/") || imported == "net/http/cgi" {
+				t.Errorf("%s uses Go's own %s, instead of customNetHttp", names[0], imported)
+			}
 		}
 	}
 }
