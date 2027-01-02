@@ -175,7 +175,7 @@ type autoStatusOf struct {
 // autoStatus is how the certificate of some names of a group is. Callers hold the global lock.
 func autoStatus(group string, names []string, now time.Time) autoStatusOf {
 	var missing, ending []string
-	failed := autoStateFailed
+	failed, notRenewed := autoStateFailed, ""
 	var until time.Time
 	working := false
 	for _, name := range names {
@@ -198,16 +198,16 @@ func autoStatus(group string, names []string, now time.Time) autoStatusOf {
 	case len(missing)+len(ending) == 0:
 		return autoStatusOf{state: autoStateActive, when: until}
 	case len(missing) == 0:
-		failed = autoStateEnding
+		failed, notRenewed = autoStateEnding, "The certificate in use expires on "+until.UTC().Format("2006-01-02")+", and it couldn't be renewed: "
 	}
 	for _, name := range append(missing, ending...) {
 		if failure, known := autoState.Names[name]; known {
-			return autoStatusOf{failed, name + ": " + failure.Reason, failure.Next}
+			return autoStatusOf{failed, notRenewed + name + ": " + failure.Reason, failure.Next}
 		}
 	}
 	for _, shard := range sortedKeys(autoState.Shards) {
 		if strings.HasPrefix(shard, group+"/") {
-			return autoStatusOf{failed, autoState.Shards[shard].Reason, autoState.Shards[shard].Next}
+			return autoStatusOf{failed, notRenewed + autoState.Shards[shard].Reason, autoState.Shards[shard].Next}
 		}
 	}
 	if len(missing) == 0 {

@@ -2621,8 +2621,6 @@ func (action *panelAction) setSitesDir(value string) (bool, string) {
 		slog.Error(configErrorMessage(err, false))
 		return false, "The sites directory is not changed. " + configErrorMessage(err, false)
 	}
-	// With the HTTPS of its sites at once
-	loadAutoStore()
 	if end := sitesDir.Get(); !sameDir(end, resolved) { // Followed from there
 		message += ": " + end + ", where the \"M\" of the turbo.config of " + resolved + " leads"
 	}

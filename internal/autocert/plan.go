@@ -157,7 +157,7 @@ func Plan(wanted map[string][]string, certificates []*Certificate, state State, 
 			if len(ready) == 0 || !missing && !due {
 				continue
 			}
-			if state.Paused(now) && current == nil { // The renewals have no limit
+			if state.Paused(now) && !due { // The renewals have no limit
 				continue
 			}
 			slices.Sort(ready)

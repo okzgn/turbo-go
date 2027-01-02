@@ -310,7 +310,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		// only 30 s without a byte going out, or 5 min after the last one (watchUpload).
 		isUpload = (!!bodyOrOnSuccess && typeof bodyOrOnSuccess == 'object'),
 		xhr.timeout = (isUpload ? 0 : (url.indexOf(':delSite') != -1 ? 300000 : 30000)),
-		xhr.onerror = function(){ handleError.call(this, 'Network error: try again', 0), (panelSSL.values['MM'] == 'auto' ? moveToHTTPS(0) : 0); }, // Its certificate may come at any moment
+		xhr.onerror = function(){ handleError.call(this, 'Network error: try again', 0), (panelSSL.values['MM'] == 'auto' && !/^(active|ending)$/.test(panelSSL.values['MS']) ? moveToHTTPS(0) : 0); }, // Its certificate may come at any moment
 		xhr.onabort = function(){ handleError.call(this, (stalledFor ? 'The upload stopped for ' + stalledFor + ' seconds: try again' : 'Request cancelled'), 499); },
 		xhr.ontimeout = function(){ handleError.call(this, 'No response in ' + (xhr.timeout / 1000) + ' seconds: try again', 408); },
 		xhr.onload = function(){

@@ -138,7 +138,7 @@ func TestObtainErrors(t *testing.T) {
 	issuer := newIssuer(t, ca, challenges)
 	ca.Rejected["s01.example.com"] = true
 	issued, failed, err := issuer.Obtain(context.Background(), Order{Names: numbered(3)})
-	if err != nil || len(issued.Leaf.DNSNames) != 2 || failed["s01.example.com"] != "forbidden by policy" {
+	if err != nil || len(issued.Leaf.DNSNames) != 2 || !strings.Contains(failed["s01.example.com"], "forbidden by policy") {
 		t.Errorf("%v %v", failed, err)
 	}
 	for _, name := range numbered(2) {
@@ -260,5 +260,33 @@ func TestPlanAfterTheClockGoesBack(t *testing.T) {
 		if orders := Plan(map[string][]string{"g": {"a"}}, nil, state, now, expiresSoon); len(orders) != 1 {
 			t.Errorf("%+v: %d orders", state, len(orders))
 		}
+	}
+}
+
+// Let's Encrypt refuses the whole order if the certificate that it replaces is of another account, or shares no name.
+func TestObtainWhenTheReplacedOneIsNotAccepted(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	first, _, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := &Certificate{CA: ca.URL, Leaf: first.Leaf}
+	for _, names := range [][]string{numbered(3), {"new.example.com"}} {
+		if issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: names, Replaces: current}); err != nil || issued == nil {
+			t.Errorf("%v: %v %v", names, failed, err)
+		}
+	}
+}
+
+func TestObtainLeavesOutTwoNamesRefused(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.Rejected["s00.example.com"], ca.Rejected["s02.example.com"] = true, true
+	issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(4)})
+	if err != nil || issued == nil || len(issued.Leaf.DNSNames) != 2 || len(failed) != 2 {
+		t.Errorf("%v %v", failed, err)
 	}
 }

@@ -435,6 +435,7 @@ func updateSettingsFollowing(checkSitesFlag bool, redirects int, options reloadO
 		refreshLogFiles(baseDir)
 		slog.Info("Sites directory", "directory", baseDir)
 		sitesDirChanged()
+		loadAutoStore() // With the HTTPS of its sites at once: the work may be busy with the directory left
 	}
 	switch {
 	case readConfig && configErr == nil:

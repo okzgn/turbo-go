@@ -763,7 +763,7 @@ func TestARenewalThatFailsIsSeenBeforeItExpires(t *testing.T) {
 	ca.Limited = true
 	autoPass(t.Context())
 	withGlobalLock(func() {
-		if status := autoStatus("example.com", []string{"example.com"}, time.Now()); status.state != autoStateEnding || !strings.Contains(status.reason, "too many") {
+		if status := autoStatus("example.com", []string{"example.com"}, time.Now()); status.state != autoStateEnding || !strings.HasPrefix(status.reason, "The certificate in use expires on ") || !strings.HasSuffix(status.reason, "renewed: asking for the certificate: too many certificates") {
 			t.Errorf("%+v", status)
 		}
 		if done, message := tryAutoNow(true, true, "example.com", []string{"example.com"}); done || !isCertificateWait(message) {
@@ -792,4 +792,122 @@ func TestCertificatesOfAnotherAuthorityAreSaid(t *testing.T) {
 	if !strings.Contains(log.String(), "another authority") {
 		t.Errorf("nothing says it: %s", log)
 	}
+}
+
+func TestTheHostOfThePanelChanges(t *testing.T) {
+	automaticSetup(t, "example.com")
+	setPA := func(value string) {
+		withGlobalLock(func() { defaultSettingValidators["."]["PA"](value, internalAuth) })
+	}
+	setPA("panel.example.net")
+	automaticOn(t)
+	autoPass(t.Context())
+	setPA("admin.example.net")
+	autoPass(t.Context())
+	if servedFor("admin.example.net") == nil {
+		t.Errorf("the new host has no certificate: %+v", autoState)
+	}
+}
+
+func TestARenewalAfterTheAuthorityForgetsTheAccount(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	withGlobalLock(func() {
+		certificate := *autoCertificates[0]
+		certificate.Issued, certificate.RenewAt = time.Now().Add(-61*24*time.Hour), time.Now().Add(-time.Hour)
+		autoCertificates = []*autocert.Certificate{&certificate}
+	})
+	ca.Lock()
+	ca.Forgotten = true
+	ca.Unlock()
+	autoPass(t.Context())
+	if len(ca.Issued) != 2 {
+		t.Errorf("it wasn't renewed: %+v", autoState)
+	}
+}
+
+func TestAnAliasThatTheAuthorityRefuses(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com")
+	withGlobalLock(func() { domainAliases["intranet.corp"] = "example.com" })
+	ca.Rejected["intranet.corp"] = true
+	automaticOn(t)
+	autoPass(t.Context())
+	if servedFor("example.com") == nil || autoState.Names["intranet.corp"].Count != 1 {
+		t.Errorf("%+v", autoState)
+	}
+}
+
+func TestANameTriedTooManyTimesDoesNotStopTheOthers(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com", "other.com")
+	ca.Refused["bad.org"] = true
+	automaticOn(t)
+	withGlobalLock(func() { // After automaticOn, which forgets the modes
+		siteSSLConfig["other.com"].mode = modeManual
+		domainAliases["bad.org"] = "example.com"
+	})
+	for range 3 {
+		autoPass(t.Context())
+		withGlobalLock(func() { tryAutoNow(true, true, "example.com", []string{"example.com", "bad.org"}) })
+	}
+	autoPass(t.Context())
+	withGlobalLock(func() {
+		siteSSLConfig["other.com"].mode = ""
+		domainAliases["good.org"] = "example.com"
+		tryAutoNow(true, true, "example.com", []string{"example.com", "bad.org", "good.org"})
+	})
+	autoPass(t.Context())
+	if servedFor("other.com") == nil || servedFor("good.org") == nil || !strings.Contains(autoState.Names["bad.org"].Reason, "too many") {
+		t.Errorf("the others wait: %+v", autoState)
+	}
+}
+
+func TestANewNameWaitsWhileTheAuthorityAskedTo(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	withGlobalLock(func() {
+		autoState.PausedUntil = time.Now().Add(time.Hour)
+		domainAliases["alias.org"] = "example.com"
+	})
+	autoPass(t.Context())
+	wantOrders(t, ca, "example.com")
+}
+
+// turbo.config, edited by hand, leads to another directory during an order of this one: its sites have HTTPS at once.
+func TestFollowingAnotherDirectoryWhileACertificateIsAskedFor(t *testing.T) {
+	dir, _ := automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	other, made := filepath.ToSlash(t.TempDir())+"/", t.TempDir()+"/"
+	store := other + certificatesDirName + "/" + autoFolderName + "/"
+	os.MkdirAll(other+"moved.com/@", 0755)
+	os.MkdirAll(store, 0700)
+	os.WriteFile(other+configFileName, []byte(`{"^":{"v":"2"},".":{"CT":"1"},"moved.com":{"":{"!":{"S":"1"}}}}`), 0600)
+	writeTestCertificate(t, made, 90*24*time.Hour, "moved.com")
+	chain, _ := os.ReadFile(made + certFileName)
+	key, _ := os.ReadFile(made + keyFileName)
+	now := time.Now()
+	if err := saveAutoFile(store, "cert-a.json", autocert.Certificate{Group: "moved.com", CA: autoDirectory, PEM: string(key) + string(chain), Issued: now, RenewAt: now.Add(1000 * time.Hour), CheckAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	withGlobalLock(func() { domainAliases["slow.org"] = "example.com" })
+	asking, goOn, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	autoLookup = func(_ context.Context, name string) error {
+		if name == "slow.org" {
+			close(asking)
+			<-goOn
+		}
+		return nil
+	}
+	go func() { defer close(ended); autoPass(t.Context()) }()
+	<-asking
+	pointer, _ := json.Marshal(map[string]any{".": map[string]string{"M": other}})
+	os.WriteFile(dir+configFileName, pointer, 0600)
+	updateSettings(true)
+	if !siteKnown("moved.com", "") || servedFor("moved.com") == nil {
+		t.Error("the sites of the other directory have no HTTPS")
+	}
+	close(goOn)
+	<-ended
 }

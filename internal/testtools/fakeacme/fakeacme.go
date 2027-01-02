@@ -1,5 +1,6 @@
 // Package fakeacme is an ACME authority (RFC 8555, 8737 and 9773) for the tests. It validates the names for real, against
-// the addresses it is given, and doesn't check signatures, which are of the library.
+// the addresses it is given, and doesn't check signatures, which are of the library. What it refuses, and how it says it, is
+// as in Boulder, the program of Let's Encrypt.
 package fakeacme
 
 import (
@@ -57,6 +58,7 @@ type Authority struct {
 	orders         []*order
 	replaced       map[string]bool
 	chains         [][]byte
+	issuedTo       []string // The account of each one of Issued
 }
 
 // Order is what an order asked for.
@@ -73,6 +75,7 @@ type order struct {
 	certificate    int
 	status         string
 	replaces       string
+	account        string
 }
 
 // New starts a CA. Close ends it.
@@ -186,6 +189,12 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 		case ca.Limited:
 			refuse(429, "rateLimited", "too many certificates")
 			return
+		case ca.failedTooMuch(placed.names) != "":
+			refuse(429, "rateLimited", "too many failed authorizations (5) for \""+ca.failedTooMuch(placed.names)+"\" in the last 1h0m0s")
+			return
+		case len(parts) == 1: // Alone, it has no subproblem
+			refuse(400, "rejectedIdentifier", fmt.Sprintf("Error creating new order :: Cannot issue for %q: %s", parts[0]["identifier"].(map[string]any)["value"], parts[0]["detail"]))
+			return
 		case len(parts) > 0:
 			refuse(400, "rejectedIdentifier", "some names can't be issued", parts...)
 			return
@@ -193,6 +202,17 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 			refuse(409, "alreadyReplaced", "already replaced")
 			return
 		}
+		if at := slices.IndexFunc(ca.Issued, func(leaf *x509.Certificate) bool { return ariID(leaf) == asked.Replaces }); at >= 0 {
+			if ca.issuedTo[at] != protected.KID {
+				refuse(403, "unauthorized", "requester account did not request the certificate being replaced by this order")
+				return
+			}
+			if !slices.ContainsFunc(placed.names, func(name string) bool { return slices.Contains(ca.Issued[at].DNSNames, name) }) {
+				refuse(400, "malformed", "identifiers in this order do not match any identifiers in the certificate being replaced")
+				return
+			}
+		}
+		placed.account = protected.KID
 		for _, name := range placed.names { // What is valid or pending is used again
 			at := slices.IndexFunc(ca.authorizations, func(known *authorization) bool {
 				return !ca.OnlyOnce && known.name == name && (known.status == "valid" || known.status == "pending")
@@ -311,12 +331,22 @@ func (ca *Authority) issue(placed *order, request *x509.CertificateRequest) {
 		panic(err)
 	}
 	leaf, _ := x509.ParseCertificate(der)
-	ca.Issued = append(ca.Issued, leaf)
+	ca.Issued, ca.issuedTo = append(ca.Issued, leaf), append(ca.issuedTo, placed.account)
 	placed.certificate = len(ca.chains)
 	ca.chains = append(ca.chains, append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.root.Raw})...))
 	if placed.replaces != "" {
 		ca.replaced[placed.replaces] = true
 	}
+}
+
+// failedTooMuch is the first name whose validations failed 5 times, or "".
+func (ca *Authority) failedTooMuch(names []string) string {
+	for _, name := range names {
+		if ca.Refused[name] && ca.Validations[name+" http-01"]+ca.Validations[name+" tls-alpn-01"] >= 5 {
+			return name
+		}
+	}
+	return ""
 }
 
 // Roots is the pool that trusts the CA.

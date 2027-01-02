@@ -853,7 +853,7 @@ En el modo automático, Turbo pide los certificados a una autoridad y los renuev
 | `cfgAC` | `a`: `auto`, `manual` o vacío. `z`, si se envía: el e-mail para la autoridad, o vacío para ninguno. `t=1`: se aceptan sus condiciones. `b` | Pone el modo global, y olvida el elegido para cada sitio y para el panel. Con `a` vacío, solo cambia el e-mail | `"Automatic certificates: on. Save the configuration to keep it"`, `"Automatic certificates: off. Save the configuration to keep it"`, `"E-mail of the automatic certificates saved"`; `"The terms of the certificate authority must be accepted (t=1)"`, `"Invalid value: auto, manual or nothing"`, o qué falla en el e-mail |
 | `cfgM` | `s`, `d` y `a`: `auto`, `manual`, o vacío para no elegir ninguno. `b`, salvo con `a=auto` | Elige el modo de un sitio | `"Automatic certificate: on"`, `"Automatic certificate: off"`; `"No automatic certificate for \"<sitio>\": …"`, con el motivo |
 | `cfgPM` | `a` y `b`, como en `cfgM` | Elige el de los hosts propios del panel | `"Panel certificate: auto"`, `"Panel certificate: manual"`; `"The panel has no host of its own that can have a certificate"` |
-| `cfgN` | `s`, `d` y `a`: `0`, o `1` para intentar ya otra vez lo que falló | Dice cómo está el certificado de un sitio | `"Automatic certificate in use until <AAAA-MM-DD>"`; `"<nombre>: <motivo>. Next try: <AAAA-MM-DD HH:MM> UTC"`, `"The automatic certificates are off here"` |
+| `cfgN` | `s`, `d` y `a`: `0`, o `1` para intentar ya otra vez lo que falló | Dice cómo está el certificado de un sitio | `"Automatic certificate in use until <AAAA-MM-DD>"`; `"<nombre>: <motivo>. Next try: <AAAA-MM-DD HH:MM> UTC"`, con `"The certificate in use expires on <AAAA-MM-DD>, and it couldn't be renewed: "` delante si aún hay uno, `"The automatic certificates are off here"` |
 | `cfgPN` | `a`, como en `cfgN` | Lo mismo con el del panel | Las mismas |
 
 Mientras se pide, `cfgN` y `cfgPN` responden 202 `{"message":"Please wait, automatic certificate in process","status":"WAIT"}`: repita la petición con `a=0`. El panel lo hace cada 5 segundos.
@@ -884,7 +884,7 @@ Mientras se pide, `cfgN` y `cfgPN` responden 202 `{"message":"Please wait, autom
 - **La renovación** es cuando dice la autoridad (ARI, RFC 9773) o, si no lo dice, como en [§8.1].
 - **Un certificado válido de una carpeta** va primero, hasta que le toca renovarse. Si el modo automático no puede sustituirlo, Certbot sigue renovando los que Turbo emitió con él.
 - **Un sitio que vuelve al modo manual** sigue usando su certificado automático, si tiene `S`, hasta que caduca. Si no tenía un e-mail (`E`), recibe el de `CE`, con el que lo renueva Certbot.
-- **El almacén** es `turbo.certificates/_auto`, en el directorio de sitios, o, en Windows como administrador, `C:\ProgramData\Turbo\web\_auto`. Tiene la cuenta, los certificados con sus claves y lo que falló. Salvo en ese último caso, una copia de la carpeta de sitios se lo lleva.
+- **El almacén** es `turbo.certificates/_auto`, en el directorio de sitios, o, en Windows como administrador, `C:\ProgramData\Turbo\web\_auto`. Tiene la cuenta, los certificados con sus claves y lo que falló. Salvo en ese último caso, una copia de la carpeta de sitios se lo lleva. Un Turbo que pasa a ejecutarse como administrador en Windows no usa el que tenía en el directorio de sitios: pide los certificados otra vez.
 
 ---
 

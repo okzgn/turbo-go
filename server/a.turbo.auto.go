@@ -34,7 +34,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -757,7 +756,7 @@ func useAutoAccount(ctx context.Context, folder string, renew bool) error {
 	}
 	account, key, err := autocert.NewAccount(ctx, autoClient, email)
 	if err != nil {
-		return fmt.Errorf("the account of the certificate authority can't be registered: %w", err)
+		return autocert.Step("the account of the certificate authority can't be registered", err)
 	}
 	autoAccountFor, autoAccountIn = account, folder
 	if err := saveAutoFile(folder, autoAccountFile, autoAccount{autoDirectory, account.Location, string(key), email}); err != nil {

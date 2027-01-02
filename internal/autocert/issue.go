@@ -10,9 +10,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mholt/acmez/v3"
@@ -76,7 +77,7 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 	failed = make(map[string]string)
 	names := slices.Clone(order.Names)
 	replaces := ""
-	if order.Replaces != nil && order.Replaces.CA == issuer.Client.Directory {
+	if order.Replaces != nil && order.Replaces.CA == issuer.Client.Directory && slices.ContainsFunc(names, func(name string) bool { return slices.Contains(order.Replaces.Leaf.DNSNames, name) }) {
 		replaces, _ = acme.ARIUniqueIdentifier(order.Replaces.Leaf)
 	}
 	tried := make(map[string][]string) // The methods that failed for each name
@@ -85,7 +86,7 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 		failed[name] = reason
 		names = slices.DeleteFunc(names, func(other string) bool { return other == name })
 	}
-	for range 5 { // Each method once, the last order, and the two that a refusal of the CA may take
+	for range 6 { // Each method once, the last order, and those that the refusals of the CA may take
 		if !order.Needs(names) {
 			return nil, failed, nil
 		}
@@ -96,17 +97,18 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 		placed, err := issuer.Client.NewOrder(ctx, issuer.Account, request)
 		if problem := problemOf(err); err != nil {
 			refused := false
-			if problem.Type == acme.ProblemTypeAlreadyReplaced && replaces != "" {
-				replaces, refused = "", true
-			}
 			for _, name := range refusedNames(problem, names) {
 				drop(name.Value, name.Type)
 				refused = true
 			}
+			if !refused && replaces != "" && problem.Type != "" && !RateLimited(err) && !AccountGone(err) {
+				// It may have been replaced already, or be of another account: without it, it is an order like any other
+				replaces, refused = "", true
+			}
 			if refused {
 				continue
 			}
-			return nil, failed, fmt.Errorf("asking for the certificate: %w", err)
+			return nil, failed, Step("asking for the certificate", err)
 		}
 		invalid, err := issuer.validate(ctx, placed, tried)
 		if err != nil {
@@ -165,7 +167,7 @@ func (issuer *Issuer) validate(ctx context.Context, order acme.Order, tried map[
 	for _, location := range order.Authorizations {
 		authorization, err := issuer.Client.GetAuthorization(ctx, issuer.Account, location)
 		if err != nil {
-			return nil, fmt.Errorf("reading an authorization: %w", err)
+			return nil, Step("reading an authorization", err)
 		}
 		name := authorization.Identifier.Value
 		if authorization.Status == acme.StatusValid {
@@ -181,12 +183,12 @@ func (issuer *Issuer) validate(ctx context.Context, order acme.Order, tried map[
 		at := slices.IndexFunc(authorization.Challenges, func(challenge acme.Challenge) bool { return challenge.Type == method })
 		remove, err := issuer.Challenges.present(authorization.Challenges[at])
 		if err != nil {
-			return nil, fmt.Errorf("preparing a validation: %w", err)
+			return nil, Step("preparing a validation", err)
 		}
 		defer remove()
 		started = append(started, authorization)
 		if _, err := issuer.Client.InitiateChallenge(ctx, issuer.Account, authorization.Challenges[at]); err != nil {
-			return nil, fmt.Errorf("starting a validation: %w", err)
+			return nil, Step("starting a validation", err)
 		}
 	}
 	for len(started) > 0 {
@@ -196,7 +198,7 @@ func (issuer *Issuer) validate(ctx context.Context, order acme.Order, tried map[
 			authorization, err = issuer.Client.PollAuthorization(ctx, issuer.Account, authorization)
 		}
 		if err != nil && authorization.Status != acme.StatusInvalid {
-			return nil, fmt.Errorf("waiting for the validation of %s: %w", started[0].Identifier.Value, err)
+			return nil, Step("waiting for the validation of "+started[0].Identifier.Value, err)
 		}
 		if err != nil {
 			name := authorization.Identifier.Value
@@ -219,7 +221,7 @@ func (issuer *Issuer) finalize(ctx context.Context, order acme.Order, names []st
 		return nil, err
 	}
 	if order, err = issuer.Client.FinalizeOrder(ctx, issuer.Account, order, request.Raw); err != nil {
-		return nil, fmt.Errorf("finalizing the order: %w", err)
+		return nil, Step("finalizing the order", err)
 	}
 	var chains []acme.Certificate
 	for {
@@ -235,7 +237,7 @@ func (issuer *Issuer) finalize(ctx context.Context, order acme.Order, names []st
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("downloading the certificate: %w", err)
+		return nil, Step("downloading the certificate", err)
 	}
 	if len(chains) == 0 {
 		return nil, errors.New("the CA gave no certificate")
@@ -247,7 +249,7 @@ func (issuer *Issuer) finalize(ctx context.Context, order acme.Order, names []st
 	content := append(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), bytes.TrimSpace(chains[0].ChainPEM)...)
 	issued, err := Parse(append(content, '\n'))
 	if err != nil {
-		return nil, fmt.Errorf("the CA gave a certificate that can't be used: %w", err)
+		return nil, Step("the CA gave a certificate that can't be used", err)
 	}
 	if ari := chains[0].RenewalInfo; ari != nil && ari.HasWindow() {
 		issued.Renew = ari
@@ -269,6 +271,25 @@ func Parse(content []byte) (*Issued, error) {
 	return &Issued{PEM: content, TLS: &pair, Leaf: pair.Leaf}, nil
 }
 
+// stepError is an error of something that was being done. If the CA gave it, it says what the CA explained, without the
+// address and the codes of the library.
+type stepError struct {
+	step string
+	err  error
+}
+
+// Step is err, which happened while doing step.
+func Step(step string, err error) error { return &stepError{step, err} }
+
+func (failure *stepError) Unwrap() error { return failure.err }
+
+func (failure *stepError) Error() string {
+	if problem := problemOf(failure.err); problem.Detail != "" {
+		return failure.step + ": " + problem.Detail
+	}
+	return failure.step + ": " + failure.err.Error()
+}
+
 // problemOf is what the CA answered, or an empty one: err isn't of the CA.
 func problemOf(err error) acme.Problem {
 	var problem acme.Problem
@@ -284,7 +305,8 @@ func AccountGone(err error) bool { return problemOf(err).Type == acme.ProblemTyp
 
 // refusedNames are the names of an order that the CA refuses, each with why in Type.
 func refusedNames(problem acme.Problem, names []string) (refused []acme.Identifier) {
-	if problem.Type == acme.ProblemTypeRateLimited {
+	// Of the limits, only that of the failed validations is of a name, which Let's Encrypt says in the text
+	if problem.Type == acme.ProblemTypeRateLimited && !strings.Contains(problem.Detail, "failed authorizations") {
 		return nil
 	}
 	for _, part := range problem.Subproblems {
@@ -292,8 +314,12 @@ func refusedNames(problem acme.Problem, names []string) (refused []acme.Identifi
 			refused = append(refused, acme.Identifier{Value: part.Identifier.Value, Type: part.Detail})
 		}
 	}
-	if len(refused) == 0 && len(names) == 1 && problem.Type == acme.ProblemTypeRejectedIdentifier {
-		refused = append(refused, acme.Identifier{Value: names[0], Type: problem.Detail})
+	if len(refused) == 0 && (problem.Type == acme.ProblemTypeRejectedIdentifier || problem.Type == acme.ProblemTypeRateLimited) { // A single one is only in the text
+		for _, name := range names {
+			if len(names) == 1 || strings.Contains(problem.Detail, strconv.Quote(name)) {
+				refused = append(refused, acme.Identifier{Value: name, Type: problem.Detail})
+			}
+		}
 	}
 	return refused
 }
