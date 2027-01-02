@@ -875,6 +875,7 @@ While it is being asked for, `cfgN` and `cfgPN` answer 202 `{"message":"Please w
 | `working` | It is being asked for | Empty |
 | `waiting` | It is its turn soon | Empty |
 | `failed` | Some name has none: `cfgN` says why | Day of the next try |
+| `ending` | There is a certificate, but it expires soon and it couldn't be renewed: `cfgN` says why | Day of the next try |
 | Empty | The mode is the manual one | Empty |
 
 - **The names** of a certificate are those of a domain, its subdomains and their aliases, with `www.<site>` if `cfgR` redirects it: up to 100, and the others in another one. Those of the panel have their own.

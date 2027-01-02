@@ -134,15 +134,14 @@ func autoPanelNames() []string {
 	return slices.DeleteFunc(panelOwnHosts(), func(name string) bool { return autoNameProblem(name) != "" })
 }
 
-// autoStatusJSON is what the panel shows of the mode of a site: "MM", the one it has, and its status. Callers hold the
-// global lock.
-func autoStatusJSON(domain string, subdomain string) string {
-	siteKey := joinedSite(subdomain, domain)
-	mode := modeManual
-	if siteIsAuto(domain, subdomain) {
+// autoStatusJSON is what the panel shows of the mode of a site: "MM", the one it has (siteIsAuto), and its status.
+// Callers hold the global lock.
+func autoStatusJSON(domain string, subdomain string, aliases []string) string {
+	mode, names := modeManual, autoNamesOf(domain, subdomain, aliases)
+	if autoActive() && siteMode(joinedSite(subdomain, domain)) == modeAuto && len(names) > 0 {
 		mode = modeAuto
 	}
-	return autoStatusFields("M", mode, domain, autoNamesOf(domain, subdomain, aliasesOf(siteKey)))
+	return autoStatusFields("M", mode, domain, names)
 }
 
 // autoStatusFields are the mode of some names (prefix and "M"), their state ("S", of autoStatus) and its date ("U"), or
@@ -164,6 +163,7 @@ const (
 	autoStateWorking = "working" // It is being asked for
 	autoStateWaiting = "waiting" // It is its turn soon
 	autoStateFailed  = "failed"  // reason is why, and when is the next try
+	autoStateEnding  = "ending"  // As failed, of a renewal: there is a certificate, which expires soon
 )
 
 type autoStatusOf struct {
@@ -174,7 +174,8 @@ type autoStatusOf struct {
 
 // autoStatus is how the certificate of some names of a group is. Callers hold the global lock.
 func autoStatus(group string, names []string, now time.Time) autoStatusOf {
-	var missing []string
+	var missing, ending []string
+	failed := autoStateFailed
 	var until time.Time
 	working := false
 	for _, name := range names {
@@ -184,6 +185,9 @@ func autoStatus(group string, names []string, now time.Time) autoStatusOf {
 			missing = append(missing, name)
 			continue
 		}
+		if certificateExpiresSoon(certificateLeaf(cert), now) {
+			ending = append(ending, name)
+		}
 		if expiry := certificateLeaf(cert).NotAfter; until.IsZero() || expiry.Before(until) {
 			until = expiry
 		}
@@ -191,20 +195,25 @@ func autoStatus(group string, names []string, now time.Time) autoStatusOf {
 	switch {
 	case working:
 		return autoStatusOf{state: autoStateWorking}
-	case len(missing) == 0:
+	case len(missing)+len(ending) == 0:
 		return autoStatusOf{state: autoStateActive, when: until}
+	case len(missing) == 0:
+		failed = autoStateEnding
 	}
-	for _, name := range missing {
-		if failure, failed := autoState.Names[name]; failed {
-			return autoStatusOf{autoStateFailed, name + ": " + failure.Reason, failure.Next}
+	for _, name := range append(missing, ending...) {
+		if failure, known := autoState.Names[name]; known {
+			return autoStatusOf{failed, name + ": " + failure.Reason, failure.Next}
 		}
 	}
 	for _, shard := range sortedKeys(autoState.Shards) {
 		if strings.HasPrefix(shard, group+"/") {
-			return autoStatusOf{autoStateFailed, autoState.Shards[shard].Reason, autoState.Shards[shard].Next}
+			return autoStatusOf{failed, autoState.Shards[shard].Reason, autoState.Shards[shard].Next}
 		}
 	}
-	if now.Before(autoState.PausedUntil) {
+	if len(missing) == 0 {
+		return autoStatusOf{state: autoStateActive, when: until}
+	}
+	if autoState.Paused(now) {
 		return autoStatusOf{autoStateFailed, "The certificate authority asked to wait", autoState.PausedUntil}
 	}
 	return autoStatusOf{state: autoStateWaiting}
@@ -281,9 +290,12 @@ func changeAutoMode(mode string, email string, emailSent bool, terms bool) (bool
 		siteSSLConfig[siteKey].mode = ""
 	}
 	forgetDormantModes()
-	after := autoHosts()
+	still := make(map[string]bool)
+	for _, host := range autoHosts() {
+		still[host.site] = true
+	}
 	for _, host := range before {
-		if slices.ContainsFunc(slices.Collect(maps.Values(after)), func(other autoHost) bool { return other.site == host.site }) {
+		if still[host.site] {
 			continue
 		}
 		if host.site != panelCertDirName {
@@ -336,8 +348,8 @@ func changePanelMode(mode string) (bool, string) {
 	return true, "Panel certificate: " + panelMode()
 }
 
-// tryAutoNow is cfgN and cfgPN: with again, the names without a certificate are asked for now, whatever failed before.
-// It answers how they are. Callers hold the global lock.
+// tryAutoNow is cfgN and cfgPN: with again, the names without a certificate, or whose renewal failed, are asked
+// for now, whatever failed before. It answers how they are. Callers hold the global lock.
 func tryAutoNow(again bool, isAuto bool, group string, names []string) (bool, string) {
 	if !isAuto || len(names) == 0 {
 		return false, "The automatic certificates are off here"
@@ -352,7 +364,7 @@ func tryAutoNow(again bool, isAuto bool, group string, names []string) (bool, st
 		}
 		for _, name := range names {
 			delete(state.Names, name)
-			if !certificateValid(certificateFor(name), now) {
+			if cert := certificateFor(name); !certificateValid(cert, now) || certificateExpiresSoon(certificateLeaf(cert), now) {
 				requested[name] = true
 			}
 		}
@@ -368,7 +380,7 @@ func tryAutoNow(again bool, isAuto bool, group string, names []string) (bool, st
 	switch status.state {
 	case autoStateActive:
 		return true, "Automatic certificate in use until " + status.when.UTC().Format("2006-01-02")
-	case autoStateFailed:
+	case autoStateFailed, autoStateEnding:
 		return false, status.reason + ". Next try: " + status.when.UTC().Format("2006-01-02 15:04 UTC")
 	}
 	return false, certificateWait("Please wait, automatic certificate in process")

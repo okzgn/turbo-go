@@ -31,15 +31,18 @@ import (
 // Authority is the CA. Its fields are changed under Lock.
 type Authority struct {
 	sync.Mutex
-	URL       string // Of its directory
-	HTTPAddr  string // Where every name is, for HTTP-01 and TLS-ALPN-01
-	TLSAddr   string
-	Refused   map[string]bool                                     // Names that don't validate, whatever the server answers
-	Rejected  map[string]bool                                     // Names that an order can't have
-	Limited   bool                                                // Every order is rateLimited
-	Forgotten bool                                                // No account exists any more, until one is registered
-	Lifetime  time.Duration                                       // Of the certificates; 90 days
-	Window    func(leaf *x509.Certificate) (start, end time.Time) // Of ARI; nil: as Let's Encrypt, a third of the life left
+	URL           string // Of its directory
+	HTTPAddr      string // Where every name is, for HTTP-01 and TLS-ALPN-01
+	TLSAddr       string
+	Refused       map[string]bool                                     // Names that don't validate, whatever the server answers
+	Rejected      map[string]bool                                     // Names that an order can't have
+	Limited       bool                                                // Every order is rateLimited
+	NoAccounts    bool                                                // Every new account is rateLimited
+	OnlyOnce      bool                                                // A validation isn't used again in another order
+	RenewalsAsked int                                                 // To ARI
+	Forgotten     bool                                                // No account exists any more, until one is registered
+	Lifetime      time.Duration                                       // Of the certificates; 90 days
+	Window        func(leaf *x509.Certificate) (start, end time.Time) // Of ARI; nil: as Let's Encrypt, a third of the life left
 
 	Orders      []Order        // Every order asked for
 	Validations map[string]int // By name and method: "a.example.com http-01"
@@ -113,6 +116,7 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if kind == "ari" {
+		ca.RenewalsAsked++
 		for _, leaf := range ca.Issued {
 			if ariID(leaf) == rest {
 				start, end := leaf.NotAfter.Add(-leaf.NotAfter.Sub(leaf.NotBefore)/3), leaf.NotAfter.Add(-leaf.NotAfter.Sub(leaf.NotBefore)/3+48*time.Hour)
@@ -138,6 +142,10 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(head, &protected)
 	if kind == "account" {
+		if protected.JWK != nil && ca.NoAccounts {
+			refuse(429, "rateLimited", "too many accounts")
+			return
+		}
 		if protected.JWK != nil {
 			sum := sha256.Sum256([]byte(fmt.Sprintf(`{"crv":"%s","kty":"%s","x":"%s","y":"%s"}`, protected.JWK.Crv, protected.JWK.Kty, protected.JWK.X, protected.JWK.Y)))
 			ca.thumbprint, ca.Forgotten = base64.RawURLEncoding.EncodeToString(sum[:]), false
@@ -187,7 +195,7 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, name := range placed.names { // What is valid or pending is used again
 			at := slices.IndexFunc(ca.authorizations, func(known *authorization) bool {
-				return known.name == name && (known.status == "valid" || known.status == "pending")
+				return !ca.OnlyOnce && known.name == name && (known.status == "valid" || known.status == "pending")
 			})
 			if at < 0 {
 				at = len(ca.authorizations)

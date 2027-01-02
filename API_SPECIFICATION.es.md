@@ -875,6 +875,7 @@ Mientras se pide, `cfgN` y `cfgPN` responden 202 `{"message":"Please wait, autom
 | `working` | Se está pidiendo | Vacío |
 | `waiting` | Le toca pronto | Vacío |
 | `failed` | Algún nombre no lo tiene: `cfgN` dice por qué | Día del próximo intento |
+| `ending` | Hay certificado, pero caduca pronto y no se pudo renovar: `cfgN` dice por qué | Día del próximo intento |
 | Vacío | El modo es el manual | Vacío |
 
 - **Los nombres** de un certificado son los de un dominio, sus subdominios y sus alias, con `www.<sitio>` si `cfgR` lo redirige: 100 como máximo, y los demás en otro. Los del panel tienen el suyo.

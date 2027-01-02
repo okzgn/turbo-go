@@ -362,7 +362,7 @@ document.addEventListener('DOMContentLoaded', function(){
 		}
 	}
 	// In the automatic mode, a site has HTTPS when it has a certificate; in the manual one, when it is redirected to it
-	function hasHTTPS(settings){ return !!settings && (settings['MM'] == 'auto' ? settings['MS'] == 'active' : settings['S'] != null && settings['S'] != '0'); }
+	function hasHTTPS(settings){ return !!settings && (settings['MM'] == 'auto' ? settings['MS'] == 'active' || settings['MS'] == 'ending' : settings['S'] != null && settings['S'] != '0'); }
 	function renderKeyValueList(container, dataMap, propertyName, extraArgs, entryKey){
 		for(entryKey in dataMap){ createKeyValueEntry(container, entryKey, propertyName, dataMap[entryKey], extraArgs); }
 	}
@@ -1370,7 +1370,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	function showSSL(target, isAuto){
 		isAuto = target.values['MM'] == 'auto',
 		target.mode.innerText = (target == panelSSL ? 'Panel ' : '') + 'SSL: ' + (isAuto ? 'automatic' : 'manual'), target.mode.parentNode.hidden = !automaticSSL.on,
-		target.status.innerText = (target == panelSSL ? 'Panel ' : '') + 'SSL ' + ({ active: 'until ' + target.values['MU'], failed: 'error' }[target.values['MS']] || 'in process'),
+		target.status.innerText = (target == panelSSL ? 'Panel ' : '') + 'SSL ' + ({ active: 'until ' + target.values['MU'], failed: 'error', ending: 'error' }[target.values['MS']] || 'in process'),
 		$q('[data-ssl]', 0, target.list).forEach(function(item){ item.hidden = (item.dataset.ssl == 'auto') != isAuto; });
 		if(isAuto && (target.values['MS'] == 'waiting' || target.values['MS'] == 'working')){ followSSL(target); }
 	}

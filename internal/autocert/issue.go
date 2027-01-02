@@ -86,7 +86,7 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 		names = slices.DeleteFunc(names, func(other string) bool { return other == name })
 	}
 	for range 5 { // Each method once, the last order, and the two that a refusal of the CA may take
-		if len(names) == 0 || order.Have != nil && !slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(order.Have, name) }) {
+		if !order.Needs(names) {
 			return nil, failed, nil
 		}
 		request := acme.Order{Replaces: replaces}
@@ -145,9 +145,11 @@ func (issuer *Issuer) method(tried []string, offered []acme.Challenge) string {
 }
 
 // validate has the CA validate every name of an order, and waits for all of them: one that fails doesn't stop the
-// others, whose validations the next order uses. invalid are those that failed, and why.
+// others, whose validations the next order uses, if the CA lets it. invalid are those that failed, and why, and tried
+// notes how.
 func (issuer *Issuer) validate(ctx context.Context, order acme.Order, tried map[string][]string) (invalid map[string]string, err error) {
 	invalid = make(map[string]string)
+	using := make(map[string]string) // The method of each name
 	var started []acme.Authorization
 	defer func() {
 		if err == nil {
@@ -175,7 +177,7 @@ func (issuer *Issuer) validate(ctx context.Context, order acme.Order, tried map[
 			invalid[name] = "the CA offers no validation that Turbo can answer"
 			continue
 		}
-		tried[name] = append(slices.Clone(tried[name]), method)
+		using[name] = method
 		at := slices.IndexFunc(authorization.Challenges, func(challenge acme.Challenge) bool { return challenge.Type == method })
 		remove, err := issuer.Challenges.present(authorization.Challenges[at])
 		if err != nil {
@@ -198,7 +200,8 @@ func (issuer *Issuer) validate(ctx context.Context, order acme.Order, tried map[
 		}
 		if err != nil {
 			name := authorization.Identifier.Value
-			invalid[name] = tried[name][len(tried[name])-1] + ": " + problemOf(err).Detail
+			invalid[name] = using[name] + ": " + problemOf(err).Detail
+			tried[name] = append(slices.Clone(tried[name]), using[name])
 		}
 		started = started[1:]
 	}

@@ -706,10 +706,11 @@ func createDefaultConfig(withSubdomains bool, includeFixedKeys bool, includeCred
 	if withSubdomains {
 		sites = sortedKeyUnion(sitesMap, dormantSites)
 	}
+	aliases := aliasesBySite()
 	for _, siteKey := range sites {
 		jsonBuilder.WriteString(delimiter + jsonString(siteKey) + ":")
 		if !withSubdomains {
-			jsonBuilder.WriteString("{" + siteSettingsForPanel(siteKey, "") + "}")
+			jsonBuilder.WriteString("{" + siteSettingsForPanel(siteKey, "", aliases[siteKey]) + "}")
 		} else {
 			jsonBuilder.WriteString(createSubdomainsList(true, siteKey))
 		}
@@ -792,6 +793,10 @@ func createSubdomainsList(withData bool, domain string) string {
 	if withData {
 		subdomains = sortedKeyUnion(sitesMap[domain], dormantSites[domain])
 	}
+	var aliases map[string][]string
+	if !withData {
+		aliases = aliasesBySite()
+	}
 	for _, subdomain := range subdomains {
 		jsonBuilder.WriteString(delimiter + jsonString(subdomain) + ":")
 		_, active := sitesMap[domain][subdomain]
@@ -801,9 +806,9 @@ func createSubdomainsList(withData bool, domain string) string {
 		case withData:
 			jsonBuilder.WriteString(createSubdomainData(domain, subdomain))
 		case subdomain != "":
-			jsonBuilder.WriteString("{" + siteSettingsForPanel(domain, subdomain) + "}") // Every subdomain and site shows in the panel whether HTTPS is on
+			jsonBuilder.WriteString("{" + siteSettingsForPanel(domain, subdomain, aliases[joinedSite(subdomain, domain)]) + "}") // Every subdomain and site shows in the panel whether HTTPS is on
 		default:
-			jsonBuilder.WriteString("{" + createSiteAliasList(domain) + "," + siteSettingsForPanel(domain, "") + "}")
+			jsonBuilder.WriteString("{" + createSiteAliasList(domain) + "," + siteSettingsForPanel(domain, "", aliases[domain]) + "}")
 		}
 		delimiter = ","
 	}
@@ -817,7 +822,7 @@ func createSubdomainData(domain string, subdomain string) string {
 
 // subdomainDataForPanel is createSubdomainData as the panel gets it.
 func subdomainDataForPanel(domain string, subdomain string) string {
-	return "{" + subdomainLists(domain, subdomain) + "," + siteSettingsForPanel(domain, subdomain) + "}"
+	return "{" + subdomainLists(domain, subdomain) + "," + siteSettingsForPanel(domain, subdomain, aliasesOf(joinedSite(subdomain, domain))) + "}"
 }
 
 // subdomainLists are the members of createSubdomainData but the settings.

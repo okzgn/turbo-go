@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -184,6 +185,18 @@ func aliasesOf(siteKey string) []string {
 	return aliases
 }
 
+// aliasesBySite are the aliases of every site, for what goes over all of them. Callers hold the global lock.
+func aliasesBySite() map[string][]string {
+	aliases := make(map[string][]string)
+	for alias, target := range domainAliases {
+		aliases[target] = append(aliases[target], alias)
+	}
+	for _, ofSite := range aliases {
+		slices.Sort(ofSite)
+	}
+	return aliases
+}
+
 // autoNamesOf are the names that a site answers to and that can have an automatic certificate: its own, www if it is
 // redirected to it, and its aliases. Callers hold the global lock.
 func autoNamesOf(domain string, subdomain string, aliases []string) []string {
@@ -213,10 +226,7 @@ func autoHosts() map[string]autoHost {
 	if !autoActive() {
 		return hosts
 	}
-	aliases := make(map[string][]string)
-	for alias, target := range domainAliases {
-		aliases[target] = append(aliases[target], alias)
-	}
+	aliases := aliasesBySite()
 	for domain := range sitesMap {
 		for subdomain := range sitesMap[domain] {
 			siteKey := joinedSite(subdomain, domain)
@@ -371,7 +381,7 @@ func loadAutoStore() bool {
 	}
 	var certificates []*autocert.Certificate
 	var state autocert.State
-	known := false
+	known, others := false, 0
 	for _, entry := range entries {
 		name := entry.Name()
 		isCertificate := strings.HasPrefix(name, autoCertPrefix) && strings.HasSuffix(name, ".json")
@@ -400,11 +410,17 @@ func loadAutoStore() bool {
 			if issued, err = autocert.Parse([]byte(certificate.PEM)); err == nil {
 				certificate.TLS, certificate.Leaf = issued.TLS, issued.Leaf
 				certificates = append(certificates, certificate)
+				if certificate.CA != autoDirectory {
+					others++
+				}
 			}
 		}
 		if err != nil {
 			slog.Warn("An automatic certificate can't be read: another one will be asked for", "file", folder+name, "error", err)
 		}
+	}
+	if others > 0 && logDueOnceAMinute("automatic certificates of another authority") {
+		slog.Warn("There are automatic certificates of another authority: they stay in use until they are due. To ask for others now, delete them with Turbo stopped", "folder", folder, "certificates", others, "authority", autoDirectory)
 	}
 	slices.SortStableFunc(certificates, func(a, b *autocert.Certificate) int { return b.Issued.Compare(a.Issued) })
 	withGlobalLock(func() {
@@ -557,13 +573,13 @@ const (
 
 // askForAuto asks the CA for a certificate, saves it and puts it in use, and notes what failed.
 func askForAuto(ctx context.Context, order autocert.Order, folder string, epoch uint64) {
-	shard := autocert.ShardKey(order.Group, order.Shard)
+	shard, asked := autocert.ShardKey(order.Group, order.Shard), order.Names
 	// finish notes the result, and says whether the sites directory is still the one it was asked for.
 	finish := func(certificate *autocert.Certificate, failed map[string]string, reason string) (current bool) {
 		var state autocert.State
 		var news []string // The names with another reason than before: the others are in the log already
 		withGlobalLock(func() {
-			for _, name := range order.Names {
+			for _, name := range asked {
 				delete(autoWorking, name)
 			}
 			if current = epoch == certSitesEpoch; !current {
@@ -631,7 +647,7 @@ func askForAuto(ctx context.Context, order autocert.Order, folder string, epoch 
 		}
 		return failed[name] != ""
 	})
-	if len(order.Names) == 0 {
+	if !order.Needs(order.Names) {
 		finish(nil, failed, "")
 		return
 	}
@@ -645,7 +661,7 @@ func askForAuto(ctx context.Context, order autocert.Order, folder string, epoch 
 			return
 		}
 		if autocert.RateLimited(err) {
-			withGlobalLock(func() { autoState.PausedUntil = time.Now().Add(time.Hour) })
+			withGlobalLock(func() { autoState.PausedUntil = time.Now().Add(autocert.LimitWait) })
 		}
 		finish(nil, failed, err.Error())
 		return
@@ -741,7 +757,7 @@ func useAutoAccount(ctx context.Context, folder string, renew bool) error {
 	}
 	account, key, err := autocert.NewAccount(ctx, autoClient, email)
 	if err != nil {
-		return errors.New("the account of the certificate authority can't be registered: " + err.Error())
+		return fmt.Errorf("the account of the certificate authority can't be registered: %w", err)
 	}
 	autoAccountFor, autoAccountIn = account, folder
 	if err := saveAutoFile(folder, autoAccountFile, autoAccount{autoDirectory, account.Location, string(key), email}); err != nil {
@@ -783,15 +799,22 @@ func noteRenewal(certificate *autocert.Certificate, renewal acme.RenewalInfo, no
 }
 
 // refreshAutoRenewals asks the CA when to renew the certificates whose turn it is (ARI, RFC 9773). If it doesn't answer,
-// what was known stays, and the others wait for the next pass.
+// what was known stays, and the others wait for the next pass. Those that another one replaced aren't renewed.
 func refreshAutoRenewals(ctx context.Context) {
 	var due []*autocert.Certificate
 	var folder string
 	now := time.Now()
 	withReadLock(func() {
 		folder = autoFolder()
-		for _, certificate := range autoCertificates {
-			if autoActive() && certificate.CA == autoDirectory && !now.Before(certificate.CheckAt) && now.Before(certificate.Leaf.NotAfter) {
+		replaced := make(map[string]bool)
+		for _, certificate := range autoCertificates { // The newest first
+			shard := autocert.ShardKey(certificate.Group, certificate.Shard)
+			if replaced[shard] {
+				continue
+			}
+			replaced[shard] = true
+			its := !now.Before(certificate.CheckAt) || certificate.CheckAt.After(now.Add(24*time.Hour)) // Noted with a wrong clock
+			if autoActive() && certificate.CA == autoDirectory && its && now.Before(certificate.Leaf.NotAfter) {
 				due = append(due, certificate)
 			}
 		}

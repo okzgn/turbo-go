@@ -65,6 +65,19 @@ func NextFailure(previous Failure, now time.Time, reason string) Failure {
 	return Failure{Count: previous.Count + 1, At: now, Next: now.Add(wait), Reason: reason}
 }
 
+// LimitWait is how long nothing new is asked for once the CA refuses more requests.
+const LimitWait = time.Hour
+
+// waiting reports whether it isn't time yet to try again. One from the future was noted with a wrong clock.
+func (failure Failure) waiting(now time.Time) bool {
+	return now.Before(failure.Next) && !now.Before(failure.At)
+}
+
+// Paused reports whether the CA refused more requests a while ago.
+func (state State) Paused(now time.Time) bool {
+	return now.Before(state.PausedUntil) && !now.Add(LimitWait).Before(state.PausedUntil)
+}
+
 // ShardKey is the key of a certificate of a group in State.Shards.
 func ShardKey(group string, shard int) string { return group + "/" + strconv.Itoa(shard) }
 
@@ -77,11 +90,15 @@ type Order struct {
 	Have     []string     // The names that Replaces has for now: with only these left, no certificate is needed
 }
 
+// Needs reports whether a certificate for names, which are some of the order's, has anything that Replaces doesn't have.
+func (order Order) Needs(names []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(order.Have, name) })
+}
+
 // Plan says which certificates to ask for, the most urgent first. wanted are the names of each group. It changes nothing.
 func Plan(wanted map[string][]string, certificates []*Certificate, state State, now time.Time, expiresSoon func(*x509.Certificate, time.Time) bool) (orders []Order) {
 	newest := slices.Clone(certificates)
 	slices.SortStableFunc(newest, func(a, b *Certificate) int { return b.Issued.Compare(a.Issued) })
-	waiting := func(failure Failure) bool { return now.Before(failure.Next) }
 	groups := make([]string, 0, len(wanted))
 	for group := range wanted {
 		groups = append(groups, group)
@@ -123,14 +140,14 @@ func Plan(wanted map[string][]string, certificates []*Certificate, state State, 
 		}
 		slices.Sort(shards)
 		for _, shard := range shards {
-			if waiting(state.Shards[ShardKey(group, shard)]) {
+			if state.Shards[ShardKey(group, shard)].waiting(now) {
 				continue
 			}
 			current := latest[shard]
 			var ready []string
 			missing := false
 			for _, name := range assigned[shard] {
-				if waiting(state.Names[name]) {
+				if state.Names[name].waiting(now) {
 					continue
 				}
 				ready = append(ready, name)
@@ -140,7 +157,7 @@ func Plan(wanted map[string][]string, certificates []*Certificate, state State, 
 			if len(ready) == 0 || !missing && !due {
 				continue
 			}
-			if now.Before(state.PausedUntil) && current == nil { // The renewals have no limit
+			if state.Paused(now) && current == nil { // The renewals have no limit
 				continue
 			}
 			slices.Sort(ready)

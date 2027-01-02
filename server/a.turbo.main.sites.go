@@ -105,7 +105,7 @@ func siteOfFolder(folder string) string {
 // siteSettingsForPanel is createSiteSettingsList for the panel, which also gets the user of the site: "U", its name;
 // "UI", the site that it is of, if it is that of another one; and "UK", whether it has a password. turbo.config doesn't
 // have them: only the root process says which user a site has. Callers hold the global lock.
-func siteSettingsForPanel(domain string, subdomain string) string {
+func siteSettingsForPanel(domain string, subdomain string, aliases []string) string {
 	settings, hasSettings := strings.CutSuffix(createSiteSettingsList(joinedSite(subdomain, domain)), "\"}")
 	if !hasSettings {
 		return settings
@@ -115,5 +115,5 @@ func siteSettingsForPanel(domain string, subdomain string) string {
 	if withPassword {
 		password = "1"
 	}
-	return settings + "\",\"U\":" + jsonString(url.QueryEscape(name)) + ",\"UI\":" + jsonString(url.QueryEscape(siteOfFolder(of))) + ",\"UK\":" + jsonString(password) + autoStatusJSON(domain, subdomain) + "}"
+	return settings + "\",\"U\":" + jsonString(url.QueryEscape(name)) + ",\"UI\":" + jsonString(url.QueryEscape(siteOfFolder(of))) + ",\"UK\":" + jsonString(password) + autoStatusJSON(domain, subdomain, aliases) + "}"
 }

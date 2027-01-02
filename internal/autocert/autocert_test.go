@@ -239,3 +239,26 @@ func TestStopAbandonsTheOrder(t *testing.T) {
 		t.Error("challenges left")
 	}
 }
+
+// A CA may not use the validations of an order in the next one: what worked for a name has to work again.
+func TestObtainWhenTheValidationsAreNotUsedAgain(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.OnlyOnce, ca.Refused["s01.example.com"] = true, true
+	issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(3)})
+	if err != nil || issued == nil || len(issued.Leaf.DNSNames) != 2 || len(failed) != 1 {
+		t.Errorf("%v %v %v", issued, failed, err)
+	}
+}
+
+// The clock was ahead when something failed, and it was put right: it doesn't wait for years.
+func TestPlanAfterTheClockGoesBack(t *testing.T) {
+	now := time.Now()
+	ahead := Failure{Count: 1, At: now.AddDate(3, 0, 0), Next: now.AddDate(3, 0, 1)}
+	for _, state := range []State{{Names: map[string]Failure{"a": ahead}}, {Shards: map[string]Failure{"g/0": ahead}}, {PausedUntil: now.AddDate(3, 0, 0)}} {
+		if orders := Plan(map[string][]string{"g": {"a"}}, nil, state, now, expiresSoon); len(orders) != 1 {
+			t.Errorf("%+v: %d orders", state, len(orders))
+		}
+	}
+}

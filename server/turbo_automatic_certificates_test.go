@@ -668,3 +668,128 @@ func TestTheLimitOfTheAuthorityStopsWhatHasNoCertificate(t *testing.T) {
 		}
 	})
 }
+
+func TestANameThatIsNotInTheDNSDoesNotLookInProcess(t *testing.T) {
+	automaticSetup(t, "example.com", "example.com/lost", "other.com")
+	working := false
+	autoLookup = func(_ context.Context, name string) error {
+		if name == "lost.example.com" {
+			return &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+		}
+		if name == "other.com" { // The next certificate, which may take minutes
+			withReadLock(func() { working = autoWorking["lost.example.com"] })
+		}
+		return nil
+	}
+	automaticOn(t)
+	autoPass(t.Context())
+	if working {
+		t.Error("it is still in process after it failed")
+	}
+}
+
+func TestNothingIsSaidToBeAskedForWithoutANewName(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	withGlobalLock(func() { domainAliases["lost.org"] = "example.com" })
+	autoLookup = func(_ context.Context, name string) error {
+		if name == "lost.org" {
+			return &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+		}
+		return nil
+	}
+	log := captureLog(t)
+	autoPass(t.Context())
+	wantOrders(t, ca, "example.com")
+	if strings.Contains(log.String(), "Asking for") {
+		t.Errorf("%s", log)
+	}
+	withReadLock(func() {
+		if autoState.Names["lost.org"].Reason != notInDNS {
+			t.Error("it wasn't looked for: the test proves nothing")
+		}
+	})
+}
+
+func TestTheLimitOfNewAccountsStopsTheOthers(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com", "other.com")
+	ca.NoAccounts = true
+	automaticOn(t)
+	autoPass(t.Context())
+	withReadLock(func() {
+		if len(autoState.Shards) != 1 || autoState.PausedUntil.IsZero() {
+			t.Errorf("%+v", autoState)
+		}
+	})
+}
+
+func TestOnlyTheLastCertificateIsAskedWhenToRenew(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	withGlobalLock(func() { domainAliases["alias.org"] = "example.com" })
+	autoPass(t.Context())
+	withGlobalLock(func() {
+		for i, certificate := range autoCertificates {
+			changed := *certificate
+			changed.CheckAt = time.Time{}
+			autoCertificates[i] = &changed
+		}
+	})
+	ca.Lock()
+	ca.RenewalsAsked = 0
+	ca.Unlock()
+	autoPass(t.Context())
+	if len(autoCertificates) != 2 || ca.RenewalsAsked != 1 {
+		t.Errorf("%d certificates, asked for %d", len(autoCertificates), ca.RenewalsAsked)
+	}
+}
+
+func TestARenewalThatFailsIsSeenBeforeItExpires(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	withGlobalLock(func() {
+		certificate := *autoCertificates[0]
+		leaf := *certificate.Leaf
+		leaf.NotBefore, leaf.NotAfter = time.Now().Add(-85*24*time.Hour), time.Now().Add(5*24*time.Hour)
+		changed := *certificate.TLS
+		certificate.Leaf, changed.Leaf, certificate.Issued = &leaf, &leaf, leaf.NotBefore
+		certificate.TLS = &changed
+		autoCertificates = []*autocert.Certificate{&certificate}
+		publishCertificates()
+	})
+	ca.Limited = true
+	autoPass(t.Context())
+	withGlobalLock(func() {
+		if status := autoStatus("example.com", []string{"example.com"}, time.Now()); status.state != autoStateEnding || !strings.Contains(status.reason, "too many") {
+			t.Errorf("%+v", status)
+		}
+		if done, message := tryAutoNow(true, true, "example.com", []string{"example.com"}); done || !isCertificateWait(message) {
+			t.Errorf("%v %q", done, message)
+		}
+	})
+	ca.Lock()
+	ca.Limited = false
+	ca.Unlock()
+	autoPass(t.Context())
+	withReadLock(func() {
+		if status := autoStatus("example.com", []string{"example.com"}, time.Now()); status.state != autoStateActive {
+			t.Errorf("%+v", status)
+		}
+	})
+}
+
+func TestCertificatesOfAnotherAuthorityAreSaid(t *testing.T) {
+	automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	autoDirectory = "https://other.example.com/directory"
+	log := captureLog(t)
+	withGlobalLock(func() { autoLoaded = false })
+	loadAutoStore()
+	if !strings.Contains(log.String(), "another authority") {
+		t.Errorf("nothing says it: %s", log)
+	}
+}
