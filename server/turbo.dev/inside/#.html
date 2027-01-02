@@ -1014,7 +1014,7 @@ document.addEventListener('DOMContentLoaded', function(){
 	generalSettingsDefs['PA'].text = function(value){ // Warn while the panel has no host of its own
 		return 'Where the panel answers (comma-separated hosts or CIDR networks; * = any. Recommended: a host of its own for the panel that serves no site; the networks limit who gets in)' + (panelHasOwnHost(value) ? '' : '. Warning: without a host of its own, the panel shares its origin with the sites and a page served by Turbo could use its session') + ':';
 	},
-	generalSettingsDefs['PA'].ok = updatePanelAccessWarning,
+	generalSettingsDefs['PA'].ok = function(){ updatePanelAccessWarning(), readSSL({ site: '' }); }, // Its certificate is of the hosts that it has now
 	generalSettingsDefs['P'].ok = function(){ setNotice('#password-notice', ''); }, // No new one can be the default
 	requestLimitsFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl), generalSettingsFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl), requestTimingFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl), requestRateFieldset.onclick = createSettingsClickHandler(generalSettingsDefs, statusMessageEl);
 	siteSettingsDefs = {
