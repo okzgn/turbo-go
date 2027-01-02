@@ -9,16 +9,19 @@
 
 ## v2.8.0
 
-- **Certificados automáticos:** Turbo pide a Let's Encrypt los certificados HTTPS de los sitios y del panel, y los renueva, sin Certbot. Los subdominios y los alias comparten el de su dominio. Actívelo en **Automatic SSL** ("General settings"), para todos los sitios o solo para los que elija ([README](README.es.md#certificados)).
+- **Certificados automáticos:** Turbo pide a Let's Encrypt los certificados HTTPS de los sitios y del panel, y los renueva, sin Certbot. Los subdominios y los alias comparten el de su dominio. Actívelo en **Certificates**, para todos los sitios o solo para los que elija ([README](README.es.md#certificados)).
 - **Certbot** sigue funcionando igual, en los sitios que deje en el modo manual y para los comodines.
+- **Un panel nuevo:** el menú al lado, cada sitio con sus ajustes en pestañas, una dirección para cada página, todas las preguntas de un cambio en un solo formulario, y los límites cambiados a la vez. Sigue el tema claro u oscuro del sistema, y funciona en un teléfono. La API no ha cambiado.
+- **El panel está hecho de módulos** de JavaScript y CSS, sin nada que instalar ni compilar ([cómo está hecho](server/PANEL.md), en inglés).
 - **`TURBO_ACME_CA`** pone otra autoridad, como la de pruebas de Let's Encrypt.
 
 ### Al actualizar
 
-- No cambia nada hasta que acepte las condiciones de Let's Encrypt en **Automatic SSL**, o diga ahí que lo sigue haciendo a mano: mientras tanto, el panel muestra un aviso. Después use "Save configuration".
+- No cambia nada hasta que acepte las condiciones de Let's Encrypt en **Certificates**, o diga ahí que lo sigue haciendo a mano: mientras tanto, el panel muestra un aviso. Después use "Save configuration".
 - Los certificados en uso se quedan hasta que les toca renovarse. Los sitios con un adaptador DNS siguen con Certbot.
+- **Una copia de `turbo.dev` en el directorio de sitios** se sigue sirviendo, en lugar del panel nuevo. Apártela, y haga otra vez sus cambios sobre los archivos nuevos: `admin/m.css` ya no se usa.
 - **Para compilarlo,** Go descarga ahora los módulos de `go.mod`: `acmez`, y tres de `golang.org/x`.
-- **Para volver a v2.7.0,** que no conoce los certificados automáticos, pida antes uno con Certbot en los sitios que solo tienen uno automático ("SSL: manual", y "Create SSL"), y en el panel si tiene un host propio ("Panel SSL: manual", y "Panel certificate"): sin él, pierden su HTTPS. v2.7.0 ignora los ajustes nuevos de `turbo.config`, lo dice en el registro, y los quita cuando guarda.
+- **Para volver a v2.7.0,** que no conoce los certificados automáticos, pida antes uno con Certbot en los sitios que solo tienen uno automático (**HTTPS**: "Switch to manual", y "Create"), y en el panel si tiene un host propio (lo mismo, en **Certificates**): sin él, pierden su HTTPS. v2.7.0 ignora los ajustes nuevos de `turbo.config`, lo dice en el registro, y los quita cuando guarda.
 
 ## v2.7.0
 

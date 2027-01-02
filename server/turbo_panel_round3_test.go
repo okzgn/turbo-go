@@ -7,7 +7,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"io/fs"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -266,10 +266,7 @@ func TestRP3_R407_StrictPolicyOfThePanelPages(t *testing.T) {
 		{"turbo.dev/admin/#.html", "/admin:", ""},
 		{"turbo.dev/inside/#.html", "/admin:inside:", tok},
 	} {
-		page, err := fs.ReadFile(embeddedGUI, c.name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		page := panelPage(c.name)                           // With its stylesheets and its modules inside
 		for _, tag := range []string{"<script", "<style"} { // Their hashes are what runs
 			if count, plain := strings.Count(string(page), tag), strings.Count(string(page), tag+">"); count != plain || count != 1 {
 				t.Errorf("%s has %d %s elements, %d of them without attributes; expected one, without attributes", c.name, count, tag, plain)
@@ -284,7 +281,11 @@ func TestRP3_R407_StrictPolicyOfThePanelPages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		sent, _ := io.ReadAll(res.Body)
 		res.Body.Close()
+		if string(sent) != string(page) {
+			t.Errorf("%s isn't the page whose hashes are in the policy", c.path)
+		}
 		policy := res.Header.Get("Content-Security-Policy")
 		for _, expected := range []string{"default-src 'none'", "script-src " + inlineHash(string(page), "script"), "style-src 'self' " + inlineHash(string(page), "style"), "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"} {
 			if !strings.Contains(policy, expected) {
@@ -295,7 +296,7 @@ func TestRP3_R407_StrictPolicyOfThePanelPages(t *testing.T) {
 			t.Errorf("%s: Referrer-Policy %q; expected no-referrer", c.path, res.Header.Get("Referrer-Policy"))
 		}
 	}
-	if res, _, err := rawGet(base, "localhost", "/admin:m.css"); err != nil || res.Header.Get("Content-Security-Policy") != panelCSP {
+	if res, _, err := rawGet(base, "localhost", "/admin:css/base.css"); err != nil || res.Header.Get("Content-Security-Policy") != panelCSP {
 		t.Errorf("the panel's stylesheet: %v %v; expected panelCSP, without scripts", res, err)
 	}
 	if err := os.MkdirAll(dir+"turbo.dev/admin", 0755); err != nil {

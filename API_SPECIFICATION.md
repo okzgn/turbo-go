@@ -77,7 +77,7 @@ No site may serve a host of the panel (with networks alone, the IP addresses and
 | `Cache-Control` | `no-store` |
 | `X-Content-Type-Options` | `nosniff` |
 | `Referrer-Policy` | `no-referrer` |
-| `Content-Security-Policy` | Of the panel's pages: only their own script and style, by their hashes, and the panel's files. Of your own pages in `turbo.dev/`: `frame-ancestors 'none'`. Of everything else: `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` |
+| `Content-Security-Policy` | Of the panel's pages: only their own script and style, by their hashes, and the panel's files. Of a page of your own (`#.html`) in `turbo.dev/`: `frame-ancestors 'none'`. Of everything else: `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` |
 | `Strict-Transport-Security` | Only over HTTPS: `max-age=31536000` on a host of `PA` with a certificate, and `max-age=0` on a host of the panel that no certificate covers any more |
 
 ---

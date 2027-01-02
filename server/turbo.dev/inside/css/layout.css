@@ -1,0 +1,62 @@
+/* The frame of the panel: the menu at the side, and the page */
+#app { display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); min-height: 100vh; }
+
+.side {
+	position: sticky;
+	top: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--s5);
+	height: 100vh;
+	padding: var(--s5) var(--s3);
+	overflow-y: auto;
+	border-right: 1px solid var(--line);
+}
+.brand { display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s3); font-size: var(--text-l); }
+.brand img { width: auto; height: 2rem; }
+.menu-item {
+	display: flex;
+	align-items: center;
+	gap: var(--s3);
+	width: 100%;
+	min-height: var(--control);
+	margin-bottom: 0.125rem;
+	padding: var(--s1) var(--s3);
+	border-radius: var(--radius);
+	color: var(--ink-soft);
+	text-align: left;
+	text-decoration: none;
+	transition: background var(--quick), color var(--quick);
+}
+.menu-item:hover { background: var(--hover); color: var(--ink); }
+.menu-item[aria-current] { background: var(--accent-tint); color: var(--accent); font-weight: var(--bold); }
+.menu-foot { margin-top: auto; }
+
+main { display: flex; flex-direction: column; gap: var(--s5); width: 100%; max-width: 64rem; margin: 0 auto; padding: var(--s4) var(--s6) var(--s7); }
+.top { display: flex; align-items: center; gap: var(--s3); }
+.top-state { flex: 1; color: var(--ink-soft); font-size: var(--text-s); text-align: right; }
+.menu-button { display: none; }
+.notes { display: grid; gap: var(--s3); }
+.notes:empty { display: none; }
+.page { display: grid; gap: var(--s5); align-content: start; }
+.loading { color: var(--ink-soft); }
+.veil { display: none; }
+
+@media (max-width: 56rem) {
+	#app { grid-template-columns: minmax(0, 1fr); }
+	.side {
+		position: fixed;
+		z-index: 2;
+		inset: 0 auto 0 0;
+		width: 17rem;
+		height: auto;
+		background: var(--surface);
+		visibility: hidden;
+		transform: translateX(-100%);
+		transition: transform 0.2s ease-out, visibility 0.2s;
+	}
+	.menu-open .side { visibility: visible; transform: none; box-shadow: var(--shadow); }
+	.menu-open .veil { display: block; position: fixed; z-index: 1; inset: 0; background: rgb(10 15 25 / 0.5); }
+	.menu-button { display: inline-flex; margin-left: calc(-1 * var(--s2)); }
+	main { padding: var(--s3) var(--s4) var(--s7); }
+}

@@ -90,10 +90,12 @@ A site is a folder of the sites directory, named as its host, with a folder `@` 
 ### Give the Panel a Host of Its Own
 By default the panel answers on every host, so a page of any of your sites shares its origin and could use the administrator's session. In **Where the panel answers** (`PA`), set a host that serves no site, such as `admin.example.com`, and, if you want, the networks that may reach it. Turbo then refuses a site on that host.
 
-Its certificate is [automatic](#certificates) as those of the sites; with **Panel SSL: manual**, **Panel certificate** issues and renews it with Certbot. You can also put `fullchain.pem` and `privkey.pem` in the folder `turbo.panel` of the sites directory, which you then renew yourself. With a certificate, the panel redirects to HTTPS and sends HSTS for a year; without one, credentials travel in clear text.
+Its certificate is [automatic](#certificates) as those of the sites; in **Certificates** you can have Certbot issue and renew it instead. You can also put `fullchain.pem` and `privkey.pem` in the folder `turbo.panel` of the sites directory, which you then renew yourself. With a certificate, the panel redirects to HTTPS and sends HSTS for a year; without one, credentials travel in clear text.
 
 ### Customize the Panel
-Copy [`server/turbo.dev`](./server/turbo.dev) to the sites directory and change its files; those that are missing are served from the binary. Turbo sends your pages with `frame-ancestors 'none'` alone: give them a `Content-Security-Policy` of their own in their `<head>`.
+Copy [`server/turbo.dev`](./server/turbo.dev) to the sites directory and change its files: reload the page to see them. Leave there only those that you have changed, as the others are served from the binary. To change the colors, for instance, `turbo.dev/admin/css/tokens.css` is enough.
+
+With a page (`#.html`) of your own there, Turbo sends it as it is, with `frame-ancestors 'none'` alone: give it a `Content-Security-Policy` in its `<head>`. [How the panel is made](./server/PANEL.md).
 
 ## Configuration
 
@@ -142,7 +144,7 @@ On Linux as root, and on Windows as administrator, Turbo gives each site a syste
 
 - **What a script can do:** read its own site, and write in its temporary folder and in the folders that you choose in **Writable folders**, such as `wp-content/uploads` (`/` is the whole site). It can't read other sites, `turbo.config`, the keys of the certificates or Turbo's environment, nor sign in to the panel with the default password.
 - **Subdomains** run with the user of their site, so they can read each other. To separate one, give it a user in **User**.
-- **To use the account out of Turbo** (`su`, `runas`), give it a password in **User password**. On Linux it can then sign in over SSH too, if the server takes passwords: `DenyUsers tb-*` in `sshd_config` prevents it.
+- **To use the account out of Turbo** (`su`, `runas`), give it a password in **Password of the user** (**Scripts**, in the site). On Linux it can then sign in over SSH too, if the server takes passwords: `DenyUsers tb-*` in `sshd_config` prevents it.
 - **Files copied by hand** on Linux: `sudo chown -R turbo:turbo <sites directory>`, or the user that owns it. Turbo sets the permissions of each site again within 30 s or, if a script is asked for before, at once: that one gets 503.
 - **The programs of the scripts** (`php-cgi`, `dx-lua`) must be in folders that every user can go through. If one isn't, the panel or the log says which, and the order that solves it.
 - **Without privileges,** on macOS, or on a disk without permissions (FAT, some network folders; on Windows, all of them), sites have no users: the scripts answer 500, and the log and the panel say why. `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` runs them with the user that started Turbo, which can change `turbo.config` and every site: only for a machine of yours alone. On macOS as root they never run.
@@ -167,13 +169,13 @@ On Linux as root, and on Windows as administrator, Turbo gives each site a syste
 
 ## Certificates
 
-The certificate of a site is automatic or manual. **Automatic SSL**, in "General settings", chooses it for all of them and for the panel; **SSL**, in each site, for that one.
+The certificate of a site is automatic or manual. **Certificates** chooses it for all of them and for the panel; **HTTPS**, in each site, for that one.
 
-**Automatic:** Turbo asks Let's Encrypt for it and renews it, once you accept its terms in **Automatic SSL**, for every site or only for those that you choose. Until then, nothing is asked for.
+**Automatic:** Turbo asks Let's Encrypt for it and renews it, once you accept its terms in **Certificates**, for every site or only for those that you choose. Until then, nothing is asked for.
 
-- It needs ports 80 and 443 reachable from the Internet, and the name in the DNS. A name that fails doesn't stop the others: **SSL error**, in its site, says why and when it is tried again.
+- It needs ports 80 and 443 reachable from the Internet, and the name in the DNS. A name that fails doesn't stop the others: **See why**, in the **HTTPS** of its site, says why and when it is tried again.
 - A domain shares a certificate with its subdomains and aliases, up to 100 names in each one. They are public, in the certificate logs.
-- It doesn't redirect to HTTPS: **R. HTTPS** does, in each site.
+- It doesn't redirect to HTTPS: **Send visitors to HTTPS** does, in each site.
 - A valid certificate in the folder of a site stays in use until it is due for renewal.
 - Wildcards, and the sites with a DNS adapter of Certbot, stay manual.
 
@@ -181,7 +183,7 @@ The certificate of a site is automatic or manual. **Automatic SSL**, in "General
 
 - It renews daily the ones that it issued, from 30 days before they expire. Those put by hand are yours to renew.
 - What fails is in the log, along with what expires soon: `journalctl -u turbo | grep -iE 'level=(WARN|ERROR).*certificate'`.
-- **Delete SSL** deletes both files of a site and asks whether to stop using the certificate too.
+- **Delete**, in the **HTTPS** of a site, deletes both files and asks whether to stop using the certificate too.
 
 ## Logs
 

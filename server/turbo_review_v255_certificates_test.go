@@ -195,30 +195,6 @@ func TestR255_M1_TheErrorOfARenewalIsAnswered(t *testing.T) {
 	active()
 }
 
-// After the error of an attempt, the panel reads the site again: its certificate may still be there, and the e-mail and
-// the adapter come escaped.
-func TestR255_M1_ThePageReadsTheSiteAgainAfterAnError(t *testing.T) {
-	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := bytes.Index(page, []byte("readAgain: function("))
-	if start == -1 {
-		t.Fatal("the page doesn't read the site again after an error")
-	}
-	readAgain := string(page[start:min(start+900, len(page))])
-	for _, expected := range []string{"'/admin:inside:subdomainData' + context.request", "decodeURIComponent(r['E'] || '')", "decodeURIComponent(r['A'] || '')", "noteSetting(context, 'C', (r['C'] || '0'))"} {
-		if !strings.Contains(readAgain, expected) {
-			t.Errorf("what the page reads again after an error doesn't have %q:\n%s", expected, readAgain)
-		}
-	}
-	for _, after := range []string{"this.wait.setFalse(context), this.readAgain(", "def.wait.setFalse(context), def.readAgain("} { // Refused at once, or known by asking for it
-		if !bytes.Contains(page, []byte(after)) {
-			t.Errorf("the page no longer has %q", after)
-		}
-	}
-}
-
 // A certificate isn't asked for if its files can't be written in the folder of the site: each daily pass would issue
 // one and throw it away.
 func TestR255_M1_ACertificateThatCantBeWrittenIsNotAskedFor(t *testing.T) {

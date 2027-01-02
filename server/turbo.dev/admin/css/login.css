@@ -1,0 +1,14 @@
+/* The page to sign in */
+.login {
+	display: grid;
+	place-items: center;
+	min-height: 100vh;
+	min-height: 100dvh;
+	padding: var(--s5) var(--s4);
+}
+.login-form { display: grid; gap: var(--s5); width: 100%; max-width: 22rem; }
+.login-brand { display: flex; align-items: center; gap: var(--s4); margin-bottom: var(--s3); }
+.login-brand img { width: auto; height: 3.25rem; }
+.login-brand p { color: var(--ink-soft); }
+.login-form .button { min-height: 3rem; }
+.login-form .notice { display: block; }

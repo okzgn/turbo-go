@@ -1,0 +1,72 @@
+/*
+ * The design tokens: every colour, size and time of the panel is here, and the other stylesheets only use these names.
+ * light-dark(light, dark) follows the theme of the system. To change the look of the panel, this is the file to change.
+ */
+:root {
+	color-scheme: light dark;
+
+	/* Brand */
+	--blue: #004e9b;
+	--navy: #001b68;
+	--flame: #ff8800;
+
+	/* Surfaces, from the back to the front */
+	--ground: light-dark(#f2f3f5, #0f1319);
+	--surface: light-dark(#ffffff, #181d26);
+	--raised: light-dark(#ffffff, #202632);
+	--sunken: light-dark(#f7f8fa, #121720);
+	--hover: light-dark(#eceef2, #242b38);
+	--line: light-dark(#dfe2e8, #2c3442);
+	--line-strong: light-dark(#868e9c, #69758a);
+
+	/* Text */
+	--ink: light-dark(#14181f, #edf0f5);
+	--ink-soft: light-dark(#555e6d, #a6b0c0);
+
+	/* What can be pressed */
+	--accent: light-dark(var(--blue), #7db8f5);
+	--accent-fill: light-dark(var(--blue), #1566b8);
+	--accent-fill-hover: light-dark(var(--navy), #1f78d1);
+	--accent-tint: light-dark(#e5eef8, #1a2f48);
+	--on-fill: #ffffff;
+
+	/* What it means */
+	--good: light-dark(#0a6b2d, #6fd394);
+	--good-tint: light-dark(#e2f4e8, #15321f);
+	--warn: light-dark(#8a4700, #ffb35c);
+	--warn-tint: light-dark(#fff1de, #38260f);
+	--bad: light-dark(#b80000, #ff9a92);
+	--bad-tint: light-dark(#fde8e8, #3d1a1a);
+	--bad-fill: light-dark(#c00000, #b3261e);
+	--bad-fill-hover: light-dark(#930000, #cc3a31);
+
+	/* Type: Karla has only these two weights */
+	--font: 'Karla', system-ui, sans-serif;
+	--mono: ui-monospace, 'Cascadia Code', Consolas, Menlo, monospace;
+	--text-s: 0.875rem;
+	--text-m: 1rem;
+	--text-l: 1.1875rem;
+	--text-xl: 1.75rem;
+	--regular: 400;
+	--bold: 700;
+
+	/* Space: multiples of 4 px */
+	--s1: 0.25rem;
+	--s2: 0.5rem;
+	--s3: 0.75rem;
+	--s4: 1rem;
+	--s5: 1.5rem;
+	--s6: 2rem;
+	--s7: 3rem;
+
+	/* Shape and motion */
+	--control: 2.5rem; /* Height of what can be pressed */
+	--radius: 0.5rem;
+	--radius-l: 0.75rem;
+	--shadow: 0 1rem 3rem rgb(10 20 40 / 0.22);
+	--quick: 0.12s ease-out;
+}
+
+@media (pointer: coarse) {
+	:root { --control: 2.75rem; }
+}

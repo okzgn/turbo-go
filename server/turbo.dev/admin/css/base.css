@@ -1,0 +1,51 @@
+/* What every element starts from. No classes here. */
+@font-face {
+	font-family: 'Karla';
+	src: url(/admin:r.ttf);
+	font-weight: 400;
+}
+@font-face {
+	font-family: 'Karla';
+	src: url(/admin:b.ttf);
+	font-weight: 700;
+}
+
+*, *::before, *::after {
+	box-sizing: border-box;
+	margin: 0;
+	padding: 0;
+	min-width: 0;
+}
+
+html { height: 100%; }
+
+body {
+	min-height: 100%;
+	background: var(--ground);
+	color: var(--ink);
+	font: var(--regular) var(--text-m)/1.5 var(--font);
+	-webkit-text-size-adjust: 100%;
+}
+
+h1, h2, h3 { line-height: 1.25; font-weight: var(--bold); text-wrap: balance; }
+h1 { font-size: var(--text-xl); letter-spacing: -0.02em; }
+h2 { font-size: var(--text-l); letter-spacing: -0.01em; }
+h3 { font-size: var(--text-m); }
+p { text-wrap: pretty; }
+ul, ol { list-style: none; }
+a { color: var(--accent); text-underline-offset: 0.2em; }
+code { font-family: var(--mono); font-size: 0.875em; overflow-wrap: anywhere; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; }
+svg { display: block; flex: none; }
+[hidden] { display: none !important; }
+
+:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+h1:focus { outline: none; } /* It takes the focus when the page changes, for who listens to it */
+
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

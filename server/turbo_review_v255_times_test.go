@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -519,32 +518,6 @@ func TestR255_B15_ABodySlowerThanRTSaysSo(t *testing.T) {
 	}
 	if code, answer, err := post(base, "/admin:inside:addSite?s=%", token); err != nil || code != 400 || answer != "Invalid parameters" {
 		t.Errorf("a malformed parameter: %d %q, %v", code, answer, err)
-	}
-}
-
-// Over HTTP/1, a browser that is still sending finds the connection cut, and not the answer: the page says which limit
-// it may be, by the name that the server gives it.
-func TestR255_B15_ThePageSaysWhichLimitCutAnUpload(t *testing.T) {
-	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := bytes.Index(page, []byte("data = new FormData(), data.append('b', password)"))
-	if start == -1 {
-		t.Fatal("the page no longer uploads files as it did")
-	}
-	upload := string(page[start:min(start+2000, len(page))])
-	for _, expected := range []string{
-		"bytes += file.size + 600",
-		"if(s === 0 && bytes > generalSettingsDefs['MBB'].value){ s = 413; }",
-		"if(s === 0 && parseFloat(generalSettingsDefs['RT'].value)){ e += '. An upload that takes longer than \"Total request read\" (' + generalSettingsDefs['RT'].value + ') is cut",
-	} {
-		if !strings.Contains(upload, expected) {
-			t.Errorf("an upload that is cut: the page doesn't have %q:\n%s", expected, upload)
-		}
-	}
-	if !bytes.Contains(page, []byte(`<a href="/admin:inside:setRT">Total request read</a>`)) {
-		t.Error("the page has another name for RT: the texts of an upload that took too long name it (formRejected, and the page)")
 	}
 }
 

@@ -9,3 +9,4 @@
 turbo.windows.manifest text eol=lf
 server/turbo.dev/**/*.html text eol=lf
 server/turbo.dev/**/*.css text eol=lf
+server/turbo.dev/**/*.js text eol=lf

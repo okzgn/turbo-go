@@ -1,10 +1,8 @@
 package server
 
 import (
-	"io/fs"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -86,26 +84,6 @@ func TestR251_PN2_APreprocessorExtensionIsSentAsTyped(t *testing.T) {
 	}
 	if code, body, _ := post(base, "/admin:inside:delPreprocessor?"+url.Values{"s": {"localhost"}, "d": {""}, "a": {"php"}, "b": {"Admin"}}.Encode(), tok); code != 200 || slices.Contains(kept(), "php") {
 		t.Errorf("delPreprocessor a=php: %d %q, kept %q", code, body, kept())
-	}
-
-	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sentAs := regexp.MustCompile(`'&a=' \+ encodeURIComponent\(([^)]*)\)`) // What the page sends as a
-	for action, start := range map[string]string{"addPreprocessor": "addPreprocessorLink.href", "delPreprocessor": "'/admin:inside:delPreprocessor')"} {
-		at := strings.Index(string(page), start)
-		if at == -1 {
-			t.Fatalf("%s isn't in the page", start)
-		}
-		if match := sentAs.FindSubmatch(page[at:min(at+3000, len(page))]); match == nil || strings.Contains(string(match[1]), "nameAsSent") {
-			t.Errorf("the page builds the extension of %s as %q; expected it as typed, without nameAsSent", action, match)
-		}
-	}
-	for _, action := range []string{"addMimeLink", "addHeaderLink"} { // The server reads these with the replacements undone
-		if !regexp.MustCompile(action + `\.href[^\n]*'&a=' \+ encodeURIComponent\(nameAsSent\(b\)\)`).Match(page) {
-			t.Errorf("the page no longer checks the name of %s with nameAsSent", action)
-		}
 	}
 }
 

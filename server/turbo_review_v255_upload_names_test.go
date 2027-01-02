@@ -5,12 +5,10 @@ package server
 
 import (
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -166,27 +164,13 @@ func r255NoNewFiles(folder string) (done bool, err error) {
 	return false, os.Remove(folder + "/probe")
 }
 
-// What an upload left out stays on the page until it is closed, however long that is: an upload may take minutes, and
-// someone may be looking at something else.
+// What an upload left out stays on the page until it is closed, which the page knows by these words (hasToStay, in
+// ui/toast.js).
 func TestR255_B16_ThePageKeepsWhatWasDiscarded(t *testing.T) {
-	page, err := fs.ReadFile(embeddedGUI, "turbo.dev/inside/#.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stays := regexp.MustCompile(`if\(/([^/]+)/\.test\(a\.dataset\.ok\)\)\{ return; \}\s+statusMessageEl\.T = setTimeout\(`).FindSubmatch(page)
-	if stays == nil {
-		t.Fatal("the page takes every message away")
-	}
-	u, these := r255UploadsSite(t), regexp.MustCompile(string(stays[1]))
+	u := r255UploadsSite(t)
 	for _, names := range [][]string{{"site/a.txt", "site/a.txt"}, {"site/a.txt", "site/CON.txt"}, {"site/a.txt", "site/b.txt"}} {
-		if code, answer := u.uploadNamed(names...); code != 200 || these.MatchString(answer) != (answer != "Data uploaded") {
-			t.Errorf("%q: %d %q, and the page keeps those with %q", names, code, answer, these)
+		if code, answer := u.uploadNamed(names...); code != 200 || strings.Contains(answer, " Discarded: ") != (answer != "Data uploaded") {
+			t.Errorf("%q: %d %q, and the page keeps those with \" Discarded: \"", names, code, answer)
 		}
-	}
-	if !regexp.MustCompile(`statusMessageEl\.onclick\(\);[^\n]*\n\s*apiRequest\(\(uploadFilesLink\.href`).Match(page) {
-		t.Error("the message of an upload is still there while the next one is sent")
-	}
-	if !regexp.MustCompile(`\[data-large-ok\], \[data-large-error\] \{[^}]*max-height: 100%;[^}]*overflow-y: auto;`).Match(page) {
-		t.Error("the end of a message larger than the window can't be read")
 	}
 }

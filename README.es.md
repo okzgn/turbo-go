@@ -90,10 +90,12 @@ Un sitio es una carpeta del directorio de sitios, con el nombre de su host y, de
 ### Dar al Panel un Host Propio
 Por defecto, el panel responde en todos los hosts, así que una página de cualquiera de sus sitios comparte el origen del panel y podría usar la sesión del administrador. En **Where the panel answers** (`PA`), ponga un host que no sirva ningún sitio, como `admin.example.com`, y, si quiere, las redes que pueden llegar a él. Turbo rechaza entonces un sitio en ese host.
 
-Su certificado es [automático](#certificados), como los de los sitios; con **Panel SSL: manual**, **Panel certificate** lo emite y lo renueva con Certbot. También puede poner `fullchain.pem` y `privkey.pem` en la carpeta `turbo.panel` del directorio de sitios, y entonces los renueva usted. Con un certificado, el panel redirige a HTTPS y envía HSTS por un año; sin él, las credenciales viajan sin cifrar.
+Su certificado es [automático](#certificados), como los de los sitios; en **Certificates** puede hacer que lo emita y lo renueve Certbot. También puede poner `fullchain.pem` y `privkey.pem` en la carpeta `turbo.panel` del directorio de sitios, y entonces los renueva usted. Con un certificado, el panel redirige a HTTPS y envía HSTS por un año; sin él, las credenciales viajan sin cifrar.
 
 ### Personalizar el Panel
-Copie [`server/turbo.dev`](./server/turbo.dev) al directorio de sitios y cambie sus archivos; los que falten se sirven desde el binario. Turbo envía las páginas que usted ponga solo con `frame-ancestors 'none'`: deles una `Content-Security-Policy` propia en su `<head>`.
+Copie [`server/turbo.dev`](./server/turbo.dev) al directorio de sitios y cambie sus archivos: recargue la página para verlos. Deje ahí solo los que haya cambiado, porque los demás se sirven desde el binario. Para cambiar los colores, por ejemplo, basta con `turbo.dev/admin/css/tokens.css`.
+
+Si pone ahí una página propia (`#.html`), Turbo la envía tal como está, solo con `frame-ancestors 'none'`: dele una `Content-Security-Policy` en su `<head>`. [Cómo está hecho el panel](./server/PANEL.md) (en inglés).
 
 ## Configuración
 
@@ -142,7 +144,7 @@ En Linux como root, y en Windows como administrador, Turbo da a cada sitio un us
 
 - **Qué puede hacer un script:** leer su propio sitio, y escribir en su carpeta temporal y en las carpetas que usted elija en **Writable folders**, como `wp-content/uploads` (`/` es el sitio entero). No puede leer otros sitios, `turbo.config`, las claves de los certificados ni el entorno de Turbo, ni entrar en el panel con la contraseña por defecto.
 - **Los subdominios** usan el usuario de su sitio, así que se pueden leer entre ellos. Para separar uno, dele un usuario en **User**.
-- **Para usar la cuenta fuera de Turbo** (`su`, `runas`), póngale una contraseña en **User password**. En Linux también podrá entrar por SSH, si el servidor acepta contraseñas: `DenyUsers tb-*` en `sshd_config` lo impide.
+- **Para usar la cuenta fuera de Turbo** (`su`, `runas`), póngale una contraseña en **Password of the user** (**Scripts**, en el sitio). En Linux también podrá entrar por SSH, si el servidor acepta contraseñas: `DenyUsers tb-*` en `sshd_config` lo impide.
 - **Archivos copiados a mano** en Linux: `sudo chown -R turbo:turbo <directorio de sitios>`, o el usuario que sea su dueño. Turbo vuelve a poner los permisos de cada sitio en 30 s como máximo o, si antes se pide un script, al momento: ese recibe 503.
 - **Los programas de los scripts** (`php-cgi`, `dx-lua`) tienen que estar en carpetas por las que cualquier usuario pueda pasar. Si una no lo permite, el panel o el registro dicen cuál es y la orden que lo arregla.
 - **Sin privilegios,** en macOS, o en un disco sin permisos (FAT, algunas carpetas de red; en Windows, todas), los sitios no tienen usuarios: los scripts responden 500, y el registro y el panel dicen por qué. `TURBO_SCRIPTS_WITHOUT_ISOLATION=1` los ejecuta con el usuario que arrancó Turbo, que puede cambiar `turbo.config` y todos los sitios: solo para una máquina que use usted nada más. En macOS como root no se ejecutan nunca.
@@ -167,13 +169,13 @@ En Linux como root, y en Windows como administrador, Turbo da a cada sitio un us
 
 ## Certificados
 
-El certificado de un sitio es automático o manual. **Automatic SSL**, en "General settings", lo elige para todos y para el panel; **SSL**, en cada sitio, para ese.
+El certificado de un sitio es automático o manual. **Certificates** lo elige para todos y para el panel; **HTTPS**, en cada sitio, para ese.
 
-**Automático:** Turbo se lo pide a Let's Encrypt y lo renueva, cuando usted acepta sus condiciones en **Automatic SSL**, para todos los sitios o solo para los que elija. Hasta entonces no se pide nada.
+**Automático:** Turbo se lo pide a Let's Encrypt y lo renueva, cuando usted acepta sus condiciones en **Certificates**, para todos los sitios o solo para los que elija. Hasta entonces no se pide nada.
 
-- Necesita los puertos 80 y 443 accesibles desde Internet, y el nombre en el DNS. Un nombre que falla no detiene a los demás: **SSL error**, en su sitio, dice por qué y cuándo se intenta otra vez.
+- Necesita los puertos 80 y 443 accesibles desde Internet, y el nombre en el DNS. Un nombre que falla no detiene a los demás: **See why**, en el **HTTPS** de su sitio, dice por qué y cuándo se intenta otra vez.
 - Un dominio comparte certificado con sus subdominios y alias, hasta 100 nombres en cada uno. Son públicos, en los registros de certificados.
-- No redirige a HTTPS: lo hace **R. HTTPS**, en cada sitio.
+- No redirige a HTTPS: lo hace **Send visitors to HTTPS**, en cada sitio.
 - Un certificado válido en la carpeta de un sitio se sigue usando hasta que le toca renovarse.
 - Los comodines, y los sitios con un adaptador DNS de Certbot, siguen siendo manuales.
 
@@ -181,7 +183,7 @@ El certificado de un sitio es automático o manual. **Automatic SSL**, en "Gener
 
 - Cada día revisa los que emitió, y los renueva desde 30 días antes de que caduquen. Los puestos a mano los renueva usted.
 - Lo que falla está en el registro, junto con lo que caduca pronto: `journalctl -u turbo | grep -iE 'level=(WARN|ERROR).*certificate'`.
-- **Delete SSL** borra los dos archivos de un sitio y pregunta si debe dejar de usarse también el certificado.
+- **Delete**, en el **HTTPS** de un sitio, borra los dos archivos y pregunta si debe dejar de usarse también el certificado.
 
 ## Registros
 

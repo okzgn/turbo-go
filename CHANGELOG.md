@@ -9,16 +9,19 @@
 
 ## v2.8.0
 
-- **Automatic certificates:** Turbo asks Let's Encrypt for the HTTPS certificates of the sites and of the panel, and renews them, without Certbot. Subdomains and aliases share the one of their domain. Turn it on in **Automatic SSL** ("General settings"), for every site or only for those that you choose ([README](README.md#certificates)).
+- **Automatic certificates:** Turbo asks Let's Encrypt for the HTTPS certificates of the sites and of the panel, and renews them, without Certbot. Subdomains and aliases share the one of their domain. Turn it on in **Certificates**, for every site or only for those that you choose ([README](README.md#certificates)).
 - **Certbot** still works as it did, in the sites that you leave in the manual mode, and for the wildcards.
+- **A new panel:** the menu at the side, each site with its settings in tabs, an address for each page, every question of a change in a single form, and the limits changed together. It follows the light or dark theme of the system, and works on a phone. The API hasn't changed.
+- **The panel is made of modules** of JavaScript and CSS, without anything to install or to compile ([how it is made](server/PANEL.md)).
 - **`TURBO_ACME_CA`** sets another authority, such as the test one of Let's Encrypt.
 
 ### Upgrading
 
-- Nothing changes until you accept the terms of Let's Encrypt in **Automatic SSL**, or say there that you keep doing it by hand: meanwhile, the panel shows a notice. Then use "Save configuration".
+- Nothing changes until you accept the terms of Let's Encrypt in **Certificates**, or say there that you keep doing it by hand: meanwhile, the panel shows a notice. Then use "Save configuration".
 - The certificates in use stay until they are due for renewal. The sites with a DNS adapter stay with Certbot.
+- **A copy of `turbo.dev` in the sites directory** is still served, in the place of the new panel. Move it away, and make your changes again over the new files: `admin/m.css` is no longer used.
 - **To build it,** Go downloads now the modules of `go.mod`: `acmez`, and three of `golang.org/x`.
-- **To go back to v2.7.0,** which doesn't know the automatic certificates, ask first for one with Certbot in the sites that only have an automatic one ("SSL: manual", and "Create SSL"), and in the panel if it has a host of its own ("Panel SSL: manual", and "Panel certificate"): without it, they lose their HTTPS. v2.7.0 ignores the new settings of `turbo.config`, says so in the log, and drops them when it saves.
+- **To go back to v2.7.0,** which doesn't know the automatic certificates, ask first for one with Certbot in the sites that only have an automatic one (**HTTPS**: "Switch to manual", and "Create"), and in the panel if it has a host of its own (the same, in **Certificates**): without it, they lose their HTTPS. v2.7.0 ignores the new settings of `turbo.config`, says so in the log, and drops them when it saves.
 
 ## v2.7.0
 

@@ -24,7 +24,7 @@ func TestW_AdminURL(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
 	res, body, err := rawGet(base, "localhost", "/admin:")
-	if err != nil || res.StatusCode != 200 || !strings.Contains(body, "data-signin") {
+	if err != nil || res.StatusCode != 200 || !strings.Contains(body, `<form class="login-form"`) {
 		t.Fatalf("/admin: doesn't serve the login: %v %v", res, err)
 	}
 	for _, p := range []string{"/admin", "/admin/"} {
@@ -32,7 +32,7 @@ func TestW_AdminURL(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s -> %v", p, err)
 		}
-		if strings.Contains(body, "data-signin") {
+		if strings.Contains(body, `<form class="login-form"`) {
 			t.Errorf("%s serves the login", p)
 		}
 		t.Logf("%s -> %d", p, res.StatusCode)
@@ -45,7 +45,7 @@ func TestW_TurboDevPartial(t *testing.T) {
 	os.MkdirAll(dir+"turbo.dev/admin", 0755)
 	os.WriteFile(dir+"turbo.dev/admin/#.html", []byte("<html>dev</html>"), 0644)
 	base := startServer(t)
-	for _, p := range []string{"/admin:", "/admin:m.css", "/admin:i.png"} {
+	for _, p := range []string{"/admin:", "/admin:css/base.css", "/admin:i.png"} {
 		res, body, err := rawGet(base, "localhost", p)
 		if err != nil || res.StatusCode != 200 {
 			t.Errorf("%s -> %v %v; expected 200", p, res, err)
@@ -613,8 +613,8 @@ func TestT26_EmbeddedGUI(t *testing.T) {
 	initForTest(t)
 	base := startServer(t)
 	for _, c := range []struct{ path, file, contentType string }{
-		{"/admin:", "turbo.dev/admin/#.html", "text/html"},
-		{"/admin:m.css", "turbo.dev/admin/m.css", "text/css"},
+		{"/admin:css/base.css", "turbo.dev/admin/css/base.css", "text/css"},
+		{"/admin:login.js", "turbo.dev/admin/login.js", "text/javascript"},
 		{"/admin:i.png", "turbo.dev/admin/i.png", "image/png"},
 		{"/admin:r.ttf", "turbo.dev/admin/r.ttf", "font/ttf"},
 		{"/admin:b.ttf", "turbo.dev/admin/b.ttf", "font/ttf"},
@@ -784,7 +784,7 @@ func TestN98_PanelFilesStayInTheirFolder(t *testing.T) {
 	if res, body, err := rawGet(base, "localhost", "/admin:own.txt"); err != nil || res.StatusCode != 200 || body != "own" {
 		t.Errorf("a file of turbo.dev/admin: %v %q %v", res, body, err)
 	}
-	if res, body, err := rawGet(base, "localhost", "/admin:m.css"); err != nil || res.StatusCode != 200 || body == "" {
+	if res, body, err := rawGet(base, "localhost", "/admin:css/base.css"); err != nil || res.StatusCode != 200 || body == "" {
 		t.Errorf("an embedded file of the panel: %v %v", res, err)
 	}
 }

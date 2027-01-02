@@ -201,22 +201,6 @@ const panelCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; 
 // known, so only framing is refused. Such a page can set its own with a <meta> (README).
 const panelPageCSP = "frame-ancestors 'none'"
 
-// embeddedPageCSPs are the Content-Security-Policy of each embedded page of the panel, by its path in embeddedGUI: only
-// its own inline script and style, by their hashes, and the panel's files, so that a value shown without escaping can't
-// run.
-var embeddedPageCSPs = sync.OnceValue(func() map[string]string {
-	policies := make(map[string]string)
-	_ = fs.WalkDir(embeddedGUI, ".", func(name string, entry fs.DirEntry, err error) error {
-		if err == nil && !entry.IsDir() && strings.HasSuffix(name, ".html") {
-			if page, readErr := fs.ReadFile(embeddedGUI, name); readErr == nil {
-				policies[name] = strictPageCSP(page)
-			}
-		}
-		return nil
-	})
-	return policies
-})
-
 // inlineHashes are the CSP sources ('sha256-…') of the contents of the elements <tag> of page, written without
 // attributes (a test checks that there is no other kind).
 func inlineHashes(page []byte, tag string) []string {
@@ -239,7 +223,8 @@ func inlineHashes(page []byte, tag string) []string {
 	return sources
 }
 
-// strictPageCSP is the Content-Security-Policy of an embedded page of the panel (embeddedPageCSPs).
+// strictPageCSP is the Content-Security-Policy of a page of the panel (panelPage): only its own inline script and style,
+// by their hashes, and the panel's files, so that a value shown without escaping can't run.
 func strictPageCSP(page []byte) string {
 	scripts := inlineHashes(page, "script")
 	if len(scripts) == 0 {
@@ -293,11 +278,13 @@ func consoleFiles(panelName string, requestPath string, responseWriter customNet
 	}
 
 	embeddedName := path.Join(devGUIDirName, panelName, cleanPath)
+	if page := panelPage(embeddedName); page != nil {
+		writer.policy = strictPageCSP(page)
+		customNetHttp.ServeContent(responseWriter, request, requestPath, time.Time{}, bytes.NewReader(page))
+		return
+	}
 	if content, err := fs.ReadFile(embeddedGUI, embeddedName); err == nil {
-		writer.policy = panelCSP // A stylesheet, a font or an image: no scripts
-		if policy, page := embeddedPageCSPs()[embeddedName]; page {
-			writer.policy = policy
-		}
+		writer.policy = panelCSP // A stylesheet, a module, a font or an image: none of them is a page
 		customNetHttp.ServeContent(responseWriter, request, requestPath, time.Time{}, bytes.NewReader(content))
 		return
 	}

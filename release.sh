@@ -100,7 +100,7 @@ echo "Go: $(go env GOVERSION) (go.mod: $(go list -m -f '{{.GoVersion}}'))"
 # The GUI is embedded as it is (//go:embed): with CR, the binary would depend on
 # where it is built. A Windows copy older than .gitattributes may have them; they
 # are fixed with: rm -r server/turbo.dev && git checkout -- server/turbo.dev
-if grep -rlq $'\r' --include='*.html' --include='*.css' server/turbo.dev; then
+if grep -rlq $'\r' --include='*.html' --include='*.css' --include='*.js' server/turbo.dev; then
 	echo "server/turbo.dev has CRLF line endings: rm -r server/turbo.dev && git checkout -- server/turbo.dev" >&2
 	exit 1
 fi
