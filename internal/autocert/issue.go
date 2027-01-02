@@ -12,7 +12,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -86,7 +85,7 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 		failed[name] = reason
 		names = slices.DeleteFunc(names, func(other string) bool { return other == name })
 	}
-	for range 6 { // Each method once, the last order, and those that the refusals of the CA may take
+	for validated := 0; validated < 4; { // Each method once, the last order, and one more. Each refusal leaves less to ask for
 		if !order.Needs(names) {
 			return nil, failed, nil
 		}
@@ -110,6 +109,7 @@ func (issuer *Issuer) Obtain(ctx context.Context, order Order) (issued *Issued, 
 			}
 			return nil, failed, Step("asking for the certificate", err)
 		}
+		validated++
 		invalid, err := issuer.validate(ctx, placed, tried)
 		if err != nil {
 			return nil, failed, err
@@ -305,8 +305,9 @@ func AccountGone(err error) bool { return problemOf(err).Type == acme.ProblemTyp
 
 // refusedNames are the names of an order that the CA refuses, each with why in Type.
 func refusedNames(problem acme.Problem, names []string) (refused []acme.Identifier) {
-	// Of the limits, only that of the failed validations is of a name, which Let's Encrypt says in the text
-	if problem.Type == acme.ProblemTypeRateLimited && !strings.Contains(problem.Detail, "failed authorizations") {
+	// Of the limits, only those of the failed validations are of a name: the last hour's, and the pause after too many in
+	// a row. Let's Encrypt says it in the text
+	if problem.Type == acme.ProblemTypeRateLimited && !strings.Contains(problem.Detail, "failed authorizations") && !strings.Contains(problem.Detail, "prevented from requesting certificates for") {
 		return nil
 	}
 	for _, part := range problem.Subproblems {
@@ -314,9 +315,10 @@ func refusedNames(problem acme.Problem, names []string) (refused []acme.Identifi
 			refused = append(refused, acme.Identifier{Value: part.Identifier.Value, Type: part.Detail})
 		}
 	}
-	if len(refused) == 0 && (problem.Type == acme.ProblemTypeRejectedIdentifier || problem.Type == acme.ProblemTypeRateLimited) { // A single one is only in the text
+	if len(refused) == 0 && (problem.Type == acme.ProblemTypeRejectedIdentifier || problem.Type == acme.ProblemTypeRateLimited) { // Only in the text
+		said := strings.FieldsFunc(problem.Detail, func(char rune) bool { return strings.ContainsRune(" ,:\"'", char) })
 		for _, name := range names {
-			if len(names) == 1 || strings.Contains(problem.Detail, strconv.Quote(name)) {
+			if len(names) == 1 || slices.Contains(said, name) {
 				refused = append(refused, acme.Identifier{Value: name, Type: problem.Detail})
 			}
 		}

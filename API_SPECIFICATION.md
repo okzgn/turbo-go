@@ -880,7 +880,7 @@ While it is being asked for, `cfgN` and `cfgPN` answer 202 `{"message":"Please w
 
 - **The names** of a certificate are those of a domain, its subdomains and their aliases, with `www.<site>` if `cfgR` redirects it: up to 100, and the others in another one. Those of the panel have their own.
 - **The validation** is HTTP-01 and, if it fails, TLS-ALPN-01, which Turbo answers from memory before the limits of requests. A name that fails is left out, and the others get their certificate.
-- **What fails** is tried again after 15 minutes, 1, 3, 6, 12 and 24 hours; a name that isn't in the DNS, every 15 minutes.
+- **What fails** is tried again after 15 minutes, 1, 3, 6, 12 and 24 hours; a name that isn't in the DNS, every 15 minutes. If the certificate in use is about to expire, the waits are shorter.
 - **The renewal** is when the authority says (ARI, RFC 9773) or, if it doesn't, as in [§8.1].
 - **A valid certificate of a folder** goes first, until it is due for its renewal. If the automatic mode can't replace it, Certbot goes on renewing the ones that Turbo issued with it.
 - **A site that goes back to the manual mode** keeps using its automatic certificate, if it has `S`, until it expires. If it had no e-mail (`E`), it gets that of `CE`, with which Certbot renews it.

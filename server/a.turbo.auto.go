@@ -588,7 +588,11 @@ func askForAuto(ctx context.Context, order autocert.Order, folder string, epoch 
 			state = cloneAutoState(autoState)
 			for name, why := range failed {
 				previous := state.Names[name]
-				if state.Names[name] = autocert.NextFailure(previous, now, why); why == notInDNS {
+				var expiry time.Time
+				if leaf := certificateLeaf(certificateFor(name)); leaf != nil {
+					expiry = leaf.NotAfter
+				}
+				if state.Names[name] = autocert.NextFailure(previous, now, why, expiry); why == notInDNS {
 					state.Names[name] = autocert.Failure{At: now, Next: now.Add(dnsWait), Reason: why}
 				}
 				if previous.Reason != why {
@@ -596,7 +600,11 @@ func askForAuto(ctx context.Context, order autocert.Order, folder string, epoch 
 				}
 			}
 			if delete(state.Shards, shard); reason != "" {
-				state.Shards[shard] = autocert.NextFailure(autoState.Shards[shard], now, reason)
+				var expiry time.Time
+				if order.Replaces != nil {
+					expiry = order.Replaces.Leaf.NotAfter
+				}
+				state.Shards[shard] = autocert.NextFailure(autoState.Shards[shard], now, reason, expiry)
 			}
 			if certificate != nil {
 				for _, name := range certificate.Leaf.DNSNames {
@@ -670,8 +678,12 @@ func askForAuto(ctx context.Context, order autocert.Order, folder string, epoch 
 		return
 	}
 	now := time.Now()
+	last := now
+	if order.Replaces != nil && !now.After(order.Replaces.Issued) { // That one, with the clock ahead: this one is the last all the same
+		last = order.Replaces.Issued.Add(time.Second)
+	}
 	certificate := &autocert.Certificate{ID: newAutoCertificateID(), Group: order.Group, Shard: order.Shard, CA: autoDirectory, PEM: string(issued.PEM),
-		Issued: now, RenewAt: certificateDueAt(issued.Leaf), CheckAt: now.Add(autoCheckEvery), TLS: issued.TLS, Leaf: issued.Leaf}
+		Issued: last, RenewAt: certificateDueAt(issued.Leaf), CheckAt: now.Add(autoCheckEvery), TLS: issued.TLS, Leaf: issued.Leaf}
 	if issued.Renew != nil {
 		noteRenewal(certificate, *issued.Renew, now)
 	}

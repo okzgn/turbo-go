@@ -37,6 +37,7 @@ type Authority struct {
 	TLSAddr       string
 	Refused       map[string]bool                                     // Names that don't validate, whatever the server answers
 	Rejected      map[string]bool                                     // Names that an order can't have
+	Paused        map[string]bool                                     // Names that failed so many times that the account can't ask for them
 	Limited       bool                                                // Every order is rateLimited
 	NoAccounts    bool                                                // Every new account is rateLimited
 	OnlyOnce      bool                                                // A validation isn't used again in another order
@@ -80,7 +81,7 @@ type order struct {
 
 // New starts a CA. Close ends it.
 func New() *Authority {
-	ca := &Authority{Lifetime: 90 * 24 * time.Hour, Validations: map[string]int{}, Refused: map[string]bool{}, Rejected: map[string]bool{}, replaced: map[string]bool{}}
+	ca := &Authority{Lifetime: 90 * 24 * time.Hour, Validations: map[string]int{}, Refused: map[string]bool{}, Rejected: map[string]bool{}, Paused: map[string]bool{}, replaced: map[string]bool{}}
 	ca.key, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Fake ACME"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(10, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, SubjectKeyId: []byte{1, 2, 3, 4}}
 	der, _ := x509.CreateCertificate(rand.Reader, template, template, &ca.key.PublicKey, ca.key)
@@ -178,14 +179,21 @@ func (ca *Authority) answer(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(payload, &asked)
 		placed := &order{status: "pending", replaces: asked.Replaces, certificate: -1}
 		var parts []map[string]any
+		var paused []string
 		for _, identifier := range asked.Identifiers {
 			placed.names = append(placed.names, identifier.Value)
+			if ca.Paused[identifier.Value] {
+				paused = append(paused, identifier.Value)
+			}
 			if ca.Rejected[identifier.Value] {
 				parts = append(parts, map[string]any{"type": "urn:ietf:params:acme:error:rejectedIdentifier", "detail": "forbidden by policy", "identifier": map[string]any{"type": "dns", "value": identifier.Value}})
 			}
 		}
 		ca.Orders = append(ca.Orders, Order{placed.names, asked.Replaces})
 		switch {
+		case len(paused) > 0: // Also in a renewal
+			refuse(429, "rateLimited", "Your account is temporarily prevented from requesting certificates for "+strings.Join(paused, ", ")+" and possibly others. Please visit: "+base+"/unpause")
+			return
 		case ca.Limited:
 			refuse(429, "rateLimited", "too many certificates")
 			return

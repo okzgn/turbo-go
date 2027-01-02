@@ -290,3 +290,46 @@ func TestObtainLeavesOutTwoNamesRefused(t *testing.T) {
 		t.Errorf("%v %v", failed, err)
 	}
 }
+
+// A name that failed too much, or so many times in a row that the CA paused it, doesn't stop the others, however many.
+func TestObtainLeavesOutTheNamesAtTheirLimit(t *testing.T) {
+	ca, challenges := fakeacme.New(), &Challenges{}
+	defer ca.Close()
+	serve(t, ca, challenges, nil, false)
+	ca.Paused["s00.example.com"], ca.Paused["s01.example.com"] = true, true
+	for _, name := range numbered(10)[2:] {
+		ca.Refused[name], ca.Validations[name+" http-01"] = true, 5
+	}
+	issued, failed, err := newIssuer(t, ca, challenges).Obtain(context.Background(), Order{Names: numbered(12)})
+	if err != nil || issued == nil || len(issued.Leaf.DNSNames) != 2 || len(failed) != 10 || !strings.Contains(failed["s01.example.com"], "temporarily prevented") {
+		t.Errorf("%v %v", failed, err)
+	}
+}
+
+// A private CA gives certificates of a day: they have to be renewed before they expire.
+func TestPlanRenewsShortCertificatesInTime(t *testing.T) {
+	now := time.Now()
+	for _, life := range []time.Duration{time.Hour, 24 * time.Hour, 6 * 24 * time.Hour} {
+		current := made("g", 0, now.Add(-life*4/5), life, "a")
+		if orders := Plan(map[string][]string{"g": {"a"}}, []*Certificate{current}, State{}, now, expiresSoon); len(orders) != 1 {
+			t.Errorf("of %v, with a fifth left: %d orders", life, len(orders))
+		}
+	}
+}
+
+// After many failures in a row, the next try comes before the certificate expires.
+func TestNextFailureOfWhatIsAboutToExpire(t *testing.T) {
+	now, day := time.Now(), 24*time.Hour
+	for _, one := range []struct {
+		count  int
+		expiry time.Time
+		wait   time.Duration
+	}{
+		{0, now.Add(time.Hour), 15 * time.Minute}, {9, now.Add(time.Hour), time.Hour}, {9, now.Add(day), 6 * time.Hour}, {9, now.Add(-day), 6 * time.Hour},
+		{9, now.Add(20 * day), day}, {9, now.Add(-20 * day), day}, {9, time.Time{}, day},
+	} {
+		if next := NextFailure(Failure{Count: one.count}, now, "", one.expiry); next.Next.Sub(now) != one.wait {
+			t.Errorf("%+v: it waits %v", one, next.Next.Sub(now))
+		}
+	}
+}

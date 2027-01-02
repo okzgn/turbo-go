@@ -11,8 +11,8 @@ import (
 // MaxNames is how many names a certificate may have: the limit of Let's Encrypt's default profile.
 const MaxNames = 100
 
-// reissueWait is how long a certificate just issued isn't renewed, whatever the dates say: with a wrong clock, each pass
-// would issue another one.
+// reissueWait is how long a certificate just issued isn't renewed, or a quarter of its life, whatever the dates say: with
+// a wrong clock, each pass would issue another one.
 const reissueWait = 24 * time.Hour
 
 // Certificate is one of the store, a file each.
@@ -34,7 +34,8 @@ type Certificate struct {
 
 // Due reports whether it is time to renew it.
 func (certificate *Certificate) Due(now time.Time, expiresSoon func(*x509.Certificate, time.Time) bool) bool {
-	if now.Before(certificate.Issued.Add(reissueWait)) && !now.Before(certificate.Issued) {
+	wait := min(reissueWait, certificate.Leaf.NotAfter.Sub(certificate.Leaf.NotBefore)/4)
+	if now.Before(certificate.Issued.Add(wait)) && !now.Before(certificate.Issued) {
 		return false
 	}
 	return !now.Before(certificate.RenewAt) || expiresSoon(certificate.Leaf, now)
@@ -59,9 +60,13 @@ type State struct {
 // with 2 in each pass.
 var retryWaits = []time.Duration{15 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour}
 
-// NextFailure is the failure after previous.
-func NextFailure(previous Failure, now time.Time, reason string) Failure {
+// NextFailure is the failure after previous. What has a certificate waits less the closer the day that it expires is
+// (expiry, or zero), before and after.
+func NextFailure(previous Failure, now time.Time, reason string, expiry time.Time) Failure {
 	wait := retryWaits[min(previous.Count, len(retryWaits)-1)]
+	if !expiry.IsZero() {
+		wait = min(wait, max(expiry.Sub(now).Abs()/4, time.Hour))
+	}
 	return Failure{Count: previous.Count + 1, At: now, Next: now.Add(wait), Reason: reason}
 }
 

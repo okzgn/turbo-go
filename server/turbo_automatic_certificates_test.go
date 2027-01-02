@@ -911,3 +911,26 @@ func TestFollowingAnotherDirectoryWhileACertificateIsAskedFor(t *testing.T) {
 	close(goOn)
 	<-ended
 }
+
+// A certificate issued while the clock was ahead isn't the last one for ever: each pass would ask for another one.
+func TestRenewalOfACertificateIssuedWithTheClockAhead(t *testing.T) {
+	_, ca := automaticSetup(t, "example.com")
+	automaticOn(t)
+	autoPass(t.Context())
+	first := servedFor("example.com")
+	withGlobalLock(func() {
+		ahead := *autoCertificates[0]
+		ahead.Issued, ahead.RenewAt = time.Now().AddDate(1, 0, 0), time.Now().Add(-time.Hour)
+		autoCertificates = []*autocert.Certificate{&ahead}
+	})
+	for range 3 {
+		autoPass(t.Context())
+	}
+	wantOrders(t, ca, "example.com", "example.com")
+	withGlobalLock(func() { autoCertificates, autoLoaded = nil, false })
+	autoPass(t.Context())
+	wantOrders(t, ca, "example.com", "example.com")
+	if served := servedFor("example.com"); served == nil || served.Equal(first) {
+		t.Error("the new one isn't in use")
+	}
+}

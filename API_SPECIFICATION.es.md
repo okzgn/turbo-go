@@ -880,7 +880,7 @@ Mientras se pide, `cfgN` y `cfgPN` responden 202 `{"message":"Please wait, autom
 
 - **Los nombres** de un certificado son los de un dominio, sus subdominios y sus alias, con `www.<sitio>` si `cfgR` lo redirige: 100 como máximo, y los demás en otro. Los del panel tienen el suyo.
 - **La validación** es HTTP-01 y, si falla, TLS-ALPN-01, que Turbo responde desde la memoria antes de los límites de peticiones. Un nombre que falla se deja fuera, y los demás reciben su certificado.
-- **Lo que falla** se intenta otra vez a los 15 minutos, y a las 1, 3, 6, 12 y 24 horas; un nombre que no está en el DNS, cada 15 minutos.
+- **Lo que falla** se intenta otra vez a los 15 minutos, y a las 1, 3, 6, 12 y 24 horas; un nombre que no está en el DNS, cada 15 minutos. Si el certificado en uso está a punto de caducar, las esperas son más cortas.
 - **La renovación** es cuando dice la autoridad (ARI, RFC 9773) o, si no lo dice, como en [§8.1].
 - **Un certificado válido de una carpeta** va primero, hasta que le toca renovarse. Si el modo automático no puede sustituirlo, Certbot sigue renovando los que Turbo emitió con él.
 - **Un sitio que vuelve al modo manual** sigue usando su certificado automático, si tiene `S`, hasta que caduca. Si no tenía un e-mail (`E`), recibe el de `CE`, con el que lo renueva Certbot.
